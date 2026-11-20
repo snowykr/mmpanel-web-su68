@@ -15,6 +15,20 @@ On 2026-11-20, macOS identified **SU68** (USB manufacturer string **M.M Studio**
 
 Lengths are descriptor-declared payload bytes excluding the one-byte Report ID. No feature reports were declared. Interfaces 2 and 3 are candidates for configuration traffic; their purpose and protocol are not established by the descriptor. These results describe the connected sample, not every hardware revision.
 
+## Windows observations
+
+Windows 11 Pro build 26200 enumerated `2233:0061` as a USB composite device. All ten related PnP nodes returned `OK`; five active HID collection paths belonged to USB interfaces `MI_00` through `MI_03`. `HidD_GetPreparsedData` and `HidP_GetCaps` returned the following lengths:
+
+| USB interface | Windows collection | Usage page / usage | Input bytes | Output bytes | Feature bytes |
+| --- | --- | --- | ---: | ---: | ---: |
+| `MI_00` | `Col01` | `0x01/0x02` | 7 | 0 | 0 |
+| `MI_00` | `Col02` | `0x0c/0x01` | 3 | 0 | 0 |
+| `MI_01` | — | `0x01/0x06` | 16 | 2 | 0 |
+| `MI_02` | — | `0x0c/0x00` | 21 | 21 | 0 |
+| `MI_03` | — | `0x0c/0x00` | 21 | 21 | 0 |
+
+[Windows `HIDP_CAPS` lengths](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/hidpi/ns-hidpi-_hidp_caps) include the Report ID byte when a report is present. `HidP_GetValueCaps` independently confirmed input and output IDs `0x04` on `MI_02` and `0x05` on `MI_03`: a 21-byte Windows buffer corresponds to the 20-byte payload described above. Queries used handles with zero desired access and only parsed Windows HID metadata. MMPanel was not running, and no report I/O was attempted.
+
 ## Browser observations
 
 On 2026-11-20, the user selected `SU68` in the WebHID chooser in Ego Browser (Chromium 156, as reported by its user agent) on macOS. The localhost probe received three `HIDDevice` objects with VID/PID `2233:0061`; `navigator.hid.getDevices()` independently confirmed their metadata after the grant.
@@ -39,4 +53,4 @@ On 2026-11-20, the user selected `SU68` in the WebHID chooser in Ego Browser (Ch
 2. From the repository root, run `python3 -m http.server 8000 --bind 127.0.0.1 --directory web` and open <http://127.0.0.1:8000/> in desktop Chrome. Click the device selection button. Select only a positively identified SU68; otherwise, cancel.
 3. Compare VID/PID, usage page and usage, report direction, and report IDs per collection with the OS inventory. Matching names or VID/PID do not establish that interfaces are the same. Remove serial numbers and host paths before sharing. The probe does not show the raw report descriptor or USB interface number.
 
-**Unverified:** `open()` and actual report access, the role of each candidate interface, and behavior on other browsers or hardware revisions. An empty result cannot distinguish disconnection, cancellation, or browser filtering. Chooser visibility alone does not establish that `open()` or report I/O will work.
+**Unverified:** WebHID `open()` and actual report access, the role of each candidate interface, and behavior on other browsers or hardware revisions. An empty result cannot distinguish disconnection, cancellation, or browser filtering. Chooser visibility alone does not establish that `open()` or report I/O will work.
