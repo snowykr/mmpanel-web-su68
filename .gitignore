@@ -1,0 +1,9 @@
+.DS_Store
+.gjc/
+node_modules/
+coverage/
+
+# Local vendor inputs and analysis outputs; stage source by exact path.
+/MMPanel_Setup 4.64.exe
+/artifacts/
+/captures/

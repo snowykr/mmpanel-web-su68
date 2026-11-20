@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>SU68 WebHID 확인 도구</title>
+  <script type="module" src="./probe.mjs"></script>
+</head>
+<body>
+  <main>
+    <h1>SU68 WebHID 확인 도구</h1>
+    <p>Chrome이 노출하는 HID 메타데이터만 표시합니다. 장치를 열거나 HID Report를 송수신하지 않습니다.</p>
+    <p>장치 목록에서 SU68만 선택하세요. 선택할 수 있다고 해서 설정용 Report에 접근할 수 있는 것은 아닙니다.</p>
+    <button id="inspect" type="button" disabled>HID 장치 선택</button>
+    <p id="status" role="status">WebHID를 확인하는 중입니다.</p>
+    <pre id="results" aria-label="HID 메타데이터" tabindex="0"></pre>
+    <noscript>이 도구는 JavaScript가 필요합니다.</noscript>
+  </main>
+</body>
+</html>
