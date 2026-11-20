@@ -4,6 +4,8 @@ import { FunctionControls, KeymapControls, LightingControls, PerformanceControls
 import { rows } from './fixture';
 import { Keyboard } from './Keyboard';
 import { Onboarding, type StudioMode } from './Onboarding';
+import { LiveSnapshot } from './LiveSnapshot';
+import { useLiveRead } from './useLiveRead';
 import { freshProfile, getTrigger, layers, presets, setTrigger, type Layer, type Profile } from './profile';
 import './style.css';
 
@@ -29,6 +31,7 @@ function App() {
 }
 
 function Studio({ mode }: { mode: StudioMode }) {
+  const liveRead = useLiveRead();
   const [section, setSection] = useState<Section>('trigger');
   const [selectedId, setSelectedId] = useState(firstKey.id);
   const [layer, setLayer] = useState<Layer>('Base');
@@ -61,7 +64,7 @@ function Studio({ mode }: { mode: StudioMode }) {
     <div className="studio">
       <header className="topbar">
         <div className="brand"><span className="brand-mark" aria-hidden="true">S</span><div><b>SU68 Studio</b><small>Keyboard configurator</small></div></div>
-        <div className="top-actions"><span className="badge"><i /> {mode === 'test' ? 'Test mode' : 'HID preview'}</span><button className="quiet" type="button" onClick={() => download(profile)}>Export draft <span aria-hidden="true">↓</span></button></div>
+        <div className="top-actions"><span className="badge"><i /> {mode === 'test' ? 'Test mode' : 'Device workspace'}</span><button className="quiet" type="button" onClick={() => download(profile)}>Export draft <span aria-hidden="true">↓</span></button></div>
       </header>
       <div className="shell">
         <nav aria-label="Configuration sections" className="sidebar">
@@ -70,6 +73,8 @@ function Studio({ mode }: { mode: StudioMode }) {
         </nav>
         <main>
           <div className="page-heading"><div><p className="kicker">Everglide / SU68</p><h1>{title}</h1></div><span className="layout-tag">65% · 68 keys</span></div>
+          {mode === 'hid-selected' && <LiveSnapshot {...liveRead} />}
+          <p className="muted">Controls below edit a separate preview draft, not the device snapshot. Changes made below are not applied to the keyboard.</p>
           <div className="workspace">
             <section className="surface board" aria-labelledby="keyboard-title">
               <div className="surface-head"><h2 id="keyboard-title">Keyboard</h2><span className="key-hint" id="key-instructions">Arrow keys to move · Enter to select</span></div>

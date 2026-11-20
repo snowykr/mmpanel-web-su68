@@ -1,31 +1,27 @@
 import { useState } from 'react';
+import { requestSu68Preview, type HidChooser } from './hidIdentity';
 
-type HidChooser = { requestDevice: (options: { filters: [] }) => Promise<readonly unknown[]> };
 export type StudioMode = 'test' | 'hid-selected';
 
 export function Onboarding({ onEnter }: { onEnter: (mode: StudioMode) => void }) {
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState('');
-  const supported = window.isSecureContext && 'hid' in navigator;
+  const hid = window.isSecureContext ? (navigator as Navigator & { hid?: HidChooser }).hid : undefined;
 
   async function selectDevice() {
+    if (!hid) return;
     setPending(true);
     setMessage('');
     try {
-      const hid = (navigator as Navigator & { hid?: HidChooser }).hid;
-      if (!hid) {
-        setMessage('WebHID is not available in this browser.');
-        return;
-      }
-      // No SU68 VID/PID or usage has been verified. Request permission only; do not open a device.
-      const devices = await hid.requestDevice({ filters: [] });
-      if (devices.length) onEnter('hid-selected');
-      else setMessage('No device selected.');
+      const result = await requestSu68Preview(hid);
+      if (result === 'selected') onEnter('hid-selected');
+      else if (result === 'empty') setMessage('No device selected. Check the USB connection and try again, or continue in test mode.');
+      else setMessage('The selection did not expose the expected SU68 settings collection (report 0x04). Reconnect your SU68 over USB and select it again, or continue in test mode.');
     } catch (error) {
       const name = error instanceof DOMException ? error.name : '';
       if (name === 'NotFoundError' || name === 'AbortError') setMessage('No device selected.');
       else if (name === 'SecurityError' || name === 'NotAllowedError') setMessage('Chrome did not grant HID access. Check site permissions.');
-      else setMessage('Could not open the HID device picker. Try again.');
+      else setMessage('Could not show the HID device picker. Try again.');
     } finally {
       setPending(false);
     }
@@ -36,12 +32,12 @@ export function Onboarding({ onEnter }: { onEnter: (mode: StudioMode) => void })
       <span className="brand-mark" aria-hidden="true">S</span>
       <p className="kicker">SU68 Studio</p>
       <h1 id="welcome-title">Connect your keyboard</h1>
-      <p className="muted">Plug in your SU68 over USB and select it in Chrome.</p>
+      <p className="muted">Plug in your SU68 over USB and select it in your Chromium browser. Selection grants permission only. Read M1 opens the verified settings interface; the separate live editor can change one record with readback verification. Close MMPanel first. Studio does not update firmware.</p>
       <div className="welcome-actions">
-        <button className="primary" type="button" disabled={!supported || pending} onClick={selectDevice}>{pending ? 'Waiting for Chrome…' : 'Connect keyboard'}</button>
+        <button className="primary" type="button" disabled={!hid || pending} onClick={selectDevice}>{pending ? 'Waiting for Chrome…' : 'Request HID permission'}</button>
         <button className="quiet" type="button" disabled={pending} onClick={() => onEnter('test')}>Continue in test mode</button>
       </div>
-      <p className="status" role="status">{supported ? message : 'Use Chrome on HTTPS or localhost for WebHID.'}</p>
+      <p className="status" role="status">{hid ? message : 'Use Chrome on HTTPS or localhost for WebHID.'}</p>
     </section>
   </main>;
 }

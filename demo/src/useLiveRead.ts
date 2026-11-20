@@ -1,0 +1,108 @@
+import { useEffect, useRef, useState } from 'react';
+import { applyOwnedSu68Edit, isSu68SnapshotRestored, readOwnedSu68Session, Su68RecoveryRequiredError,
+  type LiveHid, type LiveSnapshot, type MagneticRecord } from './liveReadSession';
+
+export function useLiveRead() {
+  const [status, setStatus] = useState<'idle' | 'reading' | 'ready' | 'error'>('idle');
+  const [error, setError] = useState<string | null>(null);
+  const [snapshot, setSnapshot] = useState<LiveSnapshot | null>(null);
+  const [previous, setPrevious] = useState<{ record: MagneticRecord; baseline: LiveSnapshot } | null>(null);
+  const [recovery, setRecovery] = useState<Su68RecoveryRequiredError | null>(null);
+  const recoveryRef = useRef<Su68RecoveryRequiredError | null>(null);
+  const active = useRef<AbortController | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      active.current?.abort(new DOMException('Studio closed', 'AbortError'));
+    };
+  }, []);
+
+  function requireRecovery(value: Su68RecoveryRequiredError | null) {
+    recoveryRef.current = value;
+    setRecovery(value);
+  }
+  function disconnect() {
+    active.current?.abort(new DOMException('Session disconnected', 'AbortError'));
+    setSnapshot(null);
+    setPrevious(null);
+    if (!active.current) {
+      setError(null);
+      setStatus(recoveryRef.current ? 'error' : 'idle');
+    }
+  }
+
+  async function read() {
+    if (active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    const pendingRecovery = recoveryRef.current;
+    setStatus('reading');
+    setError(null);
+    setSnapshot(null);
+    const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
+    try {
+      if (!hid) throw new Error('Use desktop Chromium on HTTPS or localhost.');
+      const result = await readOwnedSu68Session(hid, controller.signal, pendingRecovery?.baseline ?? snapshot ?? undefined);
+      controller.signal.throwIfAborted();
+      if (mounted.current) {
+        setSnapshot(result);
+        setPrevious(value => value && isSu68SnapshotRestored(result, value.baseline) ? value : null);
+        if (pendingRecovery) {
+          if (isSu68SnapshotRestored(result, pendingRecovery.baseline)) requireRecovery(null);
+          else {
+            setError('The original bank has not been restored. Settings writes remain blocked.');
+            setStatus('error');
+            return;
+          }
+        }
+        setStatus('ready');
+      }
+    } catch (failure) {
+      if (mounted.current) {
+        if (failure instanceof Su68RecoveryRequiredError) requireRecovery(failure);
+        setSnapshot(null);
+        setError(failure instanceof Error ? failure.message : String(failure));
+        setStatus('error');
+      }
+    } finally {
+      active.current = null;
+    }
+  }
+  async function apply(record: MagneticRecord, restoring: boolean) {
+    if (active.current || !snapshot || recoveryRef.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setStatus('reading');
+    setError(null);
+    const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
+    try {
+      if (!hid) throw new Error('Use desktop Chromium on HTTPS or localhost.');
+      const result = await applyOwnedSu68Edit(hid, snapshot, record, controller.signal);
+      controller.signal.throwIfAborted();
+      if (mounted.current) {
+        setSnapshot(result.snapshot);
+        setPrevious(restoring ? null : { record: result.original, baseline: result.snapshot });
+        setStatus('ready');
+      }
+    } catch (failure) {
+      if (mounted.current) {
+        if (failure instanceof Su68RecoveryRequiredError) requireRecovery(failure);
+        setSnapshot(null);
+        // A proven pre-send failure must not discard the bound undo record.
+        // A subsequent read re-enables it only if its exact baseline still matches.
+        setError(failure instanceof Error ? failure.message : String(failure));
+        setStatus('error');
+      }
+    } finally { active.current = null; }
+  }
+  function onApply(row: number, column: number, patch: Omit<MagneticRecord, 'row' | 'column'>) {
+    void apply({ ...patch, row, column }, false);
+  }
+  const canRestore = previous !== null && snapshot !== null && !recovery && isSu68SnapshotRestored(snapshot, previous.baseline);
+  function onRestore() { if (previous && canRestore) void apply(previous.record, true); }
+  return { status, error, snapshot, recoveryBaseline: recovery?.baseline ?? null,
+    restorePosition: canRestore && previous ? { row: previous.record.row, column: previous.record.column } : null,
+    onRead: read, onDisconnect: disconnect, onApply, onRestore, canRestore };
+}
