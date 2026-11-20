@@ -56,6 +56,7 @@ Status legend: **done** = implemented, tested, and verified on this SU68 · **pa
 - The bank reader walks `c7/19 → c8/1a → c9/1b` like the stock client. M1 matched the restored baseline (CRC `0x8a008659`), M2 returned CRC `0xba07ffaf` with mixed `0`/`1` RT flags, and M3 returned CRC `0xafaa72de` with only `0` flags.
 - The 75-cell key map renders the stock labels with the live raw actuation value per key and no page-wide horizontal overflow at the default viewport; selecting a key drives the editor.
 - Host profiles save/restore snapshots in this browser only (75 records, 1,052 bytes, CRC preserved), and import accepts a snapshot file without touching the device.
+- The Studio draft gained an import control: an exported draft round-trips, unrelated JSON is rejected with a visible message, and the import only replaces in-memory draft state. Three unit tests cover the validator and a real browser run confirmed both the rejection and the acceptance path.
 - The Debug panel shows the masked 20-byte transcript for the frames of the current session.
 
 ### Phase 2 — protocol recovery required

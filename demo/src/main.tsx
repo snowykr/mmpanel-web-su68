@@ -6,7 +6,7 @@ import { Keyboard } from './Keyboard';
 import { Onboarding, type StudioMode } from './Onboarding';
 import { LiveSnapshot } from './LiveSnapshot';
 import { useLiveRead } from './useLiveRead';
-import { freshProfile, getTrigger, layers, presets, setTrigger, type Layer, type Profile } from './profile';
+import { freshProfile, getTrigger, isImportedProfile, layers, presets, setTrigger, type Layer, type Profile } from './profile';
 import './style.css';
 
 const keys = rows.flat();
@@ -64,7 +64,22 @@ function Studio({ mode }: { mode: StudioMode }) {
     <div className="studio">
       <header className="topbar">
         <div className="brand"><span className="brand-mark" aria-hidden="true">S</span><div><b>SU68 Studio</b><small>Keyboard configurator</small></div></div>
-        <div className="top-actions"><span className="badge"><i /> {mode === 'test' ? 'Test mode' : 'Device workspace'}</span><button className="quiet" type="button" onClick={() => download(profile)}>Export draft <span aria-hidden="true">↓</span></button></div>
+        <div className="top-actions">{status && <span className="status" role="status">{status}</span>}<span className="badge"><i /> {mode === 'test' ? 'Test mode' : 'Device workspace'}</span><button className="quiet" type="button" onClick={() => download(profile)}>Export draft <span aria-hidden="true">↓</span></button>
+          <label className="quiet" style={{ cursor: 'pointer' }}>Import draft
+            <input type="file" accept="application/json" hidden onChange={async event => {
+              const file = event.currentTarget.files?.[0];
+              event.currentTarget.value = '';
+              if (!file) return;
+              try {
+                const parsed = JSON.parse(await file.text());
+                if (!isImportedProfile(parsed)) throw new Error('Not a Studio draft export');
+                setProfile(parsed);
+                setStatus('Draft imported in this tab. Nothing was written to the keyboard.');
+              } catch (failure) {
+                setStatus(`Import failed: ${failure instanceof Error ? failure.message : String(failure)}`);
+              }
+            }} />
+          </label></div>
       </header>
       <div className="shell">
         <nav aria-label="Configuration sections" className="sidebar">

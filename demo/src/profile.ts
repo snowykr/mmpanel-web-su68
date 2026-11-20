@@ -49,3 +49,24 @@ export const presets = [
   { name: 'Competitive', caption: 'Quick reset', profile: { ...freshProfile(), response: 'Beast', trigger: { actuationMm: 0.8, enabled: true, pressMm: 0.05, releaseMm: 0.05 } } satisfies Profile },
   { name: 'Typing', caption: 'Deliberate presses', profile: { ...freshProfile(), trigger: { actuationMm: 2, enabled: false, pressMm: 0.15, releaseMm: 0.15 } } },
 ];
+
+// Host-side import of an exported draft. It never touches the device; the
+// caller only replaces in-memory draft state after this check passes.
+export function isImportedProfile(value: unknown): value is Profile {
+  if (typeof value !== 'object' || value === null) return false;
+  const draft = value as Partial<Profile>;
+  const numeric = (entry: unknown) => typeof entry === 'number' && Number.isFinite(entry);
+  const trigger = draft.trigger as Partial<Trigger> | undefined;
+  const lighting = draft.lighting as Partial<Profile['lighting']> | undefined;
+  return trigger !== undefined && numeric(trigger.actuationMm) && numeric(trigger.pressMm)
+    && numeric(trigger.releaseMm) && typeof trigger.enabled === 'boolean'
+    && typeof draft.overrides === 'object' && draft.overrides !== null
+    && lighting !== undefined && lightingModes.includes(lighting.mode as typeof lightingModes[number])
+    && typeof lighting.color === 'string' && numeric(lighting.brightness) && numeric(lighting.speed)
+    && responseModes.includes(draft.response as typeof responseModes[number])
+    && typeof draft.bindings === 'object' && draft.bindings !== null
+    && typeof draft.bindings.Base === 'object' && typeof draft.bindings.Fn === 'object'
+    && typeof draft.functions === 'object' && draft.functions !== null
+    && typeof draft.functions.socd === 'object' && typeof draft.functions.dks === 'object'
+    && typeof draft.functions.macros === 'object';
+}
