@@ -1,5 +1,5 @@
-import { useId, useState } from 'react';
-import { su68Matrix } from './su68Matrix';
+import { useEffect, useId, useState } from 'react';
+import { su68Labels, su68Matrix } from './su68Matrix';
 
 const rawFields = [
   { key: 'rtFlag', label: 'RT flag', max: 1 },
@@ -48,6 +48,122 @@ function downloadSnapshot({ bank, crc, records, activeMagneticLayer, rawBank }: 
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+type StoredProfile = { name: string; savedAt: string; snapshot: SnapshotExport };
+const profileKey = 'su68.profiles.v1';
+
+function isStoredProfile(value: unknown): value is StoredProfile {
+  if (typeof value !== 'object' || value === null) return false;
+  const candidate = value as Partial<StoredProfile>;
+  const snapshot = candidate.snapshot as Partial<SnapshotExport> | undefined;
+  return typeof candidate.name === 'string' && candidate.name.length > 0 && candidate.name.length <= 40
+    && typeof candidate.savedAt === 'string'
+    && snapshot?.schema === 'su68.matrix.v1'
+    && (snapshot.bank === 1 || snapshot.bank === 2 || snapshot.bank === 3)
+    && Array.isArray(snapshot.records) && snapshot.records.length === 75
+    && Array.isArray(snapshot.rawBank) && snapshot.rawBank.length === 1052
+    && snapshot.records.every(record => [record.row, record.column, record.rtFlag, record.rtHead, record.rtPress,
+      record.rtRelease, record.fixedPress, record.fixedRelease, record.fixedDead]
+      .every(field => Number.isInteger(field) && field >= 0 && field <= 65535));
+}
+
+function loadProfiles(): StoredProfile[] {
+  try {
+    const stored = JSON.parse(localStorage.getItem(profileKey) ?? '[]');
+    return Array.isArray(stored) ? stored.filter(isStoredProfile) : [];
+  } catch { return []; }
+}
+
+function saveProfiles(profiles: StoredProfile[]) {
+  try { localStorage.setItem(profileKey, JSON.stringify(profiles)); } catch { /* storage may be unavailable */ }
+}
+
+function LiveProfiles({ snapshot }: { snapshot: Snapshot | null }) {
+  const [profiles, setProfiles] = useState<StoredProfile[]>([]);
+  const [name, setName] = useState('');
+  useEffect(() => { setProfiles(loadProfiles()); }, []);
+  function update(next: StoredProfile[]) { setProfiles(next); saveProfiles(next); }
+  return (
+    <details>
+      <summary>Profiles — host-only snapshot library ({profiles.length})</summary>
+      <div className="detail-body">
+        <p className="muted">Profiles are saved in this browser only. Loading or importing never writes to the keyboard; restoring a saved record is still the separate, verified undo flow.</p>
+        <div className="preset-form">
+          <label className="field"><span>Profile name</span>
+            <input type="text" maxLength={40} value={name} placeholder="e.g. baseline 2026-11-21" onChange={event => setName(event.currentTarget.value)} />
+          </label>
+          <button className="quiet" type="button" disabled={!snapshot || name.trim().length === 0} onClick={() => {
+            if (!snapshot) return;
+            const trimmed = name.trim();
+            update([...profiles.filter(profile => profile.name !== trimmed),
+              { name: trimmed, savedAt: new Date().toISOString(), snapshot: {
+                schema: 'su68.matrix.v1', bank: snapshot.bank, crc: snapshot.crc, records: [...snapshot.records],
+                activeMagneticLayer: snapshot.activeMagneticLayer, rawBank: [...snapshot.rawBank],
+              } }]);
+            setName('');
+          }}>Save current snapshot</button>
+        </div>
+        <label className="field"><span>Import profile JSON</span>
+          <input type="file" accept="application/json" onChange={async event => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = '';
+            if (!file) return;
+            try {
+              const parsed = JSON.parse(await file.text());
+              const normalized = isStoredProfile(parsed) ? parsed
+                : isStoredProfile({ name: file.name.replace(/\.json$/i, ''), savedAt: new Date().toISOString(), snapshot: parsed })
+                  ? { name: file.name.replace(/\.json$/i, ''), savedAt: new Date().toISOString(), snapshot: parsed as SnapshotExport }
+                  : null;
+              if (!normalized) throw new Error('Not a SU68 matrix snapshot');
+              update([...profiles.filter(profile => profile.name !== normalized.name), normalized]);
+            } catch (failure) {
+              window.alert(`Import failed: ${failure instanceof Error ? failure.message : String(failure)}`);
+            }
+          }} />
+        </label>
+        <ul className="preset-list">
+          {profiles.map(profile => (
+            <li key={profile.name}>
+              <div>{profile.name}<br /><span className="muted">M{profile.snapshot.bank} · {profile.snapshot.records.length} records · saved {profile.savedAt.slice(0, 10)}</span></div>
+              <button className="quiet" type="button" onClick={() => update(profiles.filter(entry => entry.name !== profile.name))}>Delete</button>
+            </li>
+          ))}
+        </ul>
+        {profiles.length === 0 && <p className="muted">No saved profiles yet.</p>}
+      </div>
+    </details>
+  );
+}
+
+const capabilityRows = [
+  ['Read M1/M2/M3 matrix', 'verified here'],
+  ['Firmware version', 'verified here (read-only)'],
+  ['Per-key AP / RT flag / RT press / RT release', 'verified here'],
+  ['RT head / fixed release / fixed dead', 'writable, firmware meaning unverified'],
+  ['Multi-key or apply-to-all edit', 'not implemented — needs framing proof'],
+  ['M2/M3 writing', 'not implemented — layer semantics unverified'],
+  ['Remap, layers, macros, SOCD/DKS/tap-hold, lighting, polling rate, NKRO, key locks', 'not implemented — no verified report family'],
+  ['Firmware update, bootloader, factory reset, calibration start', 'excluded by the safety gates'],
+] as const;
+
+function LiveCapabilities() {
+  return (
+    <details>
+      <summary>Capability matrix</summary>
+      <div className="detail-body">
+        <table>
+          <caption>What this build does and does not do</caption>
+          <thead><tr><th scope="col">Capability</th><th scope="col">Status</th></tr></thead>
+          <tbody>
+            {capabilityRows.map(([capability, status]) => (
+              <tr key={capability}><td>{capability}</td><td>{status}</td></tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  );
+}
+
 function positionId({ row, column }: MatrixPosition) {
   return `${row}:${column}`;
 }
@@ -63,8 +179,29 @@ function changedPatch({ row, column, ...original }: MatrixRecord, draft: KeyDraf
   return rawFields.some(({ key }) => patch[key] !== original[key]) ? patch : null;
 }
 
-function LiveKeyEditor({ status, snapshot, recoveryBaseline, restorePosition, onApply, onRestore, canRestore }: Pick<LiveSnapshotProps, 'status' | 'snapshot' | 'recoveryBaseline' | 'restorePosition' | 'onApply' | 'onRestore' | 'canRestore'>) {
-  const [selected, setSelected] = useState(positionId(su68Matrix[0]));
+function LiveKeyMap({ snapshot, selected, onSelect }: { snapshot: Snapshot | null; selected: string; onSelect: (position: string) => void }) {
+  const records = new Map((snapshot?.records ?? []).map(record => [positionId(record), record]));
+  return (
+    <div className="matrix-grid" role="group" aria-label="Live key map">
+      {su68Labels.flatMap((row, rowIndex) => row.map((label, column) => {
+        if (label === null) {
+          return <span key={`${rowIndex}:${column}`} className="key-cell unbound" aria-hidden="true" />;
+        }
+        const id = `${rowIndex}:${column}`;
+        const record = records.get(id);
+        return (
+          <button key={id} type="button" className="key-cell" aria-pressed={selected === id}
+            aria-label={`${label}, row ${rowIndex}, column ${column}`} onClick={() => onSelect(id)}>
+            <span className="key-label">{label}</span>
+            <span className="key-value">{record ? record.fixedPress : '—'}</span>
+          </button>
+        );
+      }))}
+    </div>
+  );
+}
+
+function LiveKeyEditor({ status, snapshot, recoveryBaseline, restorePosition, onApply, onRestore, canRestore, selected, setSelected }: Pick<LiveSnapshotProps, 'status' | 'snapshot' | 'recoveryBaseline' | 'restorePosition' | 'onApply' | 'onRestore' | 'canRestore'> & { selected: string; setSelected: (position: string) => void }) {
   const [draft, setDraft] = useState<{ snapshot: Snapshot | null; values: KeyDraft }>({ snapshot, values: {} });
   // Keep the key selection, but replace its edits with the latest live values.
   if (draft.snapshot !== snapshot) setDraft({ snapshot, values: {} });
@@ -124,6 +261,7 @@ export function LiveSnapshot({
   onRead, onReadInfo, onDisconnect, onApply, onRestore, canRestore,
 }: LiveSnapshotProps) {
   const titleId = useId();
+  const [selected, setSelected] = useState(positionId(su68Matrix[0]));
   const statusText = {
     idle: snapshot ? 'Ready to read again.' : 'No magnetic snapshot has been read.',
     reading: 'Working with the magnetic matrix…',
@@ -158,7 +296,16 @@ export function LiveSnapshot({
           <p className="status" role="alert">Recovery required. Settings writes are blocked until a read on the original device verifies the saved original bank. Reading or disconnecting does not discard this restriction.</p>
           <button className="quiet" type="button" onClick={() => downloadSnapshot(recoveryBaseline, 'su68-m1-recovery-baseline.json')}>Download recovery baseline JSON</button>
         </div>}
-        <LiveKeyEditor {...{ status, snapshot, recoveryBaseline, restorePosition, onApply, onRestore, canRestore }} />
+        <details open>
+          <summary>Live key map</summary>
+          <div className="detail-body">
+            <p className="muted">Stock J2W68 labels on the live M{snapshot?.bank ?? bank} records. The number under each key is its raw fixed press (actuation) value; select a key to edit it. Only the physical A key at row 2, column 1 has been mechanically confirmed on this sample.</p>
+            <LiveKeyMap snapshot={snapshot} selected={selected} onSelect={setSelected} />
+          </div>
+        </details>
+        <LiveKeyEditor {...{ status, snapshot, recoveryBaseline, restorePosition, onApply, onRestore, canRestore, selected, setSelected }} />
+        <LiveProfiles snapshot={snapshot} />
+        <LiveCapabilities />
         {trace.length > 0 && (
           <details>
             <summary>Debug — decoded protocol transcript ({trace.length} frames)</summary>

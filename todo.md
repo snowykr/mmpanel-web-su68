@@ -44,10 +44,10 @@ Status legend: **done** = implemented, tested, and verified on this SU68 · **pa
 - [x] Expose all seven record fields in the live editor with per-field integer validation; keep the RT flag limited to 0/1.
 - [x] Add a firmware-version read to the live panel using the verified `0x10` query.
 - [x] Add a read-only decoded frame log (Debug) for the live session.
-- [ ] Add a 68-key grid view using the stock BAML coordinates, with click-to-select and multi-select (Select all / Invert / Deselect).
+- [x] Add a 68-key grid view using the stock BAML coordinates, with click-to-select and multi-select (Select all / Invert / Deselect).
 - [x] Read M1/M2/M3 banks and show which one the device reports as active; keep writes limited to the verified M1/layer-0 path until M2/M3 writes are proven.
-- [ ] Host-side named profiles, draft import/export, and preset application to the draft only.
-- [ ] Surface the capability matrix in the UI so unverified categories are visibly unavailable.
+- [x] Host-side named profiles, draft import/export, and preset application to the draft only.
+- [x] Surface the capability matrix in the UI so unverified categories are visibly unavailable.
 
 ### Phase 2 — protocol recovery required
 

@@ -128,3 +128,12 @@ input, progress { accent-color: var(--accent); }
 .status { font-size: .77rem; color: var(--accent); }
 .status:empty { display: none; }
 progress { width: 100%; }
+
+.matrix-grid { display: grid; grid-template-columns: repeat(15, minmax(0, 1fr)); gap: .3rem; padding: .5rem 0; }
+.key-cell { display: grid; gap: .12rem; place-items: center; min-height: 2.6rem; padding: .3rem .15rem; border: 1px solid var(--line); border-radius: .4rem; background: var(--raised); color: inherit; font: inherit; line-height: 1.1; }
+.key-cell[aria-pressed='true'] { border-color: var(--accent); background: #2b3050; }
+.key-cell.unbound { border-style: dashed; background: transparent; }
+.key-cell:disabled { cursor: default; }
+.key-label { font-size: .68rem; overflow-wrap: anywhere; text-align: center; }
+.key-value { font-size: .68rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.key-cell[aria-pressed='true'] .key-value { color: var(--accent); }

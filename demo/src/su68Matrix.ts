@@ -8,6 +8,8 @@ const labels = [
   ['CTRL', 'WIN', 'ALT', null, null, 'SPACE', null, null, null, 'ALT', 'FN', 'CTRL', '←', '↓', '→'],
 ];
 
+export const su68Labels = labels;
+
 export const su68Matrix = labels.flatMap((rowLabels, row) =>
   rowLabels.flatMap((label, column) => label === null ? [] : [{ row, column, label }]),
 );
