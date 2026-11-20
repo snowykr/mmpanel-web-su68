@@ -199,6 +199,21 @@ So the checksum selectors map to page selectors: `0xc1 -> 0x02`, `0xc2 -> 0x04`,
 
 Reading a whole 401-fragment page from the probe fails at the second write with `ERROR_INVALID_PARAMETER`, so the enumeration (`RunEnumerate`) is the working path and `RunReadPage` is not. The browser client has a matching read-only path instead: `readJ2w68Page` (`tools/read_j2w68.ts`), the Studio actions **Read page 0x04 / 0x05 / 0x08**, and `readOwnedSu68Page`. It mirrors the bank reader's HAND pacing and is covered by unit tests with a synthetic three-fragment page, but a real read of `0x04` has not been performed yet. Nothing here was written; all three selectors were read with the stock read frame shape.
 
+### The live remap table is page `0x13`
+
+Reading the same page before and after a `5 → G` → `5 → H` change isolates it completely. Page `0x13` differs in five bytes: the four-byte token and one body byte.
+
+```
+page 0x13  offset 226: 0x05 -> 0x06      (target column G -> H)
+page 0x13  offsets 225: 0x03 unchanged   (target row, home row)
+page 0x02  body unchanged, token changed
+page 0x07, 0x09, 0x0d  unchanged
+```
+
+Offset 225/226 is a `(row, column)` pair and matches the host cache exactly (`mod.key_row = 3`, `mod.key_col = 6` after the change). The body is preceded by a four-byte token, and that token is the same value the `c6` selector returns: `08 00 c6 00` answered `c0 fb 1c 1f`, which is byte-identical to the first four bytes of the page. Page `0x02` still carries the same 3,204-byte body but its token changed on its own, so the token is a per-page version value rather than a content hash of the bytes the device streams.
+
+This finally gives a readback target for a remap write: after a write the client can re-read page `0x13` and require that exactly the intended `(row, column)` bytes changed. The write frame itself is still the captured `08 03 01 <17 bytes>` family followed by `08 c8 02 <token>`, and the token that must accompany it is still not computable from the page, so the write stays unverified and unimplemented.
+
 The same capture binds the two large pages to their selectors: `ca 8c 90 df` and page `0x13` with `cb 8c 90 df`, which are exactly the `c1` and `c6` values. Both pages carry byte-identical 3,204-byte bodies while their stored tokens differ by one, so the token is not a checksum of that body in any form tested (`crc32`, `crc32` with the selector folded in, `adler32`, zeroed header). The remaining pages do not begin with a token at all: their first four bytes are ordinary data (`0x06` starts `02 0d ff ff`).
 
 One more consequence for the write family: the captured save used `08 c8 00 <value>` for the new checksum and `08 f2` to apply, while this close sequence used `08 c8 02 <value>` followed by the same `f2`. The two arguments of `c8` are therefore still not conclusively separated into compare and write.
