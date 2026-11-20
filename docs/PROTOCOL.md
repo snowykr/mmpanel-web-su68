@@ -214,6 +214,41 @@ Offset 225/226 is a `(row, column)` pair and matches the host cache exactly (`mo
 
 This finally gives a readback target for a remap write: after a write the client can re-read page `0x13` and require that exactly the intended `(row, column)` bytes changed. The write frame itself is still the captured `08 03 01 <17 bytes>` family followed by `08 c8 02 <token>`, and the token that must accompany it is still not computable from the page, so the write stays unverified and unimplemented.
 
+### Write frames proven on hardware
+
+A first controlled write experiment on the remap page established these facts. The keyboard was on the experimental layer with key 5 bound, and every step was judged by re-reading page `0x13`.
+
+```
+08 c8 02 <4 bytes>     rewrites the page token: the four payload bytes are stored
+                       byte-reversed in page[0..3] and the reply is the fixed
+                       `00 fe ...` frame, which therefore carries no verdict.
+                       Two runs moved the token there and back, so this is proven
+                       rather than inferred.
+
+08 e1 / 08 03 01 <17 bytes> / 08 e2
+                       a record session. No reply arrives within 2.5 s even when
+                       the edit lands, so silence is not evidence of failure; the
+                       page must be re-read to judge the result.
+```
+
+An all-current-values "idempotent" record (each of the 16 data bytes set to the value already stored) produced **no page change**, which is the strongest available evidence that the record frame is accepted and applied rather than dropped.
+
+The 17-byte payload is not a flat field list. Individual data bytes were observed to move specific page bytes:
+
+| Data byte | Page byte |
+| --- | --- |
+| `d[1]` | `page[4]` |
+| `d[5]` | `page[48]` |
+| `d[13]` | `page[17]` |
+
+Those three bytes were each set and then restored, and the page returned to its pre-experiment content with only the intended differences. A single linear stride does not relate them, so the payload is a compact list whose parse depends on earlier bytes, and it is still not decoded.
+
+No magnetic setting, AP/RT value, or unselected profile was touched: only page `0x13` changed, and MMPanel's own `reset` + save on the affected key normalised its binding byte (`page[225]=3, page[226]=6` became `1, 5`). One byte (`page[17] = 0xff`) was left over by a partial restore and MMPanel did not normalise it; sending the same record with `d[13] = 0` wrote it back to `0x00`, and the page then matched the post-reset page except for that repaired byte. A remap write is therefore now
+
+* **framing: proven** — `e1` + `03 01` + `e2`, accepted without any acknowledgement;
+* **readback: proven** — a page re-read is a valid success check;
+* **payload layout: still unknown** — which key and which field a given 17-byte record addresses cannot yet be predicted, so no user-facing remap edit is implemented.
+
 The same capture binds the two large pages to their selectors: `ca 8c 90 df` and page `0x13` with `cb 8c 90 df`, which are exactly the `c1` and `c6` values. Both pages carry byte-identical 3,204-byte bodies while their stored tokens differ by one, so the token is not a checksum of that body in any form tested (`crc32`, `crc32` with the selector folded in, `adler32`, zeroed header). The remaining pages do not begin with a token at all: their first four bytes are ordinary data (`0x06` starts `02 0d ff ff`).
 
 One more consequence for the write family: the captured save used `08 c8 00 <value>` for the new checksum and `08 f2` to apply, while this close sequence used `08 c8 02 <value>` followed by the same `f2`. The two arguments of `c8` are therefore still not conclusively separated into compare and write.
