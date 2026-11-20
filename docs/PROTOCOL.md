@@ -282,15 +282,23 @@ A first controlled write experiment on the remap page established these facts. T
 
 An all-current-values "idempotent" record (each of the 16 data bytes set to the value already stored) produced **no page change**, which is the strongest available evidence that the record frame is accepted and applied rather than dropped.
 
-The 17-byte payload is not a flat field list. Individual data bytes were observed to move specific page bytes:
+The 17-byte payload is not a flat field list. A byte-by-byte sweep set exactly one data byte at a time with `d[13] = 0` and recorded every page byte that moved:
 
-| Data byte | Page byte |
+| Data byte | Page bytes that moved |
 | --- | --- |
 | `d[1]` | `page[4]` |
-| `d[5]` | `page[48]` |
+| `d[2]` | `page[5]` |
+| `d[4]` | `page[737]`, `page[738]` |
+| `d[6]` | `page[12]`, `page[13]` |
+| `d[7]` | `page[13]` |
+| `d[8]` | `page[14]` |
 | `d[13]` | `page[17]` |
+| `d[14]` | `page[18]` |
+| `d[15]` | `page[19]` |
 
-Those three bytes were each set and then restored, and the page returned to its pre-experiment content with only the intended differences. A single linear stride does not relate them, so the payload is a compact list whose parse depends on earlier bytes, and it is still not decoded.
+`d[0]`, `d[3]`, `d[5]`, `d[9]`, `d[10]`, `d[11]`, `d[12]` and `d[16]` never changed a byte, and an all-zero payload is a clean no-op that restores the page. The base offset is not constant (`d[1]`/`d[2]` land at index + 3, `d[7]`/`d[8]` at index + 6, `d[13..15]` at index + 4) and `d[6]` moves two bytes, so a single-byte sweep proves which positions participate but not an address formula: the parse depends on earlier bytes and on the mode. The `mode = 1` writer uses only the four positions proven for it (`d[4]`, `d[7]`, `d[8]`, `d[13]`).
+
+The eight unmapped positions stay unmapped on purpose. Each blind write to page `0x13` risks leaving entries this client cannot revert (the key-21 experiment left `page[937]`/`page[938]` set, which MMPanel only normalises on its next save), so the correct next step is a stock capture of a save on a key that carries DKS or program data, not more sweeps.
 
 No magnetic setting, AP/RT value, or unselected profile was touched: only page `0x13` changed, and MMPanel's own `reset` + save on the affected key normalised its binding byte (`page[225]=3, page[226]=6` became `1, 5`). One byte (`page[17] = 0xff`) was left over by a partial restore and MMPanel did not normalise it; sending the same record with `d[13] = 0` wrote it back to `0x00`, and the page then matched the post-reset page except for that repaired byte. A remap write is therefore now
 
