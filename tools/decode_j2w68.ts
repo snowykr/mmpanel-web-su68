@@ -1,0 +1,134 @@
+// Pure protocol codec: this module does not open devices or send reports.
+const reportId = 0x04;
+const inputMask = Uint8Array.of(
+  0x6a, 0x6d, 0x64, 0x66, 0x3f, 0x2e, 0xf0, 0x43, 0x0a, 0x41,
+  0xea, 0x8f, 0x2b, 0xfc, 0xe0, 0xe7, 0xd5, 0x52, 0x7b, 0xa5,
+);
+
+// TX and RX use different masks. TX is the table used by the pinned
+// MMPanel stream writer (FieldRVA 0x040079c7).
+const outputMask = Uint8Array.of(
+  0x8e, 0x96, 0xce, 0x6a, 0xf2, 0x72, 0x99, 0x48, 0x58, 0x61,
+  0x27, 0x58, 0xe8, 0x9a, 0x7f, 0x01, 0x95, 0xee, 0xed, 0x2f,
+);
+
+function unmask(id: number, data: DataView, mask: Uint8Array): Uint8Array {
+  if (id !== reportId || data.byteLength !== mask.length) {
+    throw new RangeError('Unexpected J2W68 report ID or length');
+  }
+  return mask.map((byte, index) => data.getUint8(index) ^ byte);
+}
+
+// The report ID is separate in WebHID and the first byte of Windows HID frames.
+export function decodeJ2w68Input(id: number, data: DataView): Uint8Array {
+  return unmask(id, data, inputMask);
+}
+
+export function decodeJ2w68Output(id: number, data: DataView): Uint8Array {
+  return unmask(id, data, outputMask);
+}
+
+export function decodeJ2w68Version(id: number, data: DataView): string | null {
+  const payload = decodeJ2w68Input(id, data);
+  // Leave other version-response fields, including bytes 2–7, uninterpreted.
+  return payload[0] === 0x10 ? `${payload[8]}.${payload[9]}.${payload[10]}` : null;
+}
+
+const bankOpcodes = [0x19, 0x1a, 0x1b] as const;
+const crcOpcodes = [0xc7, 0xc8, 0xc9] as const;
+const startupOpcodes = [0x00, 0x0f, 0x01, 0x11, 0x18] as const;
+export type J2w68StartupOpcode = typeof startupOpcodes[number];
+type Bank = 1 | 2 | 3;
+
+// Only the captured startup prefix. No reset, calibration-start, or IAP selector.
+export function encodeJ2w68Startup(opcode: J2w68StartupOpcode) {
+  if (!startupOpcodes.includes(opcode)) throw new RangeError('Unknown J2W68 startup selector');
+  return frameJ2w68Output(Uint8Array.of(0x08, 0, opcode));
+}
+
+export function frameJ2w68Output(logical: Uint8Array) {
+  if (logical.byteLength > outputMask.length) throw new RangeError('Oversized J2W68 output payload');
+  return { reportId, data: outputMask.map((mask, i) => mask ^ (logical[i] ?? 0)) };
+}
+type ReadRequest = { kind: 'version' } | { kind: 'bank' | 'bank-crc'; bank: Bank };
+
+// Exact fresh-queue framing. This describes bytes, not a send allowlist:
+// the observed standalone M1 query yielded only one fragment.
+export function encodeJ2w68Read(request: ReadRequest) {
+  const logical = new Uint8Array(outputMask.length);
+  if (request.kind === 'version') {
+    logical[0] = 0x10;
+  } else if (request.kind === 'bank' || request.kind === 'bank-crc') {
+    const opcode = (request.kind === 'bank' ? bankOpcodes : crcOpcodes)[request.bank - 1];
+    if (opcode === undefined) throw new RangeError('Unknown magnetic configuration bank');
+    logical.set([0x08, 0, opcode]);
+  } else {
+    throw new RangeError('Unknown J2W68 read request');
+  }
+  return frameJ2w68Output(logical);
+}
+
+// The stock transport fills the buffer with Random.NextBytes, then sets
+// logical byte zero to HAND. The caller supplies the remaining 19 bytes.
+export function encodeJ2w68Hand(randomTail: Uint8Array) {
+  if (randomTail.byteLength !== outputMask.length - 1) {
+    throw new RangeError('HAND requires exactly 19 random bytes');
+  }
+  return { reportId, data: outputMask.map((mask, i) => mask ^ (i === 0 ? 0x04 : randomTail[i - 1])) };
+}
+
+const rows = 5;
+const columns = 15;
+const recordBytes = 14;
+const snapshotBytes = rows * columns * recordBytes;
+const fragmentBytes = 12;
+export const j2w68BankFragmentCount = Math.ceil(snapshotBytes / fragmentBytes);
+// On firmware 1.5.7, the last fragment advertises 8 bytes. Only the first
+// 6 belong to the 5×15 matrix; the last two bytes are uninterpreted.
+export const j2w68BankFinalWireBytes = 8;
+
+// Fragments must already be unmasked and isolated to one INIT bank transfer.
+export function assembleJ2w68Bank(bank: Bank, fragments: readonly Uint8Array[]) {
+  const opcode = bankOpcodes[bank - 1];
+  if (opcode === undefined) throw new RangeError('Unknown magnetic configuration bank');
+  if (fragments.length !== j2w68BankFragmentCount) throw new RangeError('Incomplete or oversized magnetic configuration transfer');
+
+  const bytes = new Uint8Array((j2w68BankFragmentCount - 1) * fragmentBytes + j2w68BankFinalWireBytes);
+  const seen = new Set<number>();
+  for (const payload of fragments) {
+    if (payload.byteLength !== 20 || payload[0] !== 0x08 || payload[1] !== 0 || payload[2] !== opcode) {
+      throw new RangeError('Unexpected magnetic configuration payload');
+    }
+    const header = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+    const total = header.getUint16(3, true);
+    const index = header.getUint16(5, true);
+    if (total !== j2w68BankFragmentCount || index < 1 || index > total || seen.has(index)) {
+      throw new RangeError('Invalid or duplicate magnetic configuration fragment index');
+    }
+    const length = index === total ? j2w68BankFinalWireBytes : fragmentBytes;
+    if (index === total && payload[7] !== j2w68BankFinalWireBytes) throw new RangeError('Invalid final fragment size');
+    seen.add(index);
+    bytes.set(payload.subarray(8, 8 + length), (index - 1) * fragmentBytes);
+  }
+
+  return bytes;
+}
+
+export function decodeJ2w68Bank(bank: Bank, fragments: readonly Uint8Array[]) {
+  const bytes = assembleJ2w68Bank(bank, fragments);
+  const view = new DataView(bytes.buffer);
+  return Array.from({ length: rows * columns }, (_, slot) => {
+    const offset = slot * recordBytes;
+    return {
+      row: Math.floor(slot / columns),
+      column: slot % columns,
+      rtFlag: view.getUint8(offset),
+      rtHead: view.getUint16(offset + 2, true),
+      rtPress: view.getUint16(offset + 4, true),
+      rtRelease: view.getUint16(offset + 6, true),
+      fixedPress: view.getUint16(offset + 8, true),
+      fixedRelease: view.getUint16(offset + 10, true),
+      fixedDead: view.getUint16(offset + 12, true),
+    };
+  });
+}
