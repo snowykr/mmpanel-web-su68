@@ -74,12 +74,33 @@ def resolve(pe, value):
 
 
 RESOLVABLE = {'call', 'callvirt', 'newobj', 'ldftn', 'ldsfld', 'ldfld', 'stfld', 'ldtoken'}
+# The protected build loads literals with `ldc.i4 <offset>` followed by a call
+# to this getter, which returns the UTF-16 string stored at that table offset.
+STRING_GETTER = 0x06007535
+STRING_LOOKAHEAD = 4
 
 
-def disassemble(pe, raw):
+def load_strings(path):
+    if path is None or not path.exists():
+        return {}
+    data = path.read_bytes()
+    strings = {}
+    offset = 0
+    while offset + 4 <= len(data):
+        size, = struct.unpack_from('<I', data, offset)
+        if size % 2 or offset + 4 + size > len(data):
+            raise ValueError(f'invalid protected string record at {offset}')
+        strings[offset] = data[offset + 4:offset + 4 + size].decode('utf-16le')
+        offset += 4 + size
+    return strings
+
+
+def disassemble(pe, raw, strings=None):
+    strings = strings or {}
     header = struct.pack('<HHII', 0x3003, 8, len(raw), 0)
     body = read_method_body_from_bytes(header + bytes(raw))
-    for ins in body.instructions:
+    instructions = list(body.instructions)
+    for position, ins in enumerate(instructions):
         op = ins.opcode.name
         value = getattr(ins.operand, 'value', ins.operand)
         note = ''
@@ -87,6 +108,10 @@ def disassemble(pe, raw):
             name = resolve(pe, value)
             if name:
                 note = f'  ; {name}'
+        elif op == 'ldc.i4' and value in strings:
+            ahead = instructions[position + 1:position + 1 + STRING_LOOKAHEAD]
+            if any(getattr(i.operand, 'value', None) == STRING_GETTER for i in ahead):
+                note = f'  ; str={strings[value]!r}'
         yield f'IL_{ins.offset:04x} {op} {value}{note}'
 
 
@@ -95,6 +120,8 @@ def main():
     parser.add_argument('assembly', type=Path)
     parser.add_argument('mode', choices=('name', 'il'))
     parser.add_argument('target')
+    parser.add_argument('--strings', type=Path, default=TOOLS.parent / 'artifacts' / 'mmpanel' / 'model-strings.bin',
+                        help='decoded protected string table (offset -> UTF-16 literal)')
     args = parser.parse_args()
     pe = dnfile.dnPE(str(args.assembly))
     bodies = load_bodies(pe)
@@ -115,7 +142,7 @@ def main():
     row = pe.net.mdtables.MethodDef.rows[(token & 0xFFFFFF) - 1]
     print(f'== 0x{token:08x} {row.Name} bytes={len(raw) if raw else 0}')
     if raw:
-        for line in disassemble(pe, raw):
+        for line in disassemble(pe, raw, load_strings(args.strings)):
             print(line)
 
 
