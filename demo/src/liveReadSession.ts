@@ -1,4 +1,5 @@
-import { readJ2w68M1OnOpenHidDevice, readJ2w68VersionOnOpenHidDevice } from '../../tools/read_j2w68_webhid.ts';
+import { readJ2w68M1OnOpenHidDevice, readJ2w68PageCrcOnOpenHidDevice, readJ2w68VersionOnOpenHidDevice } from '../../tools/read_j2w68_webhid.ts';
+import { j2w68PageCrcOpcodes } from '../../tools/decode_j2w68.ts';
 import type { J2w68Bank, J2w68Trace } from '../../tools/read_j2w68.ts';
 import { encodeJ2w68KeyEdit } from '../../tools/encode_j2w68_edit.ts';
 import { writeJ2w68KeyOnOpenHidDevice } from '../../tools/write_j2w68_webhid.ts';
@@ -173,6 +174,23 @@ export async function readOwnedSu68Info(
   const firmware = await withOwnedSu68Device(hid, deadline, device,
     (opened, session) => readJ2w68VersionOnOpenHidDevice(opened, session, { trace }));
   return { firmware };
+}
+
+// Read-only page CRC probe. It sends one CRC query per selector and no editing
+// report. The values are opaque device-side checksums; see docs/PROTOCOL.md.
+export async function readOwnedSu68PageCrcs(
+  hid: LiveHid, signal: AbortSignal, boundBaseline?: LiveSnapshot, { trace }: { trace?: J2w68Trace } = {},
+) {
+  signal.throwIfAborted();
+  const device = boundBaseline === undefined ? await untilAborted(requestSu68Device(hid), signal) : boundDevice(boundBaseline);
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
+  return withOwnedSu68Device(hid, deadline, device, async (opened, session) => {
+    const values: { opcode: number; crc: number }[] = [];
+    for (const opcode of j2w68PageCrcOpcodes) {
+      values.push({ opcode, crc: await readJ2w68PageCrcOnOpenHidDevice(opened, opcode, session, { trace }) });
+    }
+    return values;
+  });
 }
 
 function sameBytes(a: Uint8Array, b: Uint8Array) {

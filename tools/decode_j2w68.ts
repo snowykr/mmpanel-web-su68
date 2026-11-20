@@ -50,7 +50,30 @@ export function frameJ2w68Output(logical: Uint8Array) {
   if (logical.byteLength > outputMask.length) throw new RangeError('Oversized J2W68 output payload');
   return { reportId, data: outputMask.map((mask, i) => mask ^ (logical[i] ?? 0)) };
 }
+// Configuration page CRC selectors observed in the stock client's own request
+// stream. They are read-only selectors: the same bytes never carried data.
+const pageCrcOpcodes = [0xc1, 0xc2, 0xc5, 0xc6] as const;
+export type J2w68PageCrcOpcode = typeof pageCrcOpcodes[number];
+export const j2w68PageCrcOpcodes = pageCrcOpcodes;
+
 type ReadRequest = { kind: 'version' } | { kind: 'bank' | 'bank-crc'; bank: Bank };
+
+export function encodeJ2w68PageCrcRead(opcode: J2w68PageCrcOpcode) {
+  if (!pageCrcOpcodes.includes(opcode)) throw new RangeError('Unknown J2W68 page CRC selector');
+  return frameJ2w68Output(Uint8Array.of(0x08, 0, opcode));
+}
+
+// Observed reply shape: 08 00 <opcode> 01 00 01 00 04 <crc32 LE>. The stored
+// value is opaque: nothing in this repository reproduces its algorithm.
+export function decodeJ2w68PageCrc(logical: Uint8Array, opcode: J2w68PageCrcOpcode) {
+  if (logical[0] !== 0x08 || logical[1] !== 0 || logical[2] !== opcode) {
+    throw new RangeError(`Unexpected reply to page CRC 0x${opcode.toString(16)}`);
+  }
+  if (logical[3] !== 1 || logical[4] !== 0 || logical[5] !== 1 || logical[6] !== 0 || logical[7] !== 4) {
+    throw new RangeError('Unexpected page CRC fragment layout');
+  }
+  return new DataView(logical.buffer, logical.byteOffset, logical.byteLength).getUint32(8, true);
+}
 
 // Exact fresh-queue framing. This describes bytes, not a send allowlist:
 // the observed standalone M1 query yielded only one fragment.

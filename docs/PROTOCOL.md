@@ -102,6 +102,62 @@ The startup read of a page is a fragment stream of the form `08 00 <op> <total:L
 
 Consequence: a remap write cannot be made safe from the evidence in hand. The `03 01` record shape is known, but the guard value, the page that actually stores the binding, and the record stride of the logical table are all still unknown. No host write to this family has been attempted, and the captured PCAPs were deleted after extracting these facts.
 
+### Configuration page checksums
+
+The four checksum selectors that the stock startup stream reports are directly readable with one request each:
+
+```
+OUT 08 <c1|c2|c5|c6> 00
+IN  08 00 <selector> 01 00 01 00 04 <value:LE32>
+```
+
+The reply is a single fragment whose advertised length is 4. It is slow: a 2 s deadline missed `0xc2`, `0xc5` and `0xc6` and the late frames then landed on the next read, so the client uses a 20 s deadline and the Windows probe waits 6 s per selector. Reading them is now implemented read-only in `readJ2w68PageCrc` (`tools/read_j2w68.ts`), in the Studio action **Read page checksums**, and in `artifacts/mmpanel/windows-page-crc-probe.cs`.
+
+Measured on firmware 1.5.7:
+
+```
+0xc1 = df908cca   changed from eaad4c74 in an earlier state
+0xc2 = 963c19e2   unchanged in every state observed so far
+0xc5 = 09555654
+0xc6 = b4c0dae0
+```
+
+`0xc2` staying fixed while `0xc1` moves is consistent with `0xc1` guarding the settings page that a remap edit changes, but which table each selector covers is still unproven. These values are opaque device-side checksums: no algorithm in this repository reproduces them, and `zlib.crc32` over every assembled page body matches none of them.
+
+### Remap record semantics from the host cache
+
+MMPanel caches its own decode of each page as a .NET BinaryFormatter graph under `%APPDATA%\MMPanel\J2W68\<serial>\MEM\`. `KEY_M1.bin`, `KEY_M2.bin` and `KEY_M3.bin` each hold 75 `MMPanel.Keyboard.J2W68.key` records, and every record contains `mod`, `layer`, `prog`, `media` and `dks` sub-records. This is host-side application state and it is not committed to this repository.
+
+Diffing `KEY_M3.bin` before and after a single `5 → G` save changes exactly two fields:
+
+```
+$.key[5].mod.key_row : 1 -> 3
+$.key[5].mod.mode    : 0 -> 1
+```
+
+That pins the record. `mod.key_row` and `mod.key_col` are 1-based target coordinates (`G` is row 3, column 5; the key labelled `5` itself is row 1, column 5), and `mod.mode` becomes 1 once a binding exists. Cross-reading the cached fields against the captured 17-byte payload explains every captured byte:
+
+| Payload byte | Meaning | Evidence |
+| --- | --- | --- |
+| 3 | layer, 0-based (`00` = M1, `02` = M3) | the `A` session carried `02`, the `5` sessions `00` |
+| 4 | source key column | `05` for the key labelled `5` |
+| 7 | target row, 1-based | `03` for `G` and for `A` |
+| 8 | target column, 1-based | `05` for `G`, `06` for `H` |
+| 13 | `mod.mode` | `01` in every bound record |
+
+So the write payload is the `mod_key` record, not a raw key id. This does not by itself unblock the write, because the guard value and the storage page are still unknown.
+
+### Compare-only guard probe
+
+Sending `08 c8 02 <value>` alone, with no begin, data or commit report, returns one fixed reply:
+
+```
+OUT 08 c8 02 <value>
+IN  00 fe 00 00 00 c8 00 c9 ... ff 00
+```
+
+The reply is byte-identical for the current `0xc1` value and for a deliberately wrong one, so outside the write sequence that frame is not a validated compare-and-swap verdict. It also produced no state change. No write to this family has been attempted from this repository.
+
 ## Browser implementation
 
 Studio targets desktop Chromium with a viewport of at least 1280 × 720 CSS pixels. Mobile and smaller viewports are not supported. A desktop Chrome smoke test at 1280 × 720 replayed the real independent capture through mocked WebHID: 140 sends, one open/close, 75 displayed matrix rows, no alerts and no page-wide horizontal overflow. This Chrome run used recorded replies; real Windows Ego WebHID verification is documented separately above. The final native Ego page at 1280 × 720 displayed 75 records and 68 stock-coordinate choices, with no page-wide horizontal overflow or alerts after restoration. The Windows hardware page is served over a loopback-only tunnel and operated through the installed Ego CLI using its non-elevated console token. Browser-owned HID permission was granted by the operator; later reads reuse that grant rather than opening another chooser.

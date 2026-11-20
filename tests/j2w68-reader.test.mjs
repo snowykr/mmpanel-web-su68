@@ -4,7 +4,7 @@ import { setImmediate } from 'node:timers/promises';
 import {
   applyOwnedSu68Edit, isSu68SnapshotRestored, readOwnedSu68Session, Su68RecoveryRequiredError,
 } from '../demo/src/liveReadSession.ts';
-import { readJ2w68M1 } from '../tools/read_j2w68.ts';
+import { readJ2w68M1, readJ2w68PageCrc } from '../tools/read_j2w68.ts';
 import { readJ2w68M1OnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
 
 const rxMask = Buffer.from('6a6d64663f2ef0430a41ea8f2bfce0e7d5527ba5', 'hex');
@@ -685,4 +685,41 @@ test('does not send HAND when cancellation races with a valid receive', async ()
     { name: 'AbortError' },
   );
   assert.deepEqual(session.events, expected);
+});
+
+function crcReply(selector, value) {
+  const payload = Buffer.alloc(20);
+  payload.set([8, 0, selector, 1, 0, 1, 0, 4]);
+  payload.writeUInt32LE(value, 8);
+  return input(payload);
+}
+
+test('reads one configuration page checksum with exactly one request and one reply', async () => {
+  for (const [selector, value] of [[0xc1, 0xeaad4c74], [0xc2, 0xe2193c96], [0xc5, 0x54565509], [0xc6, 0xe0dac0b4]]) {
+    const expected = [output([8, 0, selector]), ['receive', crcReply(selector, value)]];
+    const session = mockSession(expected);
+    assert.equal(await readJ2w68PageCrc(session.transport, selector), value);
+    assert.deepEqual(session.events, expected);
+    assert.equal(session.turns, 0, 'a checksum query must not send a HAND frame');
+  }
+});
+
+test('rejects a page checksum reply for a different selector or an unexpected layout', async () => {
+  for (const reply of [
+    crcReply(0xc2, 1),
+    input([8, 1, 0xc1, 1, 0, 1, 0, 4, 0, 0, 0, 0]),
+    input([8, 0, 0xc1, 1, 0, 1, 0, 8, 0, 0, 0, 0]),
+    input([8, 0, 0xc1, 2, 0, 1, 0, 4, 0, 0, 0, 0]),
+  ]) {
+    const session = mockSession([output([8, 0, 0xc1]), ['receive', reply]]);
+    await assert.rejects(readJ2w68PageCrc(session.transport, 0xc1), { name: 'RangeError' });
+  }
+});
+
+test('refuses page checksum selectors outside the observed read-only set', async () => {
+  const session = mockSession([]);
+  for (const selector of [0xc7, 0xc8, 0xc9, 0xe1, 0xf2, 0x19]) {
+    await assert.rejects(readJ2w68PageCrc(session.transport, selector), { name: 'RangeError' });
+  }
+  assert.deepEqual(session.events, []);
 });

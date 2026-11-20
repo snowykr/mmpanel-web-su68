@@ -28,8 +28,10 @@ type LiveSnapshotProps = {
   bank: 1 | 2 | 3;
   setBank: (bank: 1 | 2 | 3) => void;
   firmware: string | null;
+  pageCrcs: readonly { opcode: number; crc: number }[] | null;
   trace: readonly string[];
   onReadInfo: () => void;
+  onReadPageCrcs: () => void;
   onRead: () => void;
   onDisconnect: () => void;
   onApply: (row: number, column: number, patch: KeyPatch) => void;
@@ -257,8 +259,8 @@ function LiveKeyEditor({ status, snapshot, recoveryBaseline, restorePosition, on
 }
 
 export function LiveSnapshot({
-  status, error, snapshot, recoveryBaseline, restorePosition, bank, setBank, firmware, trace,
-  onRead, onReadInfo, onDisconnect, onApply, onRestore, canRestore,
+  status, error, snapshot, recoveryBaseline, restorePosition, bank, setBank, firmware, pageCrcs, trace,
+  onRead, onReadInfo, onReadPageCrcs, onDisconnect, onApply, onRestore, canRestore,
 }: LiveSnapshotProps) {
   const titleId = useId();
   const [selected, setSelected] = useState(positionId(su68Matrix[0]));
@@ -286,11 +288,15 @@ export function LiveSnapshot({
         <div className="button-row">
           <button className="primary" type="button" disabled={status === 'reading'} onClick={onRead}>Read M{bank} snapshot</button>
           <button className="quiet" type="button" disabled={status === 'reading'} onClick={onReadInfo}>Read device info</button>
+          <button className="quiet" type="button" disabled={status === 'reading'} onClick={onReadPageCrcs}>Read page checksums</button>
           <button className="quiet" type="button" onClick={onDisconnect}>Disconnect</button>
           {snapshot && <button className="quiet" type="button" disabled={status === 'reading'} onClick={() => downloadSnapshot(snapshot)}>Download snapshot JSON</button>}
         </div>
         <p className="status" role="status">{statusText}</p>
         {firmware && <p className="muted">Device firmware: <code className="count">{firmware}</code> (read-only query).</p>}
+        {pageCrcs && pageCrcs.length > 0 && <p className="muted">Page checksums (read-only, opaque device values):{" "}
+          {pageCrcs.map(({ opcode, crc }) => <code className="count" key={opcode}>0x{opcode.toString(16)}: {crc.toString(16).padStart(8, '0')} </code>)}
+        </p>}
         {errorText && <p className="status" role="alert">{errorText}</p>}
         {recoveryBaseline && <div>
           <p className="status" role="alert">Recovery required. Settings writes are blocked until a read on the original device verifies the saved original bank. Reading or disconnecting does not discard this restriction.</p>

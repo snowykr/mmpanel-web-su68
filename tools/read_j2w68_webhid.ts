@@ -1,4 +1,5 @@
-import { readJ2w68M1, readJ2w68Version, type J2w68Trace, type J2w68Bank } from './read_j2w68.ts';
+import { readJ2w68M1, readJ2w68PageCrc, readJ2w68Version, type J2w68Trace, type J2w68Bank } from './read_j2w68.ts';
+import type { J2w68PageCrcOpcode } from './decode_j2w68.ts';
 
 interface OpenHidDevice extends EventTarget {
   readonly opened: boolean;
@@ -99,6 +100,15 @@ export async function readJ2w68M1OnOpenHidDevice(
     readJ2w68M1(transport, {
       signal: session, bank, trace, randomTail: () => crypto.getRandomValues(new Uint8Array(19)),
     }));
+}
+
+// Read-only page CRC query. Exactly one request and one reply per call and it
+// never sends an editing report.
+export async function readJ2w68PageCrcOnOpenHidDevice(
+  device: OpenHidDevice, opcode: J2w68PageCrcOpcode, signal?: AbortSignal, { trace }: SessionOptions = {},
+) {
+  return withReportChannel(device, signal, (transport, session) =>
+    readJ2w68PageCrc(transport, opcode, { signal: session, trace }));
 }
 
 // Read-only device information query. It sends exactly one request and

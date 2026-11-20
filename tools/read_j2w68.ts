@@ -1,6 +1,7 @@
 import {
-  assembleJ2w68Bank, decodeJ2w68Bank, decodeJ2w68Input, decodeJ2w68Version, encodeJ2w68Hand, encodeJ2w68Read,
-  encodeJ2w68Startup, j2w68BankFinalWireBytes, j2w68BankFragmentCount,
+  assembleJ2w68Bank, decodeJ2w68Bank, decodeJ2w68Input, decodeJ2w68PageCrc, decodeJ2w68Version, encodeJ2w68Hand,
+  encodeJ2w68PageCrcRead, encodeJ2w68Read, encodeJ2w68Startup, j2w68BankFinalWireBytes, j2w68BankFragmentCount,
+  type J2w68PageCrcOpcode,
 } from './decode_j2w68.ts';
 
 export type J2w68Bank = 1 | 2 | 3;
@@ -28,6 +29,22 @@ const startup = [
   { opcode: 0x11, count: 2, finalLength: 6 },
   { opcode: 0x18, count: 38, finalLength: 6 },
 ] as const;
+
+// Read-only page CRC query. It sends no editing report, so it cannot change
+// stored settings; the returned value is an opaque device-side checksum.
+export async function readJ2w68PageCrc(
+  transport: J2w68Transport, opcode: J2w68PageCrcOpcode, { signal, trace }: ReadOptions = {},
+) {
+  const deadline = readDeadline(signal);
+  const request = encodeJ2w68PageCrcRead(opcode);
+  trace?.('tx', request.data);
+  await transport.send(request.reportId, request.data, deadline, true);
+  deadline.throwIfAborted();
+  const frame = await transport.receive(deadline);
+  deadline.throwIfAborted();
+  trace?.('rx', new Uint8Array(frame.data.buffer, frame.data.byteOffset, frame.data.byteLength));
+  return decodeJ2w68PageCrc(decodeJ2w68Input(frame.reportId, frame.data), opcode);
+}
 
 // Observed prefix on firmware 1.5.7, ending after the first magnetic bank.
 // No live transport is provided here. The initial handle must have no stale reports.
