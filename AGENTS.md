@@ -12,6 +12,7 @@
 
 - Keep the probe metadata-only until the device and read protocol are verified. Separate static findings from hardware observations; do not guess IDs or report formats.
 - Follow [the capture safety procedure](docs/WINDOWS_CAPTURE.md). Do not send unknown reports or run firmware, bootloader, or calibration operations. Obtain explicit approval with the exact command and rollback steps before any device write.
+- Complete independent offline analysis and remote preparation without waiting for physical access. When only the operator can unblock a step, name the exact action, host, and expected observable result.
 
 ## Documentation and PRs
 
