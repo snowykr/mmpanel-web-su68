@@ -17,7 +17,11 @@ Lengths are descriptor-declared payload bytes excluding the one-byte Report ID. 
 
 ## Browser observations
 
-Desktop Chrome exposed WebHID on localhost. An automated chooser attempt did not return a device list, so it does not establish chooser visibility or filtering. Do not assume the browser exposes the same interfaces or reports as macOS. No device was opened and no HID reports were exchanged by the probe.
+On 2026-11-20, the user selected `SU68` in the WebHID chooser in Ego Browser (Chromium 156, as reported by its user agent) on macOS. The localhost probe received three `HIDDevice` objects with VID/PID `2233:0061`; `navigator.hid.getDevices()` independently confirmed their metadata after the grant.
+
+- Both `0x0c/0x00` collections were exposed: one with Report `0x04`, the other with Report `0x05`. Both reports described 160 bits (20 bytes) of payload in each direction, matching USB interfaces 2 and 3.
+- The third object exposed Reports `0x02` and `0x03`, matching the mouse and consumer-control interface. No keyboard collection or Report `0x01` was present in the returned objects.
+- All three objects reported `opened: false`. The probe did not open a device or exchange any reports. Exposed report metadata does not establish that report I/O works or that either report carries settings.
 
 ## With an SU68 connected
 
@@ -35,4 +39,4 @@ Desktop Chrome exposed WebHID on localhost. An automated chooser attempt did not
 2. From the repository root, run `python3 -m http.server 8000 --bind 127.0.0.1 --directory web` and open <http://127.0.0.1:8000/> in desktop Chrome. Click the device selection button. Select only a positively identified SU68; otherwise, cancel.
 3. Compare VID/PID, usage page and usage, report direction, and report IDs per collection with the OS inventory. Matching names or VID/PID do not establish that interfaces are the same. Remove serial numbers and host paths before sharing. The probe does not show the raw report descriptor or USB interface number.
 
-**Unverified:** Chrome chooser visibility, exposed collections and reports, actual report access, and the role of each candidate interface. An empty result cannot distinguish disconnection, cancellation, or browser filtering. Chooser visibility alone does not establish that `open()` or report I/O will work.
+**Unverified:** `open()` and actual report access, the role of each candidate interface, and behavior on other browsers or hardware revisions. An empty result cannot distinguish disconnection, cancellation, or browser filtering. Chooser visibility alone does not establish that `open()` or report I/O will work.
