@@ -1,0 +1,48 @@
+:root {
+  font-family: system-ui, sans-serif;
+  color: #edf3f0;
+  background: #101614;
+  color-scheme: dark;
+  --muted: #adbbb5;
+  --border: #3a4a43;
+  --accent: #a2f1c3;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 79rem; margin: auto; padding: clamp(1rem, 4vw, 3rem); }
+header { margin-bottom: 1.5rem; }
+.eyebrow { color: var(--accent); font: 700 .82rem ui-monospace, monospace; letter-spacing: .1em; }
+h1 { font-size: clamp(2rem, 6vw, 3.5rem); margin: .25em 0; letter-spacing: -.04em; }
+h2 { margin: 0; font-size: 1.15rem; }
+p { line-height: 1.5; color: var(--muted); }
+strong { color: var(--accent); }
+.workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(16rem, 20rem); gap: 1rem; }
+.panel { min-width: 0; padding: 1rem; border: 1px solid var(--border); border-radius: .85rem; background: #18221e; }
+.key-scroll { overflow-x: auto; padding: .4rem; border-radius: .4rem; }
+.keys { width: max-content; min-width: 100%; display: grid; justify-content: center; gap: .25rem; }
+.key-row { display: flex; gap: .25rem; }
+.key-row button {
+  height: 2.75rem;
+  border: 1px solid #52665c;
+  border-radius: .35rem;
+  background: #24332c;
+  color: inherit;
+  font: 650 .74rem system-ui, sans-serif;
+  padding: 0;
+  cursor: pointer;
+}
+.key-row button:hover { border-color: var(--accent); }
+.key-row button[aria-pressed="true"] { background: var(--accent); color: #10261a; border-color: var(--accent); }
+:focus-visible { outline: 2px solid #fcdb85; outline-offset: 2px; }
+.control { margin-top: 1.3rem; }
+.control-title { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .25rem .65rem; }
+.control-title span { color: var(--accent); font: .8rem ui-monospace, monospace; }
+.control input { display: block; width: 100%; margin: .6rem 0; accent-color: var(--accent); }
+.control p, .ephemeral { margin: 0; font-size: .875rem; }
+.ephemeral { border-top: 1px solid var(--border); margin-top: 1rem; padding-top: .8rem; }
+
+.reset { margin-top: .8rem; padding: .45rem .7rem; border: 1px solid #52665c; border-radius: .35rem; background: #24332c; color: inherit; font: inherit; cursor: pointer; }
+.reset:hover { border-color: var(--accent); }
+
+@media (max-width: 57rem) { .workspace { grid-template-columns: minmax(0, 1fr); } }

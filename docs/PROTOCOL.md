@@ -14,7 +14,14 @@ The current `web/` probe only supports device selection and metadata display. It
 
 - **Use TypeScript for the codec and WebHID adapter.** Decode request and response bytes with `Uint8Array` and `DataView` and explicit lengths and endianness. Keep the codec pure so captured responses can be tested without Chrome. A separate session adapter owns the chooser, device matching, report I/O, request ordering, timeouts, and disconnect cleanup. Match responses before updating the UI. A verified request may send a report to read settings; that does not authorize arbitrary reports or settings writes.
 - **Keep device state separate from app state.** Keep the last verified device snapshot separate from unsaved edits and host preferences. Export a versioned JSON snapshot locally. Do not mirror undocumented MMPanel storage or imply that a browser preference or export has been saved to the keyboard.
-- **Use React + TypeScript + Vite when the configurator needs a component UI.** Keep the current static probe independent. Start with a 2D keyboard layout, per-key selection, and AP/RT panels that consume a typed view model, not `HIDDevice`. Use in-memory state until heavier state tooling is justified; fixture data must be labeled and must never call WebHID. Deploy the built app on HTTPS; use localhost for development.
+- **Keep UI independent of report I/O.** The React + TypeScript + Vite prototype in `demo/` uses a synthetic 68-key layout and per-key AP/RT values (0–10 demo units, defaults 5 and 3). Arrow keys move focus; Enter or Space selects a key. Reset or reload clears all edits. The demo has no device access, persistent storage, or dependency on the static probe in `web/`.
+
+  ```sh
+  npm --prefix demo ci
+  npm --prefix demo run dev
+  ```
+
+  Open <http://127.0.0.1:5173/>. Build with `npm --prefix demo run build`; serve `demo/dist/` as a separate static site. Use HTTPS for deployment and localhost for development.
 - **Do not port the Windows EXE to WebAssembly.** The WPF UI, SetupAPI, Windows HID bindings, and runtime bootstrap are host-specific. WebAssembly would still need browser host calls for WebHID permission and I/O; it cannot make a protected collection available. Revisit WASM only for an existing portable codec worth reusing or an independently measured CPU bottleneck. Firmware changes are separate from this browser design.
 
 ## VIA reuse decision

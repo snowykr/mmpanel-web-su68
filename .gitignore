@@ -2,6 +2,7 @@
 .gjc/
 node_modules/
 coverage/
+/demo/dist/
 
 # Local vendor inputs and analysis outputs; stage source by exact path.
 /MMPanel_Setup 4.64.exe

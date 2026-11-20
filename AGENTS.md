@@ -3,6 +3,7 @@
 ## Layout and checks
 
 - `web/` is the static WebHID probe. Serve it directly; there is no build step or generated bundle. From the repo root: `python3 -m http.server 8000 --bind 127.0.0.1 --directory web`. Use Chrome at <http://127.0.0.1:8000/>.
+- `demo/` is a separate, synthetic React configurator with no hardware access. Run `npm --prefix demo ci` then `npm --prefix demo run dev`. Verify with `npm --prefix demo run build`; serve or deploy `demo/dist/` without committing it.
 - `tests/` contains Node tests. Run `node --test tests/*.test.mjs` before opening a PR. For browser behavior changes, also smoke-test on localhost and state whether a real SU68 was tested.
 - `tools/` contains offline analysis scripts. `inspect_mmpanel.py` uses `uv` to inspect a hash-pinned local assembly without executing it. See [reproduction instructions](docs/MMPanel_STATIC_ANALYSIS.md).
 - `docs/` records device evidence, protocol findings, and capture procedures. Keep generated output, vendor binaries, and raw captures out of Git. Keep analysis artifacts in `artifacts/` and raw captures in `captures/`. Stage by explicit path and check the staged diff; do not rely on `.gitignore` alone.
