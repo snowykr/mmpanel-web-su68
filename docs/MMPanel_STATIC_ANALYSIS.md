@@ -23,6 +23,30 @@
 - `dncil` 1.0.2 decoded 33,722 managed method bodies. The scan found no direct MethodDef calls or function-pointer references to the selected HID declarations. Their presence does not establish runtime reachability, indirect calls, or use with the SU68. The `Stream.Read` candidate `0x06007546` creates a file stream, and the `Stream.Write` candidate `0x06007549` creates a `CryptoStream`. Neither is evidence of HID traffic.
 - REA `inspect_managed_artifact` (`ev_d94a9c416902bc17c627e4ef6ff579a2dcf5ce60f4b2c0f690a319bb4c8b8417`) reported duplicate Module/Assembly rows, invalid GUID/Blob indices, and an unknown MVID. Coverage is partial. Obfuscated names and missing direct calls warrant further tracing, but no indirect calling mechanism was verified.
 
-## Hypothesis and gaps
+## Reconstructed HID dispatch
 
-One possible path is SetupAPI enumeration, opening a device handle, then exchanging HID reports or stream data. SU68 model matching, the actual call path, settings serialization and units, read requests, and update branches remain unmapped. Compare static findings with [capture evidence](WINDOWS_CAPTURE.md). Do not construct or send reports based on API declarations alone.
+Method `0x06007533` reads the 59,640-byte resource `FAsRLZLhUKE73PCJDP.vyoXU3GvRYkIkEemyM` at `IL_003d–IL_0042`. After deobfuscation it builds a field-token → encoded method-token dictionary (`IL_0408–IL_043b`), masks the method token with `0x3fffffff`, resolves it with `Module.ResolveMethod`, and assigns a delegate (`IL_0472–IL_04e9`, `IL_0656–IL_065b`). The offline reconstruction produced 7,455 unique pairs; every field and masked target points into the expected metadata table. The decoded bytes have SHA-256 `2ed4d9d7c13991fa3c7628b9502943786de9a9b5f5840cd5b69242bc8af065d9`.
+
+| Delegate field | Resolved target | API role (not observed traffic) |
+| --- | --- | --- |
+| `0x04007a22`, `0x04007a25`, `0x04007a26` | `SetupDiGetClassDevs`, `SetupDiEnumDeviceInterfaces`, `SetupDiGetDeviceInterfaceDetail` | Enumerate interfaces |
+| `0x04007a87`, `0x04007a88` | `CreateFile`, `HidD_GetAttributes` | Open a handle and query HID identity |
+| `0x04007a43`, `0x04007a44` | `HidD_GetPreparsedData`, `HidP_GetCaps` | Query HID capabilities |
+| `0x04007a45`, `0x04007a46` | `HidD_GetFeature`, `HidD_GetInputReport` | Receive feature and input reports |
+| `0x04007a47`, `0x04007a48` | `HidD_SetFeature`, `HidD_SetOutputReport` | Send feature and output reports |
+
+Reproduce on macOS with `uv` from the repository root (the command reads bytes; it does not load or execute MMPanel):
+
+```sh
+uv run tools/inspect_mmpanel.py artifacts/mmpanel/4.64.J3tTqb/app/MMPanel.exe > artifacts/mmpanel/dispatch.json
+```
+
+The JSON separates declaration, delegate binding, and static field loads. There are 17 mapped SetupAPI/HID/`CreateFile` targets, but the file-backed CIL scan found no direct calls or `ldsfld` loads of those fields. The mapping alone does not show which transports the SU68 uses or their call order. `dnfile` emits a stream-size diagnostic while parsing this build; the tool also checks the input hash, decoded hash, and token bounds.
+
+## Startup and settings evidence
+
+- `USBLib.UsbDevice` names `SendThreadInit20` (`0x06000055`), `GetInputReportData_Big` (`0x06000056`), and `GetInputReportData20` (`0x06000057`). `USBLib.UsbBigDevice` names `SendThreadInit` (`0x0600007b`), `GetInputReportData_Big` (`0x0600007c`), and `thread_send` (`0x0600007f`). These are anchors, not proof of protocol versions or packet lengths. Both send initializers have a four-byte `nop; nop; nop; ret` body in the file. Of the 33,722 decoded bodies, 27,249 have one of four trivial four-byte return shapes.
+- Both inspected HID delegate type initializers (`0x060076f3`, `0x06007733`) call `0x0600753b` before binding via `0x06007533`. The former reads the 9,153,997-byte resource `lKt0jPlNL40xrN9Nb1.ScT2Fpw3Xcwpjj7pST`, compares module names against `clrjit.dll`, and takes a function pointer to `0x06007537` at `IL_4196`. That callback performs a table lookup and copies bytes into an allocated buffer before writing pointer/length fields and delegating again. Together with the tiny method bodies, this is strong static evidence of code restoration around JIT compilation. The body table and restored CIL have not been recovered.
+- The shipped `userappdata/MMPanel/setting.ini` contains only `[LanguageSetting]` with `Language = CN` and `DicomCharsetEncoding = "utf-8"`. Metadata also exposes `MMPanel.Properties.Settings` (`0x0200010d`), .NET settings types, and mapped `RegistryKey` methods. None establish where AP/RT, keymaps, or profiles are persisted. Keep host preferences, profile exports, and device storage separate until the application paths are recovered.
+
+The static boundary is now the protected bodies, not the P/Invoke import table. Packet bytes, payload layout, units, model selection, update routing, and on-device persistence remain unverified. Correlate restored methods with [capture evidence](WINDOWS_CAPTURE.md) before implementing or replaying any command.
