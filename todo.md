@@ -29,7 +29,7 @@ Status legend: **done** = implemented, tested, and verified on this SU68 · **pa
 | 6 | Fixed release / deadzone | `fixedRelease`, `fixedDead` raw fields | **done** | Editable in the live editor as raw integers; the same unit caveat as RT head |
 | 7 | Multi-key edit | serializer supports per-key frames only so far | re | `ApplyToAll` type `7` branch is traced statically; needs framing and live proof |
 | 8 | Layers | `dev_cfg_t.mag_cfg_layer` + M2/M3 banks | partial | Read M2/M3; layer semantics for writes unverified |
-| 9 | Remap / layer assignment | `FullKeyProgViewModel` exists | re | The live remap table is **page `0x13`**: a `5 → G` → `5 → H` change moved exactly `page[226]` (`0x05 → 0x06`) with `page[225] = 0x03` as the target row, matching the MMPanel host cache. The write framing is proven on hardware (`e1` / `03 01 <17 B>` / `e2`, silently applied, judged by re-reading the page), the page token is writable and readable, and an idempotent record changes nothing. What is still unknown is the 17-byte payload layout: three positions were traced (`d[1] → page[4]`, `d[5] → page[48]`, `d[13] → page[17]`) but no linear rule relates them, so a record that addresses an arbitrary key cannot yet be constructed |
+| 9 | Remap / layer assignment | one record per key, written into page `0x13` | **done** | Hardware-verified: `08 e1` / `08 03 01 <17 B>` / `08 e2` with `d[4]` = record index, `d[7]` = target row, `d[8]` = target column, `d[13]` = mode 1. Key 5 was written to row 3 / column 7 and restored by readback (`page[225]`, `page[226]`). Studio exposes **Write remap** with readback verification and one automatic restore. Only `mode = 1` records are decoded; a `mode = 0` sweep showed a second, still-undecoded layout |
 | 10 | Advanced keys (SOCD, A-SOCD, DKS, Tap Hold, OKS, Modifier) | `ComboKeyProgViewModel`, `DKSModeViewModel` exist | re | No verified report family |
 | 11 | Focus keys | not found in the J2W68 path | re | Scan static analysis before claiming support |
 | 12 | Lighting | separate `MMLight` device/ROM in MMPanel | re | Not part of the verified `MI_02` family; investigate before any attempt |
@@ -74,7 +74,7 @@ IL reader status (2026-11-21): `tools/dump_mmpanel_il.py` now disassembles the p
 
 - [ ] M2/M3 write transaction (needs layer semantics and a live proof). Do not send a layered type-1 frame until the layer byte is proven; an unverified write could leave a non-M1 bank altered with no verified rollback.
 - [ ] Multi-key / apply-to-all framing. `MagRapidTrigViewModel.ApplyToAll` exists, but the captured edit frames only cover one record, so the all-key frame layout is unproven.
-- [ ] Remap and layer assignment: page, token and session framing are proven; the 17-byte record payload layout is the only remaining unknown, and it needs either the obfuscated serializer or a further single-field capture.
+- [x] Remap and layer assignment: page `0x13`, token and the four proven payload positions are implemented with readback verification. `mode = 0` records still need decoding before clearing a binding through this client.
 - [ ] DKS/Combo/SOCD/tap-hold/OKS.
 - [ ] Lighting, if it lives in a reachable interface at all.
 - [ ] Polling rate, NKRO, key locks, sleep.

@@ -102,6 +102,37 @@ The startup read of a page is a fragment stream of the form `08 00 <op> <total:L
 
 Consequence: a remap write cannot be made safe from the evidence in hand. The `03 01` record shape is known, but the guard value, the page that actually stores the binding, and the record stride of the logical table are all still unknown. No host write to this family has been attempted, and the captured PCAPs were deleted after extracting these facts.
 
+### Verified remap write
+
+The Programming save is decoded and reimplemented. One session is three reports and the device answers none of them:
+
+```
+OUT 08 e1                                            write begin
+OUT 08 03 01 00 00 00 00 05 00 00 03 07 00 00 00 00 01 00 00 00    record: key 5 -> row 3, column 7
+OUT 08 e2                                            write end
+```
+
+The 17 payload bytes are addressed as `d[0..16]` after the `08 03 01` prefix. Only four positions are proven, and every other byte is zero exactly as the stock client sends it:
+
+| Payload byte | Meaning | Page effect |
+| --- | --- | --- |
+| `d[4]` | record index | selects `page[4 + 44 * d[4]]` |
+| `d[7]` | target row (1-5) | lands in `page[4 + 44 * d[4] + 1]` |
+| `d[8]` | target column (1-15) | lands in `page[4 + 44 * d[4] + 2]` |
+| `d[13]` | mode, `1` for a binding | required for the row/column pair to apply |
+
+Proof on firmware 1.5.7, key 5 on the experimental layer, every step judged by re-reading page `0x13`:
+
+```
+before      page[225] = 0x01  page[226] = 0x05     (key 5 bound to itself)
+write J     page[225] = 0x03  page[226] = 0x07     (key 5 -> row 3, column 7)
+write back  page[225] = 0x01  page[226] = 0x05     (restored, page identical to before)
+```
+
+The write is selective: the record's other bytes are untouched. `page[238] = 0x1e` (an internal delay value) and `page[262..263] = 0x14 0xff` were unchanged by all of these writes, so sending zeros in the unproven payload positions does not clear the rest of the record. An earlier sweep that varied `d[13] = 0` records showed a different, still-undecoded layout, so the mode byte selects the record type rather than merely flagging a binding; only `mode = 1` is implemented.
+
+The client implements this as `encodeJ2w68RemapSession` (`tools/encode_j2w68_remap.ts`), `remapJ2w68BindingOnOpenHidDevice` (`tools/read_j2w68_webhid.ts`) and the Studio action **Write remap**. The action reads page `0x13`, sends the session, re-reads the page, and restores the previous binding once if the requested one did not land; a failed restoration raises instead of reporting success.
+
 ### Configuration page checksums
 
 The four checksum selectors that the stock startup stream reports are directly readable with one request each:
