@@ -28,7 +28,7 @@ Status legend: **done** = implemented, tested, and verified on this SU68 · **pa
 | 6 | Fixed release / deadzone | `fixedRelease`, `fixedDead` raw fields | partial | Serialized today but read-only in the UI; expose with raw units |
 | 7 | Multi-key edit | serializer supports per-key frames only so far | re | `ApplyToAll` type `7` branch is traced statically; needs framing and live proof |
 | 8 | Layers | `dev_cfg_t.mag_cfg_layer` + M2/M3 banks | partial | Read M2/M3; layer semantics for writes unverified |
-| 9 | Remap / layer assignment | `FullKeyProgViewModel` exists | re | Write family captured (`e1`/`03 01`/`c8 00`/`e2`, CRC-guarded); page read opcode and record layout still unknown |
+| 9 | Remap / layer assignment | `FullKeyProgViewModel` exists | re | Save family captured (`e1`/`03 01`/`c8 00`/`e2`) with the edited key at payload byte 4 and the target key id at byte 8; the `c8 02` guard token is not a hash of any read page, so a safe write is blocked |
 | 10 | Advanced keys (SOCD, A-SOCD, DKS, Tap Hold, OKS, Modifier) | `ComboKeyProgViewModel`, `DKSModeViewModel` exist | re | No verified report family |
 | 11 | Focus keys | not found in the J2W68 path | re | Scan static analysis before claiming support |
 | 12 | Lighting | separate `MMLight` device/ROM in MMPanel | re | Not part of the verified `MI_02` family; investigate before any attempt |
