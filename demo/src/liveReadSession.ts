@@ -1,4 +1,5 @@
-import { readJ2w68M1OnOpenHidDevice } from '../../tools/read_j2w68_webhid.ts';
+import { readJ2w68M1OnOpenHidDevice, readJ2w68VersionOnOpenHidDevice } from '../../tools/read_j2w68_webhid.ts';
+import type { J2w68Bank, J2w68Trace } from '../../tools/read_j2w68.ts';
 import { encodeJ2w68KeyEdit } from '../../tools/encode_j2w68_edit.ts';
 import { writeJ2w68KeyOnOpenHidDevice } from '../../tools/write_j2w68_webhid.ts';
 import { requestSu68Device, type HidChooser, type HidDeviceMetadata } from './hidIdentity.ts';
@@ -148,13 +149,30 @@ async function withOwnedSu68Device<T>(
   return result.value;
 }
 
-export async function readOwnedSu68Session(hid: LiveHid, signal: AbortSignal, boundBaseline?: LiveSnapshot) {
+export async function readOwnedSu68Session(
+  hid: LiveHid, signal: AbortSignal, boundBaseline?: LiveSnapshot,
+  { bank = 1, trace }: { bank?: J2w68Bank; trace?: J2w68Trace } = {},
+) {
   signal.throwIfAborted();
   const device = boundBaseline === undefined ? await untilAborted(requestSu68Device(hid), signal) : boundDevice(boundBaseline);
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
-  const snapshot = await withOwnedSu68Device(hid, deadline, device, readJ2w68M1OnOpenHidDevice);
+  const snapshot = await withOwnedSu68Device(hid, deadline, device,
+    (opened, session) => readJ2w68M1OnOpenHidDevice(opened, session, { bank, trace }));
   snapshotDevices.set(snapshot, device);
   return snapshot;
+}
+
+// Read-only device information. It never writes settings and never schedules
+// a restoration, because it sends no editing report.
+export async function readOwnedSu68Info(
+  hid: LiveHid, signal: AbortSignal, boundBaseline?: LiveSnapshot, { trace }: { trace?: J2w68Trace } = {},
+) {
+  signal.throwIfAborted();
+  const device = boundBaseline === undefined ? await untilAborted(requestSu68Device(hid), signal) : boundDevice(boundBaseline);
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+  const firmware = await withOwnedSu68Device(hid, deadline, device,
+    (opened, session) => readJ2w68VersionOnOpenHidDevice(opened, session, { trace }));
+  return { firmware };
 }
 
 function sameBytes(a: Uint8Array, b: Uint8Array) {
@@ -177,7 +195,9 @@ export async function applyOwnedSu68Edit(
 ) {
   encodeJ2w68KeyEdit(0, updated); // Validate before any device access.
   const original = baseline.records.find(r => r.row === updated.row && r.column === updated.column);
-  if (!original || baseline.activeMagneticLayer !== 0) throw new Error('Only the active M1 bank is supported.');
+  if (!original || baseline.bank !== 1 || baseline.activeMagneticLayer !== 0) {
+    throw new Error('Only the active M1 bank is supported.');
+  }
   if (sameRecords([original], [updated])) throw new Error('The selected record has not changed.');
   encodeJ2w68KeyEdit(0, original);
   signal.throwIfAborted();

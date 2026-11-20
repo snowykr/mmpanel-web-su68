@@ -1,7 +1,18 @@
 import {
-  assembleJ2w68Bank, decodeJ2w68Bank, decodeJ2w68Input, encodeJ2w68Hand, encodeJ2w68Read, encodeJ2w68Startup,
-  j2w68BankFinalWireBytes, j2w68BankFragmentCount,
+  assembleJ2w68Bank, decodeJ2w68Bank, decodeJ2w68Input, decodeJ2w68Version, encodeJ2w68Hand, encodeJ2w68Read,
+  encodeJ2w68Startup, j2w68BankFinalWireBytes, j2w68BankFragmentCount,
 } from './decode_j2w68.ts';
+
+export type J2w68Bank = 1 | 2 | 3;
+const bankOpcodes = [0x19, 0x1a, 0x1b] as const;
+const crcOpcodes = [0xc7, 0xc8, 0xc9] as const;
+export type J2w68Trace = (direction: 'tx' | 'rx', wire: Uint8Array) => void;
+type ReadOptions = { signal?: AbortSignal; trace?: J2w68Trace };
+
+function readDeadline(signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(10_000);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
 
 // The caller owns exclusive access and must buffer input even while send()
 // is in flight. Both methods must settle on abort, and must never retry.
@@ -22,12 +33,15 @@ const startup = [
 // No live transport is provided here. The initial handle must have no stale reports.
 export async function readJ2w68M1(
   transport: J2w68Transport,
-  { signal, randomTail }: { signal?: AbortSignal; randomTail: () => Uint8Array },
+  { signal, randomTail, bank = 1, trace }: ReadOptions & { randomTail: () => Uint8Array; bank?: J2w68Bank },
 ) {
-  const timeout = AbortSignal.timeout(10_000);
-  const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const bankOpcode = bankOpcodes[bank - 1];
+  const crcOpcode = crcOpcodes[bank - 1];
+  if (bankOpcode === undefined || crcOpcode === undefined) throw new RangeError('Unknown magnetic configuration bank');
+  const deadline = readDeadline(signal);
   async function send(frame: { reportId: number; data: Uint8Array }, expectsReply: boolean) {
     deadline.throwIfAborted();
+    trace?.('tx', frame.data);
     await transport.send(frame.reportId, frame.data, deadline, expectsReply);
     deadline.throwIfAborted();
   }
@@ -35,6 +49,7 @@ export async function readJ2w68M1(
     deadline.throwIfAborted();
     const frame = await transport.receive(deadline);
     deadline.throwIfAborted();
+    trace?.('rx', new Uint8Array(frame.data.buffer, frame.data.byteOffset, frame.data.byteLength));
     const logical = decodeJ2w68Input(frame.reportId, frame.data);
     if (logical[0] !== 0x08 || logical[1] !== 0 || logical[2] !== opcode) {
       throw new RangeError(`Unexpected reply to INIT 0x${opcode.toString(16)}`);
@@ -65,12 +80,44 @@ export async function readJ2w68M1(
     // byte 19 of its first fragment (12 data bytes start at offset 8).
     if (configuration) activeMagneticLayer = configuration[0][19];
   }
-  await send(encodeJ2w68Read({ kind: 'bank-crc', bank: 1 }), true);
-  const crcReply = await receiveInit(0xc7);
-  const crc = new DataView(crcReply.buffer, crcReply.byteOffset, crcReply.byteLength).getUint32(8, true);
-  await send(encodeJ2w68Hand(randomTail()), false);
-  await send(encodeJ2w68Read({ kind: 'bank', bank: 1 }), true);
-  const fragments: Uint8Array[] = [];
-  await receiveFragments(0x19, j2w68BankFragmentCount, j2w68BankFinalWireBytes, fragments);
-  return { crc, activeMagneticLayer, records: decodeJ2w68Bank(1, fragments), rawBank: assembleJ2w68Bank(1, fragments) };
+  // The stock client walks the banks in order c7/19, c8/1a, c9/1b after the
+  // startup prefix. Reading a later bank therefore repeats the earlier ones
+  // instead of jumping straight to its selector.
+  let crc = 0;
+  let fragments: Uint8Array[] = [];
+  for (let current = 1; current <= bank; current++) {
+    const currentCrc = crcOpcodes[current - 1];
+    const currentBank = bankOpcodes[current - 1];
+    await send(encodeJ2w68Read({ kind: 'bank-crc', bank: current as J2w68Bank }), true);
+    const crcReply = await receiveInit(currentCrc);
+    if (current === bank) {
+      crc = new DataView(crcReply.buffer, crcReply.byteOffset, crcReply.byteLength).getUint32(8, true);
+    }
+    await send(encodeJ2w68Hand(randomTail()), false);
+    await send(encodeJ2w68Read({ kind: 'bank', bank: current as J2w68Bank }), true);
+    const read: Uint8Array[] = [];
+    await receiveFragments(currentBank, j2w68BankFragmentCount, j2w68BankFinalWireBytes, read);
+    if (current === bank) fragments = read;
+  }
+  return {
+    bank, crc, activeMagneticLayer,
+    records: decodeJ2w68Bank(bank, fragments), rawBank: assembleJ2w68Bank(bank, fragments),
+  };
+}
+
+// The observed device-information reply carries the firmware version in
+// display form. Other fields of that reply stay uninterpreted.
+export async function readJ2w68Version(transport: J2w68Transport, { signal, trace }: ReadOptions = {}) {
+  const deadline = readDeadline(signal);
+  const request = encodeJ2w68Read({ kind: 'version' });
+  deadline.throwIfAborted();
+  trace?.('tx', request.data);
+  await transport.send(request.reportId, request.data, deadline, true);
+  deadline.throwIfAborted();
+  const reply = await transport.receive(deadline);
+  deadline.throwIfAborted();
+  trace?.('rx', new Uint8Array(reply.data.buffer, reply.data.byteOffset, reply.data.byteLength));
+  const version = decodeJ2w68Version(reply.reportId, reply.data);
+  if (version === null) throw new RangeError('Unexpected reply to the device information query');
+  return version;
 }

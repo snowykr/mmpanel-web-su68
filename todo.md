@@ -1,0 +1,64 @@
+# SU68 Configurator — Feature Parity Todo
+
+Reference: [Venom web driver](https://venom.how/) audited on 2026-11-21 in a desktop Chromium via Ego Browser (demo mode, `VENOM87HE RGB 6.25U`). Its sections are Quick Setup, Actuation Point, Remap, Advanced Keys, Focus Keys, Lighting Effect, Macro Record, Setting, and Debug. This file maps each category onto what the observed SU68 (`2233:0061`, firmware 1.5.7) can actually do with the verified `MI_02`/J2W68 protocol, and records what still needs protocol recovery.
+
+Status legend: **done** = implemented, tested, and verified on this SU68 · **partial** = implemented for a verified subset · **re** = needs new protocol recovery before any write · **host** = browser-local only, no device traffic · **out** = excluded by the repository safety gates or by hardware reality.
+
+## 1. Verified device protocol today
+
+- Startup prefix `INIT_START 00 → G24 0f → DEV_INIT 01 → LIGHT 11 → MAG_CAL 18`, then per-bank CRC and bank reads with `HAND` pacing.
+- M1 settings bank: 75 records × 14 bytes (5 rows × 15 columns) plus 2 uninterpreted trailing bytes.
+- Per-record fields: `rtFlag`, `rtHead`, `rtPress`, `rtRelease`, `fixedPress`, `fixedRelease`, `fixedDead`.
+- Single-key write (`08 31 01`), captured 20-byte ACK, full-bank readback, at most one layer-checked restoration.
+- Device information reply (`0x10`) yields the firmware version.
+- M2/M3 bank selectors (`0x1a`/`0x1b`, CRC `0xc8`/`0xc9`) are known from static analysis and the stock capture, but this client has only exercised M1.
+
+## 2. Feature matrix
+
+| # | Venom category | SU68 capability | Status | Evidence / next step |
+| --- | --- | --- | --- | --- |
+| 1 | Connect / device identity | WebHID `2233:0061`, `0x0c/0x00`, report `0x04`, 20-byte payload | **done** | Descriptor match, grant reuse, real Ego reads |
+| 2 | Firmware version | `0x10` reply, 1.5.7 on this unit | partial (read) | Decoder verified; expose in the UI |
+| 3 | Actuation point (AP) | `fixedPress` raw per key | **done** | Real write/readback, physical suppression test |
+| 4 | Rapid trigger | `rtFlag`, `rtPress`, `rtRelease` | **done** | Real write/readback, RT-on/off behavior observed |
+| 5 | RT head / hysteresis | `rtHead` raw field | partial | Serialized today but read-only in the UI; expose with raw units |
+| 6 | Fixed release / deadzone | `fixedRelease`, `fixedDead` raw fields | partial | Serialized today but read-only in the UI; expose with raw units |
+| 7 | Multi-key edit | serializer supports per-key frames only so far | re | `ApplyToAll` type `7` branch is traced statically; needs framing and live proof |
+| 8 | Layers | `dev_cfg_t.mag_cfg_layer` + M2/M3 banks | partial | Read M2/M3; layer semantics for writes unverified |
+| 9 | Remap / layer assignment | `FullKeyProgViewModel` exists | re | No verified report family |
+| 10 | Advanced keys (SOCD, A-SOCD, DKS, Tap Hold, OKS, Modifier) | `ComboKeyProgViewModel`, `DKSModeViewModel` exist | re | No verified report family |
+| 11 | Focus keys | not found in the J2W68 path | re | Scan static analysis before claiming support |
+| 12 | Lighting | separate `MMLight` device/ROM in MMPanel | re | Not part of the verified `MI_02` family; investigate before any attempt |
+| 13 | Macro record | `MediaModeViewModel`, macro declarations exist | re | No verified report family |
+| 14 | Polling rate / NKRO / locks / tap-hold | `IsRate1kChecked`, `IsRate4kChecked`, sleep fields exist | re | No verified report family |
+| 15 | Profiles / presets | browser-local snapshot + draft presets | **host** | Already partly present; add import and named profiles |
+| 16 | Import / export | JSON snapshot export | partial | Add import that only fills a draft and never writes automatically |
+| 17 | Debug | decoded protocol transcript | partial | Add a read-only frame log in the live panel |
+| 18 | Calibration | `MAG_CAL_INIT` is a data read; calibration-start is a different action | host | Keep the manual checklist; no device calibration |
+| 19 | Firmware update / factory reset / forget device | IAP and `fe` paths exist | out | Excluded by the safety gates; never exposed |
+
+## 3. Work plan
+
+### Phase 1 — verified protocol only (safe, no new report families)
+
+- [x] Expose all seven record fields in the live editor with per-field integer validation; keep the RT flag limited to 0/1.
+- [x] Add a firmware-version read to the live panel using the verified `0x10` query.
+- [x] Add a read-only decoded frame log (Debug) for the live session.
+- [ ] Add a 68-key grid view using the stock BAML coordinates, with click-to-select and multi-select (Select all / Invert / Deselect).
+- [x] Read M1/M2/M3 banks and show which one the device reports as active; keep writes limited to the verified M1/layer-0 path until M2/M3 writes are proven.
+- [ ] Host-side named profiles, draft import/export, and preset application to the draft only.
+- [ ] Surface the capability matrix in the UI so unverified categories are visibly unavailable.
+
+### Phase 2 — protocol recovery required
+
+- [ ] M2/M3 write transaction (needs layer semantics and a live proof).
+- [ ] Multi-key / apply-to-all framing.
+- [ ] Remap and layer assignment.
+- [ ] DKS/Combo/SOCD/tap-hold/OKS.
+- [ ] Lighting, if it lives in a reachable interface at all.
+- [ ] Polling rate, NKRO, key locks, sleep.
+- [ ] Macro transfer.
+
+### Non-goals
+
+- Firmware update, bootloader, factory reset, calibration-start, or any unknown report family. These stay out unless the repository safety gates change and the operator explicitly approves a documented command with rollback.

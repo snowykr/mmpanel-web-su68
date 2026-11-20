@@ -70,6 +70,11 @@ Limits: only `(2,1)` was checked against a physical key; the other 67 labels rem
 
 The raw field limits are serialization limits, not verified firmware travel limits. RT head, fixed release, and fixed dead remain read-only in the live editor and are preserved during writes.
 
+
+### Bank reading and device information
+
+The live client now walks the banks in the same order as the stock capture (`c7/19 → c8/1a → c9/1b`) instead of jumping to a later selector, and it queries device information with the single `0x10` request. A real Windows Ego session on firmware 1.5.7 read all three banks and reported firmware `1.5.7`. M1 still matched the restored baseline byte-for-byte with CRC `0x8a008659`; M2 returned 75 records with CRC `0xba07ffaf` and both `0` and `1` RT flags; M3 returned 75 records with CRC `0xafaa72de` and only `0` RT flags. M2 and M3 differ from M1, which is consistent with per-layer storage and not yet proof of layer semantics. No settings report was sent in this round: the bank read is read-only, and editing stays restricted to M1 on active magnetic layer 0.
+
 ## Browser implementation
 
 Studio targets desktop Chromium with a viewport of at least 1280 × 720 CSS pixels. Mobile and smaller viewports are not supported. A desktop Chrome smoke test at 1280 × 720 replayed the real independent capture through mocked WebHID: 140 sends, one open/close, 75 displayed matrix rows, no alerts and no page-wide horizontal overflow. This Chrome run used recorded replies; real Windows Ego WebHID verification is documented separately above. The final native Ego page at 1280 × 720 displayed 75 records and 68 stock-coordinate choices, with no page-wide horizontal overflow or alerts after restoration. The Windows hardware page is served over a loopback-only tunnel and operated through the installed Ego CLI using its non-elevated console token. Browser-owned HID permission was granted by the operator; later reads reuse that grant rather than opening another chooser.

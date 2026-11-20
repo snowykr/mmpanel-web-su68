@@ -1,4 +1,4 @@
-import { readJ2w68M1 } from './read_j2w68.ts';
+import { readJ2w68M1, readJ2w68Version, type J2w68Trace, type J2w68Bank } from './read_j2w68.ts';
 
 interface OpenHidDevice extends EventTarget {
   readonly opened: boolean;
@@ -9,6 +9,8 @@ interface InputReport extends Event {
   reportId: number;
   data: DataView;
 }
+
+type SessionOptions = { trace?: J2w68Trace };
 
 function waitUntilAbortedOrDone<T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
   signal.throwIfAborted();
@@ -22,9 +24,13 @@ function waitUntilAbortedOrDone<T>(signal: AbortSignal, operation: () => Promise
   });
 }
 
-// The caller must select the verified MI_02 collection, own its open/close
-// lifecycle, and abort on disconnect. Permission-only selection never invokes it.
-export async function readJ2w68M1OnOpenHidDevice(device: OpenHidDevice, signal?: AbortSignal) {
+// One reply per request, buffered if it arrives while send() is in flight.
+// Any duplicate or unpaced report aborts the whole session instead of being
+// carried into a later request.
+async function withReportChannel<T>(
+  device: OpenHidDevice, signal: AbortSignal | undefined,
+  run: (transport: Parameters<typeof readJ2w68M1>[0], session: AbortSignal) => Promise<T>,
+) {
   if (!device.opened) throw new Error('The SU68 settings interface is not open');
   const overflow = new AbortController();
   const session = signal ? AbortSignal.any([signal, overflow.signal]) : overflow.signal;
@@ -49,7 +55,7 @@ export async function readJ2w68M1OnOpenHidDevice(device: OpenHidDevice, signal?:
   };
   device.addEventListener('inputreport', onReport);
   try {
-    return await readJ2w68M1({
+    return await run({
       async send(reportId, data, deadline, expectsReply) {
         deadline.throwIfAborted();
         if (next || waiter || expectingReply) throw new Error('Previous SU68 reply has not been consumed');
@@ -77,8 +83,29 @@ export async function readJ2w68M1OnOpenHidDevice(device: OpenHidDevice, signal?:
           waiter = undefined;
         }
       },
-    }, { signal: session, randomTail: () => crypto.getRandomValues(new Uint8Array(19)) });
+    }, session);
   } finally {
     device.removeEventListener('inputreport', onReport);
   }
+}
+
+// The caller must select the verified MI_02 collection, own its open/close
+// lifecycle, and abort on disconnect. Permission-only selection never invokes it.
+export async function readJ2w68M1OnOpenHidDevice(
+  device: OpenHidDevice, signal?: AbortSignal,
+  { bank = 1, trace }: SessionOptions & { bank?: J2w68Bank } = {},
+) {
+  return withReportChannel(device, signal, (transport, session) =>
+    readJ2w68M1(transport, {
+      signal: session, bank, trace, randomTail: () => crypto.getRandomValues(new Uint8Array(19)),
+    }));
+}
+
+// Read-only device information query. It sends exactly one request and
+// consumes exactly one reply.
+export async function readJ2w68VersionOnOpenHidDevice(
+  device: OpenHidDevice, signal?: AbortSignal, { trace }: SessionOptions = {},
+) {
+  return withReportChannel(device, signal, (transport, session) =>
+    readJ2w68Version(transport, { signal: session, trace }));
 }

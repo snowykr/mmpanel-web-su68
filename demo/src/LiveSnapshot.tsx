@@ -1,7 +1,6 @@
 import { useId, useState } from 'react';
 import { su68Matrix } from './su68Matrix';
 
-const editableFields = new Set(['rtFlag', 'rtPress', 'rtRelease', 'fixedPress']);
 const rawFields = [
   { key: 'rtFlag', label: 'RT flag', max: 1 },
   { key: 'rtHead', label: 'RT head', max: 65535 },
@@ -17,8 +16,8 @@ type KeyPatch = Record<MagneticField, number>;
 type KeyDraft = Partial<Record<MagneticField, string>>;
 type MatrixPosition = { row: number; column: number };
 type MatrixRecord = MatrixPosition & KeyPatch;
-type Snapshot = { crc: number; records: readonly MatrixRecord[]; activeMagneticLayer: number; rawBank: Uint8Array };
-type SnapshotExport = Omit<Snapshot, 'rawBank'> & { schema: 'su68.matrix.v1'; bank: 1; rawBank: number[] };
+type Snapshot = { bank: 1 | 2 | 3; crc: number; records: readonly MatrixRecord[]; activeMagneticLayer: number; rawBank: Uint8Array };
+type SnapshotExport = Omit<Snapshot, 'rawBank'> & { schema: 'su68.matrix.v1'; rawBank: number[] };
 
 type LiveSnapshotProps = {
   status: 'idle' | 'reading' | 'ready' | 'error';
@@ -26,6 +25,11 @@ type LiveSnapshotProps = {
   snapshot: Snapshot | null;
   recoveryBaseline: Snapshot | null;
   restorePosition: MatrixPosition | null;
+  bank: 1 | 2 | 3;
+  setBank: (bank: 1 | 2 | 3) => void;
+  firmware: string | null;
+  trace: readonly string[];
+  onReadInfo: () => void;
   onRead: () => void;
   onDisconnect: () => void;
   onApply: (row: number, column: number, patch: KeyPatch) => void;
@@ -33,8 +37,8 @@ type LiveSnapshotProps = {
   canRestore: boolean;
 };
 
-function downloadSnapshot({ crc, records, activeMagneticLayer, rawBank }: Snapshot, filename = 'su68-m1-snapshot.json') {
-  const data: SnapshotExport = { schema: 'su68.matrix.v1', bank: 1, crc, records, activeMagneticLayer, rawBank: [...rawBank] };
+function downloadSnapshot({ bank, crc, records, activeMagneticLayer, rawBank }: Snapshot, filename = `su68-m${bank}-snapshot.json`) {
+  const data: SnapshotExport = { schema: 'su68.matrix.v1', bank, crc, records, activeMagneticLayer, rawBank: [...rawBank] };
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
@@ -68,7 +72,7 @@ function LiveKeyEditor({ status, snapshot, recoveryBaseline, restorePosition, on
   const record = snapshot?.records.find(entry => positionId(entry) === selected);
   const values = draft.snapshot === snapshot ? draft.values : {};
   const reading = status === 'reading';
-  const unsupportedLayer = snapshot !== null && snapshot.activeMagneticLayer !== 0;
+  const unsupportedLayer = snapshot !== null && (snapshot.bank !== 1 || snapshot.activeMagneticLayer !== 0);
   const unsupportedFlag = record !== undefined && record.rtFlag !== 0 && record.rtFlag !== 1;
   const editDisabled = reading || !snapshot || unsupportedLayer || recoveryBaseline !== null;
   const fieldsDisabled = editDisabled || !record || unsupportedFlag;
@@ -80,7 +84,7 @@ function LiveKeyEditor({ status, snapshot, recoveryBaseline, restorePosition, on
       <div className="detail-body">
         <p className="muted">Key labels come from MMPanel’s stock J2W68 layout. Physical A was confirmed at row 2, column 1 on this sample; the other coordinates have not been individually tested.</p>
         <p className="muted">An edit may persist on the keyboard, but persistence across reboot has not been verified. The M1 matrix is read back to verify the edit; a failure may trigger one attempt to restore the original record.</p>
-        {unsupportedLayer && <p className="status" role="status">Editing requires active magnetic layer 0. The live snapshot reports layer {snapshot.activeMagneticLayer}.</p>}
+        {unsupportedLayer && <p className="status" role="status">Editing requires bank M1 with active magnetic layer 0. The live snapshot reports bank M{snapshot.bank}, layer {snapshot.activeMagneticLayer}.</p>}
         <label className="field"><span>Matrix key</span>
           <select value={selected} disabled={editDisabled} onChange={event => {
             setSelected(event.currentTarget.value);
@@ -93,12 +97,12 @@ function LiveKeyEditor({ status, snapshot, recoveryBaseline, restorePosition, on
         </label>
         {snapshot && !record && <p className="status" role="status">The selected matrix record is not in this snapshot.</p>}
         {unsupportedFlag && <p className="status" role="status">Editing is disabled because this record’s RT flag is neither 0 nor 1.</p>}
-        <p className="muted">Fixed press is the actuation point; RT flag enables rapid trigger and RT press/release set its thresholds. Values are raw protocol integers, not millimeters. Firmware-allowed ranges and actual travel have not been validated. Other fields are preserved.</p>
+        <p className="muted">Fixed press is the actuation point; RT flag enables rapid trigger and RT press/release set its thresholds. RT head, fixed release, and fixed dead are writable here because the verified record layout carries them, but their firmware meaning and ranges are unverified. Values are raw protocol integers, not millimeters. Other fields are preserved.</p>
         <div className="two-up">
           {rawFields.map(({ key, label, max }) => (
             <label className="field" key={key}><span>{label} (raw)</span>
               <input type="number" inputMode="numeric" min={0} max={max} step={1} required value={values[key] ?? record?.[key] ?? ''}
-                disabled={fieldsDisabled || !editableFields.has(key)}
+                disabled={fieldsDisabled}
                 onChange={event => setDraft({ snapshot, values: { ...values, [key]: event.currentTarget.value } })} />
             </label>
           ))}
@@ -115,12 +119,15 @@ function LiveKeyEditor({ status, snapshot, recoveryBaseline, restorePosition, on
   );
 }
 
-export function LiveSnapshot({ status, error, snapshot, recoveryBaseline, restorePosition, onRead, onDisconnect, onApply, onRestore, canRestore }: LiveSnapshotProps) {
+export function LiveSnapshot({
+  status, error, snapshot, recoveryBaseline, restorePosition, bank, setBank, firmware, trace,
+  onRead, onReadInfo, onDisconnect, onApply, onRestore, canRestore,
+}: LiveSnapshotProps) {
   const titleId = useId();
   const statusText = {
-    idle: snapshot ? 'Ready to read again.' : 'No M1 snapshot has been read.',
-    reading: 'Working with the M1 matrix…',
-    ready: snapshot ? `M1 snapshot available: ${snapshot.records.length} records.` : 'No M1 snapshot is available.',
+    idle: snapshot ? 'Ready to read again.' : 'No magnetic snapshot has been read.',
+    reading: 'Working with the magnetic matrix…',
+    ready: snapshot ? `M${snapshot.bank} snapshot available: ${snapshot.records.length} records.` : 'No magnetic snapshot is available.',
     error: '',
   }[status];
   const errorText = error || (status === 'error' ? 'The M1 operation failed.' : '');
@@ -131,26 +138,44 @@ export function LiveSnapshot({ status, error, snapshot, recoveryBaseline, restor
       <div className="panel-body">
         <p className="muted">Close MMPanel before reading or editing. The live snapshot and per-key editor are separate from the demo draft.</p>
         <p className="muted">On this SU68, browser M1 reads matched a native read. AP and RT threshold edits, physical actuation change, and restoration were verified by readback and by pressing the physical key.</p>
+        <label className="field"><span>Magnetic bank</span>
+          <select value={bank} disabled={status === 'reading'} onChange={event => setBank(Number(event.currentTarget.value) as 1 | 2 | 3)}>
+            <option value={1}>M1 (verified editing)</option>
+            <option value={2}>M2 (read only)</option>
+            <option value={3}>M3 (read only)</option>
+          </select>
+        </label>
         <div className="button-row">
-          <button className="primary" type="button" disabled={status === 'reading'} onClick={onRead}>Read M1 snapshot</button>
+          <button className="primary" type="button" disabled={status === 'reading'} onClick={onRead}>Read M{bank} snapshot</button>
+          <button className="quiet" type="button" disabled={status === 'reading'} onClick={onReadInfo}>Read device info</button>
           <button className="quiet" type="button" onClick={onDisconnect}>Disconnect</button>
           {snapshot && <button className="quiet" type="button" disabled={status === 'reading'} onClick={() => downloadSnapshot(snapshot)}>Download snapshot JSON</button>}
         </div>
         <p className="status" role="status">{statusText}</p>
+        {firmware && <p className="muted">Device firmware: <code className="count">{firmware}</code> (read-only query).</p>}
         {errorText && <p className="status" role="alert">{errorText}</p>}
         {recoveryBaseline && <div>
           <p className="status" role="alert">Recovery required. Settings writes are blocked until a read on the original device verifies the saved original bank. Reading or disconnecting does not discard this restriction.</p>
           <button className="quiet" type="button" onClick={() => downloadSnapshot(recoveryBaseline, 'su68-m1-recovery-baseline.json')}>Download recovery baseline JSON</button>
         </div>}
         <LiveKeyEditor {...{ status, snapshot, recoveryBaseline, restorePosition, onApply, onRestore, canRestore }} />
+        {trace.length > 0 && (
+          <details>
+            <summary>Debug — decoded protocol transcript ({trace.length} frames)</summary>
+            <div className="detail-body">
+              <p className="muted">Local log of masked 20-byte reports in order. It is not extra device traffic, and it does not interpret unknown fields.</p>
+              <pre className="key-scroll" aria-label="Protocol transcript">{trace.join('\n')}</pre>
+            </div>
+          </details>
+        )}
         {snapshot && (
           <details open>
-            <summary>Raw M1 matrix ({snapshot.records.length} records)</summary>
+            <summary>Raw M{snapshot.bank} matrix ({snapshot.records.length} records)</summary>
             <div className="detail-body">
               <p className="muted">CRC: <code className="count">0x{snapshot.crc.toString(16).padStart(8, '0')}</code>. Active magnetic layer: {snapshot.activeMagneticLayer}. All values are raw; rows and columns are matrix coordinates, not physical key labels.</p>
               <div className="key-scroll" role="region" aria-label="Scrollable matrix table" tabIndex={0}>
                 <table>
-                  <caption>M1 raw matrix records</caption>
+                  <caption>M{snapshot.bank} raw matrix records</caption>
                   <thead>
                     <tr>
                       <th scope="col">Row</th>
