@@ -17,7 +17,3 @@ export const rows = labels.map((row, y) => row.map((label, x) => ({
   label,
   width: widths.get(label) ?? 1,
 })));
-
-export type KeySettings = { actuation: number; rapidTrigger: number };
-export const defaults: Readonly<KeySettings> = { actuation: 5, rapidTrigger: 3 };
-export const maxDemoValue = 10;

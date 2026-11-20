@@ -49,4 +49,16 @@ The JSON separates declaration, delegate binding, and static field loads. There 
 - Both inspected HID delegate type initializers (`0x060076f3`, `0x06007733`) call `0x0600753b` before binding via `0x06007533`. The former reads the 9,153,997-byte resource `lKt0jPlNL40xrN9Nb1.ScT2Fpw3Xcwpjj7pST`, compares module names against `clrjit.dll`, and takes a function pointer to `0x06007537` at `IL_4196`. That callback performs a table lookup and copies bytes into an allocated buffer before writing pointer/length fields and delegating again. Together with the tiny method bodies, this is strong static evidence of code restoration around JIT compilation. The body table and restored CIL have not been recovered.
 - The shipped `userappdata/MMPanel/setting.ini` contains only `[LanguageSetting]` with `Language = CN` and `DicomCharsetEncoding = "utf-8"`. `MMPanel.Properties.Settings` (`0x0200010d`) extends `System.Configuration.ApplicationSettingsBase`; its only declared property is `Default` (`0x1700005e`), with getter `0x0600070f`. This type does not declare AP/RT or profile properties. The dispatch map binds `RegistryKey.OpenBaseKey`, `OpenSubKey`, and `DeleteValue` (`0x0a0003db` through `0x0a0003dd`), but the file-backed scan found no associated direct references or delegate field loads. None of this establishes where AP/RT, keymaps, or profiles are persisted. Keep host preferences, profile exports, and device storage separate until the application paths are recovered.
 
+## Feature declarations
+
+A byte-only `dnfile` scan of the pinned assembly found these TypeDef declarations under `MMPanel.Keyboard.J3W68`:
+
+| Area | Types |
+| --- | --- |
+| Triggers and calibration | `MagCalViewModel` (`0x02000d25`), `MagCfgViewModel` (`0x02000d27`), `MagFixTrigViewModel` (`0x02000d29`), `MagRapidTrigViewModel` (`0x02000d2a`) |
+| Assignment and functions | `ComboKeyProgViewModel` (`0x02000d14`), `DKSModeViewModel` (`0x02000d15`), `FnModeViewModel` (`0x02000d19`), `FullKeyProgViewModel` (`0x02000d1a`), `MediaModeViewModel` (`0x02000d1b`) |
+| Lighting | `MB_BreathViewModel` (`0x02000d2d`), `MB_GradientViewModel` (`0x02000d33`), `MB_WaveViewModel` (`0x02000d3f`), `MixCircleViewModel` (`0x02000d50`), `MixTopViewModel` (`0x02000d54`) |
+
+`MagCfgViewModel` declares `get_RtOn`/`set_RtOn`; `MagRapidTrigViewModel` declares `get_ApplyToAll`/`set_ApplyToAll`. A `MagRapidTrigViewModel` also appears under `JW68`, `J2W68`, and `A68`. Similar names across namespaces make it unsafe to identify the user's board by the feature list. These are declarations in this build, not an inventory of controls reachable on a particular SU68 revision. See [the feature matrix](PROTOCOL.md#feature-coverage) for what public SU68 sources independently corroborate.
+
 The static boundary is now the protected bodies, not the P/Invoke import table. Packet bytes, payload layout, units, model selection, update routing, and on-device persistence remain unverified. Correlate restored methods with [capture evidence](WINDOWS_CAPTURE.md) before implementing or replaying any command.

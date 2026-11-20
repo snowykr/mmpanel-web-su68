@@ -14,15 +14,31 @@ The current `web/` probe only supports device selection and metadata display. It
 
 - **Use TypeScript for the codec and WebHID adapter.** Decode request and response bytes with `Uint8Array` and `DataView` and explicit lengths and endianness. Keep the codec pure so captured responses can be tested without Chrome. A separate session adapter owns the chooser, device matching, report I/O, request ordering, timeouts, and disconnect cleanup. Match responses before updating the UI. A verified request may send a report to read settings; that does not authorize arbitrary reports or settings writes.
 - **Keep device state separate from app state.** Keep the last verified device snapshot separate from unsaved edits and host preferences. Export a versioned JSON snapshot locally. Do not mirror undocumented MMPanel storage or imply that a browser preference or export has been saved to the keyboard.
-- **Keep UI independent of report I/O.** The React + TypeScript + Vite prototype in `demo/` uses a synthetic 68-key layout and per-key AP/RT values (0–10 demo units, defaults 5 and 3). Arrow keys move focus; Enter or Space selects a key. Reset or reload clears all edits. The demo has no device access, persistent storage, or dependency on the static probe in `web/`.
+- **Keep UI independent of report I/O.** `demo/` edits a typed preview profile (`demo/src/profile.ts`) independently of the static probe in `web/`. Arrow keys move focus; Enter or Space selects a key. Drafts, session presets, and checklist state are in memory only. **Export draft** downloads versioned JSON; it is an app draft, not an MMPanel file or a firmware payload. Reload restores the initial profile. See the feature matrix below.
 
   ```sh
   npm --prefix demo ci
   npm --prefix demo run dev
   ```
 
-  Open <http://127.0.0.1:5173/>. Build with `npm --prefix demo run build`; serve `demo/dist/` as a separate static site. Use HTTPS for deployment and localhost for development.
+  Open <http://127.0.0.1:5173/> and select **Continue in test mode** to enter Studio without hardware. **Connect keyboard** requests Chrome WebHID permission from a user click. Since VID/PID and usage are unverified, the chooser is unfiltered; choosing any HID device enters **HID preview**, not a verified SU68 session. Studio never opens the selected device or exchanges reports. Reload returns to onboarding. Build with `npm --prefix demo run build`; serve `demo/dist/` as a separate static site. Use HTTPS for deployment and localhost for development.
 - **Do not port the Windows EXE to WebAssembly.** The WPF UI, SetupAPI, Windows HID bindings, and runtime bootstrap are host-specific. WebAssembly would still need browser host calls for WebHID permission and I/O; it cannot make a protected collection available. Revisit WASM only for an existing portable codec worth reusing or an independently measured CPU bottleneck. Firmware changes are separate from this browser design.
+
+## Feature coverage
+
+Public references: [MonstarGear product listing](https://www.monstargear.co.kr/1655/?idx=1198), [MonstarGear MMPanel notice](https://www.monstargear.co.kr/257/?bmode=view&idx=57926609), and [DPQP's SU68 review and specs](https://dpqp.jp/keyboard/everglide-su68). MMPanel 4.64 contains multiple board namespaces. The [static type declarations](MMPanel_STATIC_ANALYSIS.md#feature-declarations) identify application features, but do not identify the code path used by the SU68. No device control below has been verified.
+
+| Feature | Evidence | Studio preview |
+| --- | --- | --- |
+| Actuation and rapid trigger | SU68 product/spec listings and MMPanel fixed/rapid trigger views | Per-key actuation, RT toggle, press and release sensitivity, and use for all keys. Edit millimeters with sliders or numeric fields. DPQP reports 0.005 mm and 0.05 mm for different modes. The preview uses 0.005–4.000 mm in 0.005 mm steps; its range and granularity are not firmware constraints. Export version 2 encodes these values in `actuationMm`, `pressMm`, and `releaseMm`. |
+| LED | SU68 backlight and case lighting are documented; MMPanel declares multiple lighting views | Live keyboard visualization with effect, color, brightness, and animation speed. Effects are not asserted to match firmware options or zones. |
+| Response speed | DPQP reports Beast/Eye modes and an 8 kHz polling specification | Choose a response mode locally. Balanced is a studio option; mode encodings and any configurable polling rates are unknown. |
+| Key custom and Fn | MMPanel full-key, Fn, and media view-model declarations | Edit Base and Fn bindings, including media keys. Fn inheritance is a studio convention until verified. |
+| Advanced functions | DPQP lists SOCD support; MonstarGear lists macro capability; MMPanel declares DKS and combo views | Draft one SOCD key pair, per-key DKS action slots, and macro steps. No playback or device writes. Combo handling and exact semantics are unverified. |
+| Presets | MMPanel/SU68 device slot count, preset formats, and persistence are unverified | Built-in studio profiles, named session snapshots, and JSON draft export. |
+| Calibration | MonstarGear's MMPanel notice explicitly calls for calibration after an initial firmware update | Manual key checklist only. No sensor data, calibration command, or firmware action. |
+
+The visual design uses original CSS and system fonts. No VIA, vendor, or design-library assets are bundled.
 
 ## VIA reuse decision
 
