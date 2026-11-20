@@ -185,7 +185,21 @@ This is the decisive negative result. The `c8 02` payload `0xc0fb1c1f` is **not*
 
 So the guard is host-side state that MMPanel never re-derives from the device, and a remap write still cannot be made verifiable. The sequence also shows that MMPanel sends its close-time frames without a preceding `e1`, which is why they are answered by that fixed frame rather than by a verdict.
 
-The same capture binds the two large pages to their selectors: page `0x02` begins with the bytes `ca 8c 90 df` and page `0x13` with `cb 8c 90 df`, which are exactly the `c1` and `c6` values. Both pages carry byte-identical 3,204-byte bodies while their stored tokens differ by one, so the token is not a checksum of that body in any form tested (`crc32`, `crc32` with the selector folded in, `adler32`, zeroed header). The remaining pages do not begin with a token at all: their first four bytes are ordinary data (`0x06` starts `02 0d ff ff`).
+### Pages the stock client never reads at startup
+
+The read frame `08 00 <selector> 00` also answers selectors that MMPanel never asks for during startup. A read-only enumeration (`[Su68PageCrcProbe]::RunEnumerate`) found three more pages, one reply delivered late, which is why the enumeration reads stale frames:
+
+```
+0x04  401 fragments, data begins e2 19 3c 96   -> token is the c2 value (0x963c19e2)
+0x05    1 fragment of 12 bytes: 09 00 00 ff 00 ff 70 17 00 00 00 00
+0x08    1 fragment of 12 bytes: 54 56 55 09 00 00 01 00 ff 00 ff 00  (token is c5)
+```
+
+So the checksum selectors map to page selectors: `0xc1 -> 0x02`, `0xc2 -> 0x04`, `0xc5 -> 0x08`, `0xc6 -> 0x13`. Two of those pages (`0x04`, `0x05`) are not part of the startup read set, which is consistent with the Programming tab having its own page that the stock client only loads when it needs it.
+
+Reading a whole 401-fragment page from the probe fails at the second write with `ERROR_INVALID_PARAMETER`, so the enumeration (`RunEnumerate`) is the working path and `RunReadPage` is not. Nothing here was written; all three selectors were read with the stock read frame shape.
+
+The same capture binds the two large pages to their selectors: `ca 8c 90 df` and page `0x13` with `cb 8c 90 df`, which are exactly the `c1` and `c6` values. Both pages carry byte-identical 3,204-byte bodies while their stored tokens differ by one, so the token is not a checksum of that body in any form tested (`crc32`, `crc32` with the selector folded in, `adler32`, zeroed header). The remaining pages do not begin with a token at all: their first four bytes are ordinary data (`0x06` starts `02 0d ff ff`).
 
 One more consequence for the write family: the captured save used `08 c8 00 <value>` for the new checksum and `08 f2` to apply, while this close sequence used `08 c8 02 <value>` followed by the same `f2`. The two arguments of `c8` are therefore still not conclusively separated into compare and write.
 
