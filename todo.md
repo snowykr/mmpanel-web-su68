@@ -33,7 +33,8 @@ Status legend: **done** = implemented, tested, and verified on this SU68 · **pa
 | 14 | Polling rate / NKRO / locks / tap-hold | `IsRate1kChecked`, `IsRate4kChecked`, sleep fields exist | re | No verified report family |
 | 15 | Profiles / presets | browser-local snapshot + draft presets | **host** | Already partly present; add import and named profiles |
 | 16 | Import / export | JSON snapshot export | partial | Add import that only fills a draft and never writes automatically |
-| 17 | Debug | decoded protocol transcript | partial | Add a read-only frame log in the live panel |
+| 17 | Debug | decoded protocol transcript | partial | Live frame log is implemented |
+| 17b | Debug key view (per-key live press depth) | Venom streams a live depth value per key; the SU68 has no decoded live-depth stream yet | re | Needs an input-stream capture while keys are pressed; implement read-only once the report layout is known |
 | 18 | Calibration | `MAG_CAL_INIT` is a data read; calibration-start is a different action | host | Keep the manual checklist; no device calibration |
 | 19 | Firmware update / factory reset / forget device | IAP and `fe` paths exist | out | Excluded by the safety gates; never exposed |
 
@@ -70,6 +71,7 @@ Offline status (2026-11-21): the send queue field `0x0400004a` is only reached t
 - [ ] Lighting, if it lives in a reachable interface at all.
 - [ ] Polling rate, NKRO, key locks, sleep.
 - [ ] Macro transfer.
+- [ ] Live key-depth monitor (Venom's Debug view): a read-only per-key depth display driven by the device's live stream.
 
 ### Non-goals
 
