@@ -74,7 +74,7 @@ IL reader status (2026-11-21): `tools/dump_mmpanel_il.py` now disassembles the p
 
 - [ ] M2/M3 write transaction (needs layer semantics and a live proof). Do not send a layered type-1 frame until the layer byte is proven; an unverified write could leave a non-M1 bank altered with no verified rollback.
 - [ ] Multi-key / apply-to-all framing. `MagRapidTrigViewModel.ApplyToAll` exists, but the captured edit frames only cover one record, so the all-key frame layout is unproven.
-- [x] Remap and layer assignment: page `0x13`, token and the four proven payload positions are implemented with readback verification. `mode = 0` records still need decoding before clearing a binding through this client.
+- [x] Remap and layer assignment: page `0x13`, token and the four proven payload positions are implemented with readback verification. Browser-verified on 1.5.7 through the served Studio page: `record 5 -> row 3, column 7` reported `now targets row 3, column 7 (confirmed by page readback)`, and writing the old pair back left page `0x13` byte-identical to its pre-test content (diff 0), with `page[225] = 1`, `page[226] = 5` afterwards. `mode = 0` records still need decoding before clearing a binding through this client.
 - [ ] DKS/Combo/SOCD/tap-hold/OKS.
 - [ ] Lighting, if it lives in a reachable interface at all.
 - [ ] Polling rate, NKRO, key locks, sleep.

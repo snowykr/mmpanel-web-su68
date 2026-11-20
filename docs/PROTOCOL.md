@@ -228,9 +228,25 @@ The read frame `08 00 <selector> 00` also answers selectors that MMPanel never a
 0x08    1 fragment of 12 bytes: 54 56 55 09 00 00 01 00 ff 00 ff 00  (token is c5)
 ```
 
-So the checksum selectors map to page selectors: `0xc1 -> 0x02`, `0xc2 -> 0x04`, `0xc5 -> 0x08`, `0xc6 -> 0x13`. Two of those pages (`0x04`, `0x05`) are not part of the startup read set, which is consistent with the Programming tab having its own page that the stock client only loads when it needs it.
+So the checksum selectors map to page selectors: `0xc1 -> 0x02`, `0xc2 -> 0x04`, `0xc5 -> 0x08`, `0xc6 -> 0x13`. Pages `0x04` and `0x05` are not part of the startup read set. `0x05` never answered a whole-page read (the client now reports that instead of hanging) and no capture shows the stock client requesting it, so it is not exposed as an action; `0x04` reads 401 fragments and its first four bytes are `c2`.
 
-Reading a whole 401-fragment page from the probe fails at the second write with `ERROR_INVALID_PARAMETER`, so the enumeration (`RunEnumerate`) is the working path and `RunReadPage` is not. The browser client has a matching read-only path instead: `readJ2w68Page` (`tools/read_j2w68.ts`), the Studio actions **Read page 0x04 / 0x05 / 0x08**, and `readOwnedSu68Page`. It mirrors the bank reader's HAND pacing and is covered by unit tests with a synthetic three-fragment page, but a real read of `0x04` has not been performed yet. Nothing here was written; all three selectors were read with the stock read frame shape.
+Reading a whole 401-fragment page from the probe fails at the second write with `ERROR_INVALID_PARAMETER`, so `RunReadPage` is only usable for pages small enough to finish inside one probe call; the browser client has the working path, `readJ2w68Page` (`tools/read_j2w68.ts`) behind the Studio actions **Read page 0x02 / 0x04 / 0x08 / 0x13** and `readOwnedSu68Page`.
+
+That path is hardware-verified end to end on 1.5.7 through the served Studio page in a desktop Chromium with the HID grant already present:
+
+| action | result | head token |
+|---|---|---|
+| Read page checksums | `c1 = cbaf7ba3`, `c2 = 963c19e2`, `c5 = 09555654`, `c6 = ac15c07c` | — |
+| Read page `0x02` | 401 fragments, 3,208 bytes | `cbaf7ba3` (`c1`) |
+| Read page `0x04` | 401 fragments, 3,208 bytes | `963c19e2` (`c2`) |
+| Read page `0x08` | 51 fragments, 612 bytes | `09555654` (`c5`) |
+| Read page `0x13` | 401 fragments, 3,208 bytes | `ac15c07c` (`c6`) |
+| Read device info | `1.5.7` | — |
+| Read M1 snapshot | 75 records | — |
+
+Each page body begins with its own checksum in little-endian, so the token/checksum pair confirms the same bytes travel through both selector families. Page `0x05` was listed as a candidate but never answered: the read now fails after 60 s with an explicit message instead of hanging, and the button is gone because no capture ever showed the stock client requesting that page.
+
+A write session answers with status frames the client does not consume (`00 c8 00 c9` in the stock capture), so the remap writer runs in a channel that tolerates unsolicited frames while the page reads before and after it stay strict. Without that split the second write aborted the whole session with `Unexpected or duplicate SU68 input report`.
 
 ### The live remap table is page `0x13`
 

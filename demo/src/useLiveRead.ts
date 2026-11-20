@@ -200,8 +200,11 @@ export function useLiveRead() {
         { keyIndex, row, column, mode: 1 }, snapshot ?? undefined, { trace: record });
       controller.signal.throwIfAborted();
       if (mounted.current) {
-        setRemap(result.applied ? `Record ${keyIndex} now targets row ${row}, column ${column} (confirmed by page readback).`
-          : `Record ${keyIndex} did not change; the previous binding was restored.`);
+        setRemap(result.applied
+          ? `Record ${keyIndex} now targets row ${row}, column ${column} (confirmed by page readback).`
+          : result.restored
+            ? `Record ${keyIndex} did not take the new target; the previous binding was restored and the page matched its earlier content.`
+            : `Record ${keyIndex} was not applied and the page did not change.`);
         setStatus(snapshot ? 'ready' : 'idle');
       }
     } catch (failure) {

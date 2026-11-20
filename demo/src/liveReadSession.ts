@@ -202,9 +202,14 @@ export async function readOwnedSu68Page(
 ) {
   signal.throwIfAborted();
   const device = boundBaseline === undefined ? await untilAborted(requestSu68Device(hid), signal) : boundDevice(boundBaseline);
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
-  return withOwnedSu68Device(hid, deadline, device, (opened, session) =>
-    readJ2w68PageOnOpenHidDevice(opened, selector, session, { trace }));
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
+  try {
+    return await withOwnedSu68Device(hid, deadline, device, (opened, session) =>
+      readJ2w68PageOnOpenHidDevice(opened, selector, session, { trace }));
+  } catch (failure) {
+    if (signal.aborted) throw failure;
+    throw new Error(`Page 0x${selector.toString(16)} did not answer within 60 s; this device may not expose it.`);
+  }
 }
 
 // A remap save writes one record into page 0x13 and is judged only by re-reading

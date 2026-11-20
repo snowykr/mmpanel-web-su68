@@ -35,6 +35,7 @@ function waitUntilAbortedOrDone<T>(signal: AbortSignal, operation: () => Promise
 async function withReportChannel<T>(
   device: OpenHidDevice, signal: AbortSignal | undefined,
   run: (transport: Parameters<typeof readJ2w68M1>[0], session: AbortSignal) => Promise<T>,
+  { tolerateUnsolicited = false }: { tolerateUnsolicited?: boolean } = {},
 ) {
   if (!device.opened) throw new Error('The SU68 settings interface is not open');
   const overflow = new AbortController();
@@ -45,6 +46,8 @@ async function withReportChannel<T>(
   const onReport = (event: Event) => {
     if (session.aborted) return;
     if (!expectingReply) {
+      // A write session answers with status frames the caller does not consume.
+      if (tolerateUnsolicited) return;
       overflow.abort(new Error('Unexpected or duplicate SU68 input report'));
       return;
     }
@@ -55,7 +58,7 @@ async function withReportChannel<T>(
       return;
     }
     if (waiter) waiter({ reportId, data });
-    else if (next) overflow.abort(new Error('Unexpected burst of SU68 input reports'));
+    else if (next) { if (!tolerateUnsolicited) overflow.abort(new Error('Unexpected burst of SU68 input reports')); }
     else next = { reportId, data };
   };
   device.addEventListener('inputreport', onReport);
@@ -115,41 +118,38 @@ export async function readJ2w68PageCrcOnOpenHidDevice(
     readJ2w68PageCrc(transport, opcode, { signal: session, trace }));
 }
 
-// A remap save is a three-frame session that the device answers with silence, so
-// the only success check is re-reading page 0x13 and diffing the key's block. A
-// write that does not land is replayed with the bytes the device actually held.
+// A remap save is a three-frame session that the device answers with status frames
+// the client does not use, so the write runs in a channel that tolerates them and
+// the page reads run in strict channels. Success is judged only by re-reading page
+// 0x13 and diffing it; a write that does not land is replayed with the bytes the
+// device actually held.
 export async function remapJ2w68BindingOnOpenHidDevice(
   device: OpenHidDevice, binding: RemapBinding, signal?: AbortSignal, { trace }: SessionOptions = {},
 ) {
-  return withReportChannel(device, signal, async (transport, session) => {
-    const randomTail = () => crypto.getRandomValues(new Uint8Array(19));
-    const readPage = () => readJ2w68Page(transport, remapPageSelector, { signal: session, trace, randomTail });
-    const send = async (frame: { reportId: number; data: Uint8Array<ArrayBuffer> }) => {
+  const randomTail = () => crypto.getRandomValues(new Uint8Array(19));
+  const readPage = () => withReportChannel(device, signal, (transport, session) =>
+    readJ2w68Page(transport, remapPageSelector, { signal: session, trace, randomTail }));
+  const write = (value: RemapBinding) => withReportChannel(device, signal, async (transport, session) => {
+    for (const frame of encodeJ2w68RemapSession(value)) {
       trace?.('tx', frame.data);
       await transport.send(frame.reportId, frame.data, session, false);
-    };
-    const write = async (value: RemapBinding) => {
-      for (const frame of encodeJ2w68RemapSession(value)) await send(frame);
-    };
+    }
+  }, { tolerateUnsolicited: true });
 
-    const before = await readPage();
-    await write(binding);
-    const after = await readPage();
-    const result = readRemapWrite(before.bytes, after.bytes, binding);
-    if (result.applied) return { applied: true, restored: false, page: after.bytes, changed: result.changed };
-    if (result.changed.length === 0) {
-      return { applied: false, restored: false, page: after.bytes, changed: result.changed };
-    }
-    const previous = result.changed.length === 0 ? null
-      : previousRemapBinding(before.bytes, result.changed[0], binding.keyIndex);
-    if (!previous) throw new Error('Remap write was not confirmed and no previous binding could be recovered');
-    await write(previous);
-    const restored = await readPage();
-    if (remapPageDiff(before.bytes, restored.bytes).length !== 0) {
-      throw new Error('Remap write was not confirmed and the previous binding could not be restored');
-    }
-    return { applied: false, restored: true, page: restored.bytes, changed: [] as number[] };
-  });
+  const before = await readPage();
+  await write(binding);
+  const after = await readPage();
+  const result = readRemapWrite(before.bytes, after.bytes, binding);
+  if (result.applied) return { applied: true, restored: false, page: after.bytes, changed: result.changed };
+  if (result.changed.length === 0) return { applied: false, restored: false, page: after.bytes, changed: result.changed };
+  const previous = previousRemapBinding(before.bytes, result.changed[0], binding.keyIndex);
+  if (!previous) throw new Error('Remap write was not confirmed and no previous binding could be recovered');
+  await write(previous);
+  const restored = await readPage();
+  if (remapPageDiff(before.bytes, restored.bytes).length !== 0) {
+    throw new Error('Remap write was not confirmed and the previous binding could not be restored');
+  }
+  return { applied: false, restored: true, page: restored.bytes, changed: [] as number[] };
 }
 
 // Read-only whole-page query. One request, then one HAND-paced fragment per
