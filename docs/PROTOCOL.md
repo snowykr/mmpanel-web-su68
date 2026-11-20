@@ -158,6 +158,35 @@ IN  00 fe 00 00 00 c8 00 c9 ... ff 00
 
 The reply is byte-identical for the current `0xc1` value and for a deliberately wrong one, so outside the write sequence that frame is not a validated compare-and-swap verdict. It also produced no state change. No write to this family has been attempted from this repository.
 
+### Full startup capture and the unresolved guard value
+
+A capture of the whole MMPanel session (`windows-tab-capture-start.ps1` / `-stop.ps1`, operator opens the Programming tab without editing) resolves the request shapes and closes the loop on the read values:
+
+```
+OUT 08 00 c1 00             IN 08 00 c1 01 00 01 00 04 ca 8c 90 df   -> 0xdf908cca
+OUT 08 00 c2 00             IN 08 00 c2 01 00 01 00 04 e2 19 3c 96   -> 0x963c19e2
+OUT 08 00 c6 00             IN 08 00 c6 01 00 01 00 04 cb 8c 90 df   -> 0xdf908ccb
+OUT 08 00 c5 00             IN 08 00 c5 01 00 01 00 04 54 56 55 09   -> 0x09555654
+OUT 08 00 c8 00             IN 08 00 c8 01 00 01 00 04 af ff 07 ba   -> 0xba07ffaf (M2 bank CRC)
+```
+
+The `08 00 <selector> 00` form (byte 1 zero, selector in byte 2) is the startup read frame, and the four checksum selectors answer in it too. The independent Windows probe read exactly the same four values, so the read path is confirmed by two independent implementations.
+
+On exit, with no edit made, MMPanel sent a different family and every frame was answered with the same fixed `00 fe 00 00 00 c8 00 c9 ... ff 00` reply:
+
+```
+OUT 08 c1 00 ce 7e 22 74
+OUT 08 c8 02 c0 fb 1c 1f
+OUT 08 f2 00
+OUT 08 e2 ff
+```
+
+This is the decisive negative result. The `c8 02` payload `0xc0fb1c1f` is **not** the `c1` value it had just read (`0xdf908cca`), and neither value is `zlib.crc32` or `zlib.adler32` of any page body reassembled from this capture (`0x02` 3,208 B, `0x06` 38 B, `0x07` 378 B, `0x09` 90 B, `0x0d` 76 B, `0x13` 3,208 B, `0x18` 228 B). `c1` and `c6` differ by one (`…ca` / `…cb`) while pages `0x02` and `0x13` carry byte-identical bodies, which is impossible for a content hash of either page.
+
+So the guard is host-side state that MMPanel never re-derives from the device, and a remap write still cannot be made verifiable. The sequence also shows that MMPanel sends its close-time frames without a preceding `e1`, which is why they are answered by that fixed frame rather than by a verdict.
+
+One more consequence for the write family: the captured save used `08 c8 00 <value>` for the new checksum and `08 f2` to apply, while this close sequence used `08 c8 02 <value>` followed by the same `f2`. The two arguments of `c8` are therefore still not conclusively separated into compare and write.
+
 ## Browser implementation
 
 Studio targets desktop Chromium with a viewport of at least 1280 × 720 CSS pixels. Mobile and smaller viewports are not supported. A desktop Chrome smoke test at 1280 × 720 replayed the real independent capture through mocked WebHID: 140 sends, one open/close, 75 displayed matrix rows, no alerts and no page-wide horizontal overflow. This Chrome run used recorded replies; real Windows Ego WebHID verification is documented separately above. The final native Ego page at 1280 × 720 displayed 75 records and 68 stock-coordinate choices, with no page-wide horizontal overflow or alerts after restoration. The Windows hardware page is served over a loopback-only tunnel and operated through the installed Ego CLI using its non-elevated console token. Browser-owned HID permission was granted by the operator; later reads reuse that grant rather than opening another chooser.
