@@ -1,10 +1,23 @@
 # USB/HID and WebHID Inventory
 
-## Observations
+## Physical observations
 
-- On macOS, the initial `ioreg -p IOUSB -w0` listed only USB host controllers. USB-filtered `hidutil list` showed only Apple Keyboard Backlight. No SU68 was detected.
-- In a separate headless Chrome `157.0.8103.79` profile, the probe page and module loaded at `http://127.0.0.1`, and the device selection button became enabled. This confirms WebHID API availability on localhost; the actual chooser was not opened.
-- `node --test tests/probe.test.mjs` passed. The tests check that only metadata is accessed on a mock device and that an empty result is distinct from a permission error. No physical device reports were sent or received.
+On 2026-11-20, macOS identified **SU68** (USB manufacturer string **M.M Studio**) as `2233:0061`, with USB device release `bcdDevice=0x0100`. This release field is not proof of the MMPanel firmware version. macOS also exposed a keyboard input service for the SU68. The simultaneously connected VENOM87HE was a separate device (`534b:4200`).
+
+`hidutil list` and the IOService USB-interface ancestry in `ioreg -a -l -p IOService -w 0` associate these report descriptors with the connected SU68:
+
+| USB interface | Top-level usage page / usage | Input reports | Output reports | Descriptor bytes |
+| --- | --- | --- | --- | ---: |
+| 0 | Generic Desktop / Mouse (`0x01/0x02`), Consumer / Consumer Control (`0x0c/0x01`) | `0x02`: 6 B; `0x03`: 2 B | — | 127 |
+| 1 | Generic Desktop / Keyboard (`0x01/0x06`) | `0x01`: 15 B | `0x01`: 1 B | 57 |
+| 2 | Consumer / Undefined (`0x0c/0x00`) | `0x04`: 20 B | `0x04`: 20 B | 29 |
+| 3 | Consumer / Undefined (`0x0c/0x00`) | `0x05`: 20 B | `0x05`: 20 B | 29 |
+
+Lengths are descriptor-declared payload bytes excluding the one-byte Report ID. No feature reports were declared. Interfaces 2 and 3 are candidates for configuration traffic; their purpose and protocol are not established by the descriptor. These results describe the connected sample, not every hardware revision.
+
+## Browser observations
+
+Desktop Chrome exposed WebHID on localhost. An automated chooser attempt did not return a device list, so it does not establish chooser visibility or filtering. Do not assume the browser exposes the same interfaces or reports as macOS. No device was opened and no HID reports were exchanged by the probe.
 
 ## With an SU68 connected
 
@@ -22,4 +35,4 @@
 2. From the repository root, run `python3 -m http.server 8000 --bind 127.0.0.1 --directory web` and open <http://127.0.0.1:8000/> in desktop Chrome. Click the device selection button. Select only a positively identified SU68; otherwise, cancel.
 3. Compare VID/PID, usage page and usage, report direction, and report IDs per collection with the OS inventory. Matching names or VID/PID do not establish that interfaces are the same. Remove serial numbers and host paths before sharing. The probe does not show the raw report descriptor or USB interface number.
 
-**Unverified:** SU68 VID/PID, interfaces, descriptor, report IDs and lengths, chooser visibility, protected usages and reports, and actual report access. An empty result cannot distinguish disconnection, cancellation, or browser filtering. Chooser visibility alone does not establish that `open()` or report I/O will work.
+**Unverified:** Chrome chooser visibility, exposed collections and reports, actual report access, and the role of each candidate interface. An empty result cannot distinguish disconnection, cancellation, or browser filtering. Chooser visibility alone does not establish that `open()` or report I/O will work.

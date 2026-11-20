@@ -2,7 +2,7 @@
 
 | Asset | Status |
 | --- | --- |
-| Everglide/MonstarGear SU68 | Not detected in the initial Mac USB/HID inventory. Physical labels, board revision, and firmware version remain unverified. |
+| Everglide/MonstarGear SU68 | Detected over USB on macOS as `2233:0061` (M.M Studio). See the [physical HID inventory](USB_HID_INVENTORY.md#physical-observations). Board revision and firmware version remain unverified. |
 | Development environment | Apple Silicon macOS (`arm64`), Chrome `157.0.8103.79`. |
 | Windows capture environment | A separate Windows PC was reported in the handoff. USBPcap setup and captures have not been performed. |
 | MMPanel installer | Local `MMPanel_Setup 4.64.exe` in the repository root. Extracted without installing or running it. See [formats and hashes](MMPanel_STATIC_ANALYSIS.md). |

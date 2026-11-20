@@ -8,6 +8,8 @@ Record verified findings in this order:
 2. **Read commands:** Record the capture hash and frame numbers, device and firmware revisions, transfer type, report ID, whether the ID byte is included, payload length, request/response pairing, and evidence that the command is read-only. Compare repeated captures and values shown by MMPanel. Leave unverified bytes and units unspecified.
 3. **Browser verification:** Match only verified devices and implement `connect`, `disconnect`, `getDeviceInfo`, and `readConfig`. Allow only verified reads; do not add a raw hex editor or arbitrary report transmission. Test pure decoders with sanitized real responses, including wrong IDs, invalid lengths, and truncated responses. Display actual device responses and export JSON locally only.
 
+The connected SU68 enumerated as `2233:0061` on macOS. [The interface inventory](USB_HID_INVENTORY.md#physical-observations) maps interface 2 to Report `0x04` and interface 3 to Report `0x05`, each with 20-byte input and output payloads. These are descriptor facts, not validated settings commands or evidence of browser access.
+
 The current `web/` probe only supports device selection and metadata display. It does not read settings or firmware versions. [The reconstructed MMPanel dispatch table](MMPanel_STATIC_ANALYSIS.md) adds static evidence of API bindings, not wire values.
 
 ## Browser implementation
@@ -23,7 +25,7 @@ Studio targets desktop Chrome with a viewport of at least 1280 × 720 CSS pixels
   npm --prefix demo run dev
   ```
 
-  Open <http://127.0.0.1:5173/> and select **Continue in test mode** to enter Studio without hardware. **Connect keyboard** requests Chrome WebHID permission from a user click. Since VID/PID and usage are unverified, the chooser is unfiltered; choosing any HID device enters **HID preview**, not a verified SU68 session. Studio never opens the selected device or exchanges reports. Reload returns to onboarding. Build with `npm --prefix demo run build`; serve `demo/dist/` as a separate static site. Use HTTPS for deployment and localhost for development.
+  Open <http://127.0.0.1:5173/> and select **Continue in test mode** to enter Studio without hardware. **Connect keyboard** requests Chrome WebHID permission from a user click. The prototype chooser is unfiltered and does not yet enforce the observed SU68 identity or identify a usable configuration interface; choosing any HID device enters **HID preview**, not a verified SU68 session. Studio never opens the selected device or exchanges reports. Reload returns to onboarding. Build with `npm --prefix demo run build`; serve `demo/dist/` as a separate static site. Use HTTPS for deployment and localhost for development.
 - **Do not port the Windows EXE to WebAssembly.** The WPF UI, SetupAPI, Windows HID bindings, and runtime bootstrap are host-specific. WebAssembly would still need browser host calls for WebHID permission and I/O; it cannot make a protected collection available. Revisit WASM only for an existing portable codec worth reusing or an independently measured CPU bottleneck. Firmware changes are separate from this browser design.
 
 ## Feature coverage
