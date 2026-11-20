@@ -63,6 +63,21 @@ export function encodeJ2w68PageCrcRead(opcode: J2w68PageCrcOpcode) {
   return frameJ2w68Output(Uint8Array.of(0x08, 0, opcode));
 }
 
+// Selectors that are write, save, commit, reset, or end markers. They are never
+// accepted by the read helper, so a page read cannot reach them by mistake.
+const readForbidden = [0xc7, 0xc8, 0xc9, 0xe1, 0xe2, 0xf2, 0xfe] as const;
+
+// Read one configuration page with the stock `08 00 <selector>` frame. The
+// reply is a fragment stream whose total count is only known after the first
+// reply, so the caller paces it with HAND frames.
+export function encodeJ2w68PageRead(selector: number) {
+  if (!Number.isInteger(selector) || selector < 0 || selector > 0x3f) {
+    throw new RangeError('Unknown J2W68 page selector');
+  }
+  if ((readForbidden as readonly number[]).includes(selector)) throw new RangeError('Selector is not a read page');
+  return frameJ2w68Output(Uint8Array.of(0x08, 0, selector));
+}
+
 // Observed reply shape: 08 00 <opcode> 01 00 01 00 04 <crc32 LE>. The stored
 // value is opaque: nothing in this repository reproduces its algorithm.
 export function decodeJ2w68PageCrc(logical: Uint8Array, opcode: J2w68PageCrcOpcode) {

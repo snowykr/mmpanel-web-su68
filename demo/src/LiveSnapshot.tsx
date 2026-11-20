@@ -29,9 +29,11 @@ type LiveSnapshotProps = {
   setBank: (bank: 1 | 2 | 3) => void;
   firmware: string | null;
   pageCrcs: readonly { opcode: number; crc: number }[] | null;
+  page: { selector: number; fragments: number; head: string; bytes: number } | null;
   trace: readonly string[];
   onReadInfo: () => void;
   onReadPageCrcs: () => void;
+  onReadPage: (selector: number) => void;
   onRead: () => void;
   onDisconnect: () => void;
   onApply: (row: number, column: number, patch: KeyPatch) => void;
@@ -51,6 +53,10 @@ function downloadSnapshot({ bank, crc, records, activeMagneticLayer, rawBank }: 
 }
 
 type StoredProfile = { name: string; savedAt: string; snapshot: SnapshotExport };
+// Read-only page selectors discovered beyond the startup set. They are shown
+// as plain buttons; decoding their contents is not implemented.
+const pageCandidates = [0x04, 0x05, 0x08] as const;
+
 const profileKey = 'su68.profiles.v1';
 
 function isStoredProfile(value: unknown): value is StoredProfile {
@@ -259,8 +265,8 @@ function LiveKeyEditor({ status, snapshot, recoveryBaseline, restorePosition, on
 }
 
 export function LiveSnapshot({
-  status, error, snapshot, recoveryBaseline, restorePosition, bank, setBank, firmware, pageCrcs, trace,
-  onRead, onReadInfo, onReadPageCrcs, onDisconnect, onApply, onRestore, canRestore,
+  status, error, snapshot, recoveryBaseline, restorePosition, bank, setBank, firmware, pageCrcs, page, trace,
+  onRead, onReadInfo, onReadPageCrcs, onReadPage, onDisconnect, onApply, onRestore, canRestore,
 }: LiveSnapshotProps) {
   const titleId = useId();
   const [selected, setSelected] = useState(positionId(su68Matrix[0]));
@@ -289,10 +295,16 @@ export function LiveSnapshot({
           <button className="primary" type="button" disabled={status === 'reading'} onClick={onRead}>Read M{bank} snapshot</button>
           <button className="quiet" type="button" disabled={status === 'reading'} onClick={onReadInfo}>Read device info</button>
           <button className="quiet" type="button" disabled={status === 'reading'} onClick={onReadPageCrcs}>Read page checksums</button>
+          {pageCandidates.map(selector => (
+            <button className="quiet" key={selector} type="button" disabled={status === 'reading'}
+              onClick={() => onReadPage(selector)}>Read page 0x{selector.toString(16)}</button>
+          ))}
           <button className="quiet" type="button" onClick={onDisconnect}>Disconnect</button>
           {snapshot && <button className="quiet" type="button" disabled={status === 'reading'} onClick={() => downloadSnapshot(snapshot)}>Download snapshot JSON</button>}
         </div>
         <p className="status" role="status">{statusText}</p>
+        {page && <p className="muted">Page 0x{page.selector.toString(16)}: {page.fragments} fragments, {page.bytes} bytes, first bytes{" "}
+          <code className="count">{page.head}</code> (read-only; decoded meaning unknown).</p>}
         {firmware && <p className="muted">Device firmware: <code className="count">{firmware}</code> (read-only query).</p>}
         {pageCrcs && pageCrcs.length > 0 && <p className="muted">Page checksums (read-only, opaque device values):{" "}
           {pageCrcs.map(({ opcode, crc }) => <code className="count" key={opcode}>0x{opcode.toString(16)}: {crc.toString(16).padStart(8, '0')} </code>)}

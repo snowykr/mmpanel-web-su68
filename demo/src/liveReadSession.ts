@@ -1,4 +1,4 @@
-import { readJ2w68M1OnOpenHidDevice, readJ2w68PageCrcOnOpenHidDevice, readJ2w68VersionOnOpenHidDevice } from '../../tools/read_j2w68_webhid.ts';
+import { readJ2w68M1OnOpenHidDevice, readJ2w68PageCrcOnOpenHidDevice, readJ2w68PageOnOpenHidDevice, readJ2w68VersionOnOpenHidDevice } from '../../tools/read_j2w68_webhid.ts';
 import { j2w68PageCrcOpcodes } from '../../tools/decode_j2w68.ts';
 import type { J2w68Bank, J2w68Trace } from '../../tools/read_j2w68.ts';
 import { encodeJ2w68KeyEdit } from '../../tools/encode_j2w68_edit.ts';
@@ -191,6 +191,19 @@ export async function readOwnedSu68PageCrcs(
     }
     return values;
   });
+}
+
+// Read-only whole-page probe. It sends the stock page request and one HAND per
+// fragment, and never an editing report.
+export async function readOwnedSu68Page(
+  hid: LiveHid, signal: AbortSignal, selector: number, boundBaseline?: LiveSnapshot,
+  { trace }: { trace?: J2w68Trace } = {},
+) {
+  signal.throwIfAborted();
+  const device = boundBaseline === undefined ? await untilAborted(requestSu68Device(hid), signal) : boundDevice(boundBaseline);
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+  return withOwnedSu68Device(hid, deadline, device, (opened, session) =>
+    readJ2w68PageOnOpenHidDevice(opened, selector, session, { trace }));
 }
 
 function sameBytes(a: Uint8Array, b: Uint8Array) {

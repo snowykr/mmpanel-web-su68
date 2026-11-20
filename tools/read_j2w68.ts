@@ -1,7 +1,7 @@
 import {
   assembleJ2w68Bank, decodeJ2w68Bank, decodeJ2w68Input, decodeJ2w68PageCrc, decodeJ2w68Version, encodeJ2w68Hand,
-  encodeJ2w68PageCrcRead, encodeJ2w68Read, encodeJ2w68Startup, j2w68BankFinalWireBytes, j2w68BankFragmentCount,
-  type J2w68PageCrcOpcode,
+  encodeJ2w68PageCrcRead, encodeJ2w68PageRead, encodeJ2w68Read, encodeJ2w68Startup, j2w68BankFinalWireBytes,
+  j2w68BankFragmentCount, type J2w68PageCrcOpcode,
 } from './decode_j2w68.ts';
 
 export type J2w68Bank = 1 | 2 | 3;
@@ -44,6 +44,41 @@ export async function readJ2w68PageCrc(
   deadline.throwIfAborted();
   trace?.('rx', new Uint8Array(frame.data.buffer, frame.data.byteOffset, frame.data.byteLength));
   return decodeJ2w68PageCrc(decodeJ2w68Input(frame.reportId, frame.data), opcode);
+}
+
+// Read one whole configuration page. The fragment count is only known from the
+// first reply, so pacing uses HAND frames exactly like the bank reader.
+export async function readJ2w68Page(
+  transport: J2w68Transport, selector: number,
+  { signal, trace, randomTail }: ReadOptions & { randomTail: () => Uint8Array },
+) {
+  const deadline = readDeadline(signal);
+  const request = encodeJ2w68PageRead(selector);
+  trace?.('tx', request.data);
+  await transport.send(request.reportId, request.data, deadline, true);
+  const body: number[] = [];
+  let total = 0;
+  for (let index = 1; index <= Math.max(total, 1); index++) {
+    deadline.throwIfAborted();
+    const frame = await transport.receive(deadline);
+    deadline.throwIfAborted();
+    trace?.('rx', new Uint8Array(frame.data.buffer, frame.data.byteOffset, frame.data.byteLength));
+    const logical = decodeJ2w68Input(frame.reportId, frame.data);
+    if (logical[0] !== 0x08 || logical[1] !== 0 || logical[2] !== selector) {
+      throw new RangeError(`Unexpected reply to page 0x${selector.toString(16)}`);
+    }
+    if (index === 1) {
+      total = logical[3] | (logical[4] << 8);
+      if (total < 1) throw new RangeError('Empty page reply');
+    }
+    const receivedIndex = logical[5] | (logical[6] << 8);
+    if (receivedIndex !== index) throw new RangeError(`Unexpected page fragment ${receivedIndex}/${total}`);
+    const length = logical[7];
+    for (let offset = 0; offset < length; offset++) body.push(logical[8 + offset]);
+    const hand = encodeJ2w68Hand(randomTail());
+    await transport.send(hand.reportId, hand.data, deadline, index < total);
+  }
+  return { selector, fragments: total, bytes: Uint8Array.from(body) };
 }
 
 // Observed prefix on firmware 1.5.7, ending after the first magnetic bank.

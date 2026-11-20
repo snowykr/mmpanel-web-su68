@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { applyOwnedSu68Edit, isSu68SnapshotRestored, readOwnedSu68Info, readOwnedSu68PageCrcs, readOwnedSu68Session, Su68RecoveryRequiredError,
+import { applyOwnedSu68Edit, isSu68SnapshotRestored, readOwnedSu68Info, readOwnedSu68Page, readOwnedSu68PageCrcs, readOwnedSu68Session, Su68RecoveryRequiredError,
   type LiveHid, type LiveSnapshot, type MagneticRecord } from './liveReadSession';
 import type { J2w68Bank } from '../../tools/read_j2w68';
 
@@ -15,6 +15,7 @@ export function useLiveRead() {
   const [bank, setBank] = useState<J2w68Bank>(1);
   const [firmware, setFirmware] = useState<string | null>(null);
   const [pageCrcs, setPageCrcs] = useState<readonly { opcode: number; crc: number }[] | null>(null);
+  const [page, setPage] = useState<{ selector: number; fragments: number; head: string; bytes: number } | null>(null);
   const [trace, setTrace] = useState<readonly string[]>([]);
   function record(direction: 'tx' | 'rx', wire: Uint8Array) {
     const line = `${direction === 'tx' ? '→' : '←'} ${hex(wire)}`;
@@ -43,6 +44,7 @@ export function useLiveRead() {
     setPrevious(null);
     setFirmware(null);
     setPageCrcs(null);
+    setPage(null);
     setTrace([]);
     if (!active.current) {
       setError(null);
@@ -159,12 +161,35 @@ export function useLiveRead() {
       }
     } finally { active.current = null; }
   }
+  async function readPage(selector: number) {
+    if (active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setStatus('reading');
+    setError(null);
+    const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
+    try {
+      if (!hid) throw new Error('Use desktop Chromium on HTTPS or localhost.');
+      const result = await readOwnedSu68Page(hid, controller.signal, selector, snapshot ?? undefined, { trace: record });
+      controller.signal.throwIfAborted();
+      if (mounted.current) {
+        setPage({ selector: result.selector, fragments: result.fragments, bytes: result.bytes.length,
+          head: Array.from(result.bytes.slice(0, 32), value => value.toString(16).padStart(2, '0')).join(' ') });
+        setStatus(snapshot ? 'ready' : 'idle');
+      }
+    } catch (failure) {
+      if (mounted.current) {
+        setError(failure instanceof Error ? failure.message : String(failure));
+        setStatus(snapshot ? 'ready' : 'error');
+      }
+    } finally { active.current = null; }
+  }
   function onApply(row: number, column: number, patch: Omit<MagneticRecord, 'row' | 'column'>) {
     void apply({ ...patch, row, column }, false);
   }
   const canRestore = previous !== null && snapshot !== null && !recovery && isSu68SnapshotRestored(snapshot, previous.baseline);
   function onRestore() { if (previous && canRestore) void apply(previous.record, true); }
-  return { status, error, snapshot, bank, setBank, firmware, pageCrcs, trace, recoveryBaseline: recovery?.baseline ?? null,
+  return { status, error, snapshot, bank, setBank, firmware, pageCrcs, page, trace, recoveryBaseline: recovery?.baseline ?? null,
     restorePosition: canRestore && previous ? { row: previous.record.row, column: previous.record.column } : null,
-    onRead: read, onReadInfo: readInfo, onReadPageCrcs: readPageCrcs, onDisconnect: disconnect, onApply, onRestore, canRestore };
+    onRead: read, onReadInfo: readInfo, onReadPageCrcs: readPageCrcs, onReadPage: readPage, onDisconnect: disconnect, onApply, onRestore, canRestore };
 }

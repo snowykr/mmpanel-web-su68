@@ -4,7 +4,7 @@ import { setImmediate } from 'node:timers/promises';
 import {
   applyOwnedSu68Edit, isSu68SnapshotRestored, readOwnedSu68Session, Su68RecoveryRequiredError,
 } from '../demo/src/liveReadSession.ts';
-import { readJ2w68M1, readJ2w68PageCrc } from '../tools/read_j2w68.ts';
+import { readJ2w68M1, readJ2w68Page, readJ2w68PageCrc } from '../tools/read_j2w68.ts';
 import { readJ2w68M1OnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
 
 const rxMask = Buffer.from('6a6d64663f2ef0430a41ea8f2bfce0e7d5527ba5', 'hex');
@@ -722,4 +722,49 @@ test('refuses page checksum selectors outside the observed read-only set', async
     await assert.rejects(readJ2w68PageCrc(session.transport, selector), { name: 'RangeError' });
   }
   assert.deepEqual(session.events, []);
+});
+
+test('reads a whole configuration page with HAND pacing after every fragment', async () => {
+  const fragments = [Buffer.from('e2193c960000000000000100', 'hex'),
+    Buffer.from('000000000000000000000000', 'hex'), Buffer.from('001122334455', 'hex')];
+  const events = [];
+  const replies = fragments.map((bytes, index) => {
+    const payload = Buffer.alloc(20);
+    payload.set([8, 0, 0x04]);
+    payload.writeUInt16LE(3, 3);
+    payload.writeUInt16LE(index + 1, 5);
+    payload[7] = bytes.length;
+    payload.set(bytes, 8);
+    return input(payload);
+  });
+  let turn = 0;
+  const transport = {
+    async send(reportId, data, _signal, expectsReply) {
+      events.push(['send', Buffer.from([reportId, ...data]), expectsReply]);
+    },
+    async receive() { events.push(['receive']); return replies.shift(); },
+  };
+  const page = await readJ2w68Page(transport, 0x04, { randomTail: () => tail(turn++) });
+  assert.equal(page.fragments, 3);
+  assert.deepEqual([...page.bytes], [...fragments[0], ...fragments[1], ...fragments[2]]);
+  assert.deepEqual(events.map(([kind, , expects]) => `${kind}:${expects}`),
+    ['send:true', 'receive:undefined', 'send:true', 'receive:undefined', 'send:true', 'receive:undefined', 'send:false']);
+  assert.deepEqual(events[0][1], Buffer.from([4, ...wire([8, 0, 0x04], txMask)]));
+});
+
+test('rejects page selectors that carry write, save, commit, or end meanings', async () => {
+  const session = mockSession([]);
+  for (const selector of [0xc7, 0xc8, 0xc9, 0xe1, 0xe2, 0xf2, 0xfe, 0x40]) {
+    await assert.rejects(readJ2w68Page(session.transport, selector, { randomTail: session.randomTail }),
+      { name: 'RangeError' });
+  }
+  assert.deepEqual(session.events, []);
+});
+
+test('rejects a page fragment delivered out of order', async () => {
+  const payload = Buffer.alloc(20);
+  payload.set([8, 0, 0x05, 2, 0, 2, 0, 4, 1, 2, 3, 4]);
+  const session = mockSession([output([8, 0, 0x05]), ['receive', input(payload)]]);
+  await assert.rejects(readJ2w68Page(session.transport, 0x05, { randomTail: session.randomTail }),
+    { name: 'RangeError' });
 });
