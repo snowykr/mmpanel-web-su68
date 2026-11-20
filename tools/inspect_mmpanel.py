@@ -8,6 +8,7 @@ import argparse
 import hashlib
 import json
 import struct
+import zlib
 from collections import Counter, defaultdict
 from pathlib import Path
 
@@ -24,6 +25,18 @@ BODY_DECODED_SHA256 = "61987ee97443a18cc9d4cb21fbeed872d2a4ab3a31029822cacb8d76e
 BODY_BLOCK_XOR = 0x2E8B6AB0
 HID_BODY_METHODS = (0x55, 0x56, 0x57, 0x7B, 0x7C, 0x7F)
 BODY_KEY = bytes.fromhex("21fef4803b8ae1e0046cbaf7523ad08dead9629e8464a03bdc6e85f48dab7569")
+STRING_RESOURCE = "k0LlYIpVMGchjMtn38.x8pUPA4xRL1GrWSLVT"
+STRING_RESOURCE_SHA256 = "6d045211d9ef92ec3481ef1a27092a6d6a2c36758ce0cc8f18d48ee412244f36"
+STRING_DECODED_SHA256 = "d1f70fb337b8d5f82d002fcc8fee17e60cfb9ffcab01433c5b40907b7d81d485"
+STRING_KEY = bytes.fromhex("83e6318568bb8f897069a00a2539155f7acd2bbba52e38e8ab036f2da8a200dd")
+LAYOUT_RESOURCE = "Px2OVFDWU0BIyVrWeQ.IFsT9brwaxQd8jeeAA"
+LAYOUT_RESOURCE_SHA256 = "0b55f5bc7bbd66c8be90efc31de14d9b0088b30ed1c8eefb7b3baea0c820e864"
+LAYOUT_DECODED_SHA256 = "65d345ae59a483e9e9a286e86ad1e3a6f1ddf6166b9577181d19246c1d112cfe"
+LAYOUT_ASSEMBLY_SHA256 = "61333a5000e8006e14da11e6baa14d50eddb37ba5eec1284e426892ef530da3c"
+LAYOUT_KEY = bytes.fromhex("dab151d9e2adf9b368c5794e450c53d9a0786f0e3bed77946f78c693703ea8fc")
+LAYOUT_ASSEMBLY_BYTES = 10_463_232
+# Offsets used by PRODUCT_ID_LIST row 130 and SU68 labels in method 0x06000528.
+SU68_STRING_OFFSETS = (3268, 5400, 3374, 3388, 9466, 84772)
 U32 = 0xFFFFFFFF
 TARGET_MASK = 0x3FFFFFFF
 NATIVE_NAMES = {"CreateFile", "ReadFile", "WriteFile", "GetPrivateProfileString",
@@ -32,8 +45,8 @@ STORAGE_TYPES = {"Registry", "RegistryKey", "File", "FileStream", "XmlSerializer
 
 
 def decode_words(raw, key_words=()):
-    # Shared uint32 recurrence. The dispatch resource has no key words;
-    # the body resource adds one little-endian key word before each update.
+    # Shared uint32 recurrence. Keyed resources add a little-endian key
+    # word before each update.
     a, c, d, e = 1573726024, 26168453, 2014847981, 1285048022
     c = ((c * c) & U32) % ((e * 1912984321) & U32)
     a = ((a << 10) | (a >> 22)) & U32
@@ -141,17 +154,132 @@ def inspect_body_resource(pe):
     }
 
 
+def parse_string_table(data):
+    strings = {}
+    offset = 0
+    while offset < len(data):
+        if offset + 4 > len(data):
+            raise ValueError("truncated protected string length")
+        size, = struct.unpack_from("<I", data, offset)
+        end = offset + 4 + size
+        if size % 2 or end > len(data):
+            raise ValueError("invalid protected string length")
+        strings[offset] = data[offset + 4:end].decode("utf-16le")
+        offset = end
+    return strings
+
+
+def inspect_string_resource(pe):
+    raw = next(r.data for r in pe.net.resources if str(r.name) == STRING_RESOURCE)
+    if hashlib.sha256(raw).hexdigest() != STRING_RESOURCE_SHA256:
+        raise ValueError("unexpected protected string resource")
+    decoded = decode_words(raw, struct.unpack("<8I", STRING_KEY))
+    if hashlib.sha256(decoded).hexdigest() != STRING_DECODED_SHA256:
+        raise ValueError("decoded string resource does not match the expected digest")
+    strings = parse_string_table(decoded)
+    return {
+        "assembly_sha256": ASSEMBLY_SHA256,
+        "resource": STRING_RESOURCE,
+        "resource_bytes": len(raw),
+        "resource_sha256": STRING_RESOURCE_SHA256,
+        "decoded_sha256": STRING_DECODED_SHA256,
+        "string_records": len(strings),
+        "anchors": [{"offset": offset, "value": strings[offset]} for offset in SU68_STRING_OFFSETS],
+    }
+
+
+def inspect_layout_resource(pe):
+    raw = next(r.data for r in pe.net.resources if str(r.name) == LAYOUT_RESOURCE)
+    if hashlib.sha256(raw).hexdigest() != LAYOUT_RESOURCE_SHA256:
+        raise ValueError("unexpected protected layout resource")
+    # The last state XORs the low three bytes of a little-endian partial
+    # word. A zero high byte lets decode_words process it as a full word.
+    padded = raw + bytes((-len(raw)) % 4)
+    compressed = decode_words(padded, struct.unpack("<8I", LAYOUT_KEY))[:len(raw)]
+    if hashlib.sha256(compressed).hexdigest() != LAYOUT_DECODED_SHA256:
+        raise ValueError("decoded layout stream does not match the expected digest")
+    inflater = zlib.decompressobj(wbits=-15)
+    carrier = inflater.decompress(compressed, LAYOUT_ASSEMBLY_BYTES + 1)
+    if (len(carrier) != LAYOUT_ASSEMBLY_BYTES or not inflater.eof
+            or inflater.unconsumed_tail or inflater.unused_data
+            or hashlib.sha256(carrier).hexdigest() != LAYOUT_ASSEMBLY_SHA256):
+        raise ValueError("unexpected layout resource assembly")
+    layout = dnfile.dnPE(data=carrier)
+    resources = next(r.data for r in layout.net.resources if str(r.name) == "MMPanel.g.resources")
+    prefix = "view/keyboard/j2w68/magcfg/"
+    entries = sorted(
+        (entry for entry in resources.entries
+         if isinstance(entry.name, str) and entry.name.startswith(prefix) and entry.name.endswith(".baml")),
+        key=lambda entry: entry.name,
+    )
+    if len(entries) != 3 or any(not isinstance(entry.value, bytes) for entry in entries):
+        raise ValueError("unexpected J2W68 magnetic layout entries")
+    return {
+        "assembly_sha256": ASSEMBLY_SHA256,
+        "resource": LAYOUT_RESOURCE,
+        "resource_sha256": LAYOUT_RESOURCE_SHA256,
+        "decoded_sha256": LAYOUT_DECODED_SHA256,
+        "carrier_assembly_sha256": LAYOUT_ASSEMBLY_SHA256,
+        "carrier_assembly_bytes": len(carrier),
+        "layout_entries": [
+            {"path": entry.name, "bytes": len(entry.value), "sha256": hashlib.sha256(entry.value).hexdigest()}
+            for entry in entries
+        ],
+    }
+
+
+def inspect_j2w68_roms(pe, directory):
+    # File layout and mask are specific to the verified 4.64 bundle.
+    fields = {row.Field.row_index: row.Rva for row in pe.net.mdtables.FieldRva.rows}
+    mask = pe.get_data(fields[0x796E], 16)
+    table = struct.unpack("<256I", pe.get_data(fields[0x7961], 1024))
+    images = (
+        ("j2w68-1.bin", 0x38000, 0x34000, "ea2741ca49f83b5c444804f16a2f70cab2e087ef19cbc9ee30ca524d07305350"),
+        ("j2w68-2.bin", 0x10000, 0xF000, "b7018b1616e11e90a18402cbe4c2b78d173158982d1df3983c42d01807d25e28"),
+    )
+    reports = []
+    for name, size, end, digest in images:
+        with (directory / name).open("rb") as source:
+            raw = source.read(size + 1)
+        if len(raw) != size or hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError(f"unexpected {name}; expected the pinned 4.64 bundle")
+        # The integrity field covers the stored (not metadata-unmasked) prefix.
+        crc = U32
+        for word, in struct.iter_unpack("<I", memoryview(raw)[:end - 4]):
+            crc ^= word
+            for _ in range(4):
+                crc = ((crc << 8) & U32) ^ table[crc >> 24]
+        stored_crc = int.from_bytes(raw[end - 4:end], "big") ^ 0x159D1F4B
+        if crc != stored_crc:
+            raise ValueError(f"integrity check failed for {name}")
+        metadata = bytes(a ^ b for a, b in zip(raw[end - 16:end], reversed(mask), strict=True))
+        reports.append({
+            "file": name, "bytes": size, "sha256": digest,
+            "metadata_offset": hex(end - 16),
+            "iap_display_version": ".".join(map(str, reversed(metadata[:4]))),
+            "model_marker": metadata[8:12].hex(),
+            "stored_prefix_crc": f"0x{crc:08x}",
+        })
+    return {"assembly_sha256": ASSEMBLY_SHA256, "roms": reports}
+
+
 def token(value):
     return f"0x{value:08x}"
 
 
-def inspect(path, *, body_resource=False):
+def inspect(path, *, body_resource=False, string_resource=False, layout_resource=False, j2w68_rom_dir=None):
     data = path.read_bytes()
     if hashlib.sha256(data).hexdigest() != ASSEMBLY_SHA256:
         raise ValueError("expected the extracted MMPanel.exe from installer 4.64")
     pe = dnfile.dnPE(data=data)
     if body_resource:
         return inspect_body_resource(pe)
+    if string_resource:
+        return inspect_string_resource(pe)
+    if layout_resource:
+        return inspect_layout_resource(pe)
+    if j2w68_rom_dir is not None:
+        return inspect_j2w68_roms(pe, j2w68_rom_dir)
     m = pe.net.mdtables
     raw = next(r.data for r in pe.net.resources if str(r.name) == RESOURCE)
     decoded = decode_words(raw)
@@ -239,10 +367,15 @@ def inspect(path, *, body_resource=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("assembly", type=Path)
-    parser.add_argument("--body-resource", action="store_true", help="decode the protected body table and resolve HID anchors without loading the assembly")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--body-resource", action="store_true", help="decode the protected body table and resolve HID anchors without loading the assembly")
+    modes.add_argument("--string-resource", action="store_true", help="decode the protected string table and report SU68 identity strings")
+    modes.add_argument("--layout-resource", action="store_true", help="inspect J2W68 BAML identities without loading the resource assembly")
+    modes.add_argument("--j2w68-rom-dir", type=Path, help="verify metadata from the two pinned J2W68 update files")
     args = parser.parse_args()
     try:
-        result = inspect(args.assembly, body_resource=args.body_resource)
+        result = inspect(args.assembly, body_resource=args.body_resource, string_resource=args.string_resource,
+                         layout_resource=args.layout_resource, j2w68_rom_dir=args.j2w68_rom_dir)
     except (OSError, ValueError) as exc:
         parser.exit(1, f"{exc}\n")
     print(json.dumps(result, indent=2))
