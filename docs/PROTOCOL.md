@@ -185,6 +185,8 @@ This is the decisive negative result. The `c8 02` payload `0xc0fb1c1f` is **not*
 
 So the guard is host-side state that MMPanel never re-derives from the device, and a remap write still cannot be made verifiable. The sequence also shows that MMPanel sends its close-time frames without a preceding `e1`, which is why they are answered by that fixed frame rather than by a verdict.
 
+The same capture binds the two large pages to their selectors: page `0x02` begins with the bytes `ca 8c 90 df` and page `0x13` with `cb 8c 90 df`, which are exactly the `c1` and `c6` values. Both pages carry byte-identical 3,204-byte bodies while their stored tokens differ by one, so the token is not a checksum of that body in any form tested (`crc32`, `crc32` with the selector folded in, `adler32`, zeroed header). The remaining pages do not begin with a token at all: their first four bytes are ordinary data (`0x06` starts `02 0d ff ff`).
+
 One more consequence for the write family: the captured save used `08 c8 00 <value>` for the new checksum and `08 f2` to apply, while this close sequence used `08 c8 02 <value>` followed by the same `f2`. The two arguments of `c8` are therefore still not conclusively separated into compare and write.
 
 ## Browser implementation
