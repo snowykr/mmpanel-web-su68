@@ -48,13 +48,24 @@ def body_by_method(pe, bodies):
     return table
 
 
-def resolve(pe, value):
+def method_owners(pe):
+    owners = {}
+    for row in pe.net.mdtables.TypeDef.rows:
+        full = f'{row.TypeNamespace}.{row.TypeName}'.strip('.')
+        for entry in row.MethodList:
+            owners[entry.row_index] = full
+    return owners
+
+
+def resolve(pe, value, owners=None):
     kind = (value >> 24) & 0xFF
     index = value & 0xFFFFFF
     t = pe.net.mdtables
     try:
         if kind == 0x06:
-            return f'MethodDef:{t.MethodDef.rows[index - 1].Name}'
+            name = t.MethodDef.rows[index - 1].Name
+            owner = owners.get(index) if owners else None
+            return f'MethodDef:{owner}::{name}' if owner else f'MethodDef:{name}'
         if kind == 0x0A:
             row = t.MemberRef.rows[index - 1]
             cls = row.Class.row
@@ -95,7 +106,7 @@ def load_strings(path):
     return strings
 
 
-def disassemble(pe, raw, strings=None):
+def disassemble(pe, raw, strings=None, owners=None, show_tokens=False):
     strings = strings or {}
     header = struct.pack('<HHII', 0x3003, 8, len(raw), 0)
     body = read_method_body_from_bytes(header + bytes(raw))
@@ -105,9 +116,9 @@ def disassemble(pe, raw, strings=None):
         value = getattr(ins.operand, 'value', ins.operand)
         note = ''
         if isinstance(value, int) and op in RESOLVABLE:
-            name = resolve(pe, value)
+            name = resolve(pe, value, owners)
             if name:
-                note = f'  ; {name}'
+                note = f'  ; 0x{value:08x} {name}' if show_tokens else f'  ; {name}'
         elif op == 'ldc.i4' and value in strings:
             ahead = instructions[position + 1:position + 1 + STRING_LOOKAHEAD]
             if any(getattr(i.operand, 'value', None) == STRING_GETTER for i in ahead):
@@ -122,6 +133,7 @@ def main():
     parser.add_argument('target')
     parser.add_argument('--strings', type=Path, default=TOOLS.parent / 'artifacts' / 'mmpanel' / 'model-strings.bin',
                         help='decoded protected string table (offset -> UTF-16 literal)')
+    parser.add_argument('--tokens', action='store_true', help='print operand tokens next to resolved names')
     args = parser.parse_args()
     pe = dnfile.dnPE(str(args.assembly))
     bodies = load_bodies(pe)
@@ -142,7 +154,8 @@ def main():
     row = pe.net.mdtables.MethodDef.rows[(token & 0xFFFFFF) - 1]
     print(f'== 0x{token:08x} {row.Name} bytes={len(raw) if raw else 0}')
     if raw:
-        for line in disassemble(pe, raw, load_strings(args.strings)):
+        owners = method_owners(pe)
+        for line in disassemble(pe, raw, load_strings(args.strings), owners, args.tokens):
             print(line)
 
 
