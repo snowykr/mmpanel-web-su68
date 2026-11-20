@@ -75,6 +75,29 @@ The raw field limits are serialization limits, not verified firmware travel limi
 
 The live client now walks the banks in the same order as the stock capture (`c7/19 → c8/1a → c9/1b`) instead of jumping to a later selector, and it queries device information with the single `0x10` request. A real Windows Ego session on firmware 1.5.7 read all three banks and reported firmware `1.5.7`. M1 still matched the restored baseline byte-for-byte with CRC `0x8a008659`; M2 returned 75 records with CRC `0xba07ffaf` and both `0` and `1` RT flags; M3 returned 75 records with CRC `0xafaa72de` and only `0` RT flags. M2 and M3 differ from M1, which is consistent with per-layer storage and not yet proof of layer semantics. No settings report was sent in this round: the bank read is read-only, and editing stays restricted to M1 on active magnetic layer 0.
 
+## Observed remap write (Programming tab)
+
+Two scoped USBPcap sessions on 2026-11-21 recorded the stock MMPanel 4.64 Programming tab while the operator changed and reset one key. The stock UI does not have an Apply button for this screen: the flow is select key → `modify` → press the target key → `저장` (save), and `reset` clears the binding.
+
+Two saves that differed only in the target key produced one differing payload byte, so the record layout is partly pinned:
+
+```
+OUT 08 e1                                        write begin
+OUT 08 03 01 00 00 00 00 05 00 00 03 05 00 00 00 00 01 00 00 00   5 -> G
+OUT 08 03 01 00 00 00 00 05 00 00 03 06 00 00 00 00 01 00 00 00   5 -> H
+IN  00 c8 00 c9 ...                             ack
+OUT 08 c8 00 <crc32>                             new bank CRC
+OUT 08 e2                                        write end
+OUT 08 03 02 00 00 00 00 05 00 00 00 ...         second page, unchanged by this edit
+OUT 08 c8 00 ea ad 4c 74
+OUT 08 f2
+OUT 08 e2 ff
+```
+
+Byte 4 of the 17-byte payload carries the edited key's index (`0x05` for the key labelled `5`), byte 8 carries the target key id (`0x05`=G, `0x06`=H, `0x01`=A in a separate session), and byte 3 took `0x00` and `0x02` in two sessions, which is most consistent with a layer selector than with a row index. These are observed correlations, not a decoded record schema.
+
+The save is CRC-guarded end to end: the host first sends `08 c8 02 <expected crc>` using the value it read from the device at startup, so a client that cannot read the page and recompute the CRC cannot produce an accepted write. Every startup read is a fragment stream of the form `08 00 <op> <total:LE16> <index:LE16> <len> <data>`; the observed pages are `0x06` (19 fragments × 2 B), `0x07` (63 × 6 B), `0x09` (9 × 10 B), `0x0d` (19 × 4 B), `0x18` (38 × 6 B) and `0x02`/`0x13` (401 × 8 B). None of those payloads contains the `03 01` record shape, so the remap table's read opcode is still unidentified. No host write to this family has been attempted.
+
 ## Browser implementation
 
 Studio targets desktop Chromium with a viewport of at least 1280 × 720 CSS pixels. Mobile and smaller viewports are not supported. A desktop Chrome smoke test at 1280 × 720 replayed the real independent capture through mocked WebHID: 140 sends, one open/close, 75 displayed matrix rows, no alerts and no page-wide horizontal overflow. This Chrome run used recorded replies; real Windows Ego WebHID verification is documented separately above. The final native Ego page at 1280 × 720 displayed 75 records and 68 stock-coordinate choices, with no page-wide horizontal overflow or alerts after restoration. The Windows hardware page is served over a loopback-only tunnel and operated through the installed Ego CLI using its non-elevated console token. Browser-owned HID permission was granted by the operator; later reads reuse that grant rather than opening another chooser.

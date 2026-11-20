@@ -2,6 +2,8 @@
 
 Reference: [Venom web driver](https://venom.how/) audited on 2026-11-21 in a desktop Chromium via Ego Browser (demo mode, `VENOM87HE RGB 6.25U`). Its sections are Quick Setup, Actuation Point, Remap, Advanced Keys, Focus Keys, Lighting Effect, Macro Record, Setting, and Debug. This file maps each category onto what the observed SU68 (`2233:0061`, firmware 1.5.7) can actually do with the verified `MI_02`/J2W68 protocol, and records what still needs protocol recovery.
 
+Scope rule: Venom supplies the *feature shape* only (what a user can do and how the screen behaves). Every protocol fact, implementation, and test is established from MMPanel and this SU68's own traffic. Never infer SU68 capability from a Venom screen, and never cite a Venom screen as evidence that MMPanel has that screen.
+
 Status legend: **done** = implemented, tested, and verified on this SU68 · **partial** = implemented for a verified subset · **re** = needs new protocol recovery before any write · **host** = browser-local only, no device traffic · **out** = excluded by the repository safety gates or by hardware reality.
 
 ## 1. Verified device protocol today
@@ -11,6 +13,7 @@ Status legend: **done** = implemented, tested, and verified on this SU68 · **pa
 - Per-record fields: `rtFlag`, `rtHead`, `rtPress`, `rtRelease`, `fixedPress`, `fixedRelease`, `fixedDead`.
 - Single-key write (`08 31 01`), captured 20-byte ACK, full-bank readback, at most one layer-checked restoration.
 - Device information reply (`0x10`) yields the firmware version.
+- Remap capture (2026-11-21, `remap-capture-e02`) recorded while an MMPanel remap edit was applied shows a distinct transaction family — `08 e1` · `08 03 <seq> <17 bytes>` page fragments · `08 c8 00 <crc32>` · `08 e2`/`08 f2` — none of which the current client emits. The framing is observed, not decoded: field layout and page identity are still unknown.
 - M2/M3 bank selectors (`0x1a`/`0x1b`, CRC `0xc8`/`0xc9`) are known from static analysis and the stock capture, but this client has only exercised M1.
 
 ## 2. Feature matrix
@@ -25,7 +28,7 @@ Status legend: **done** = implemented, tested, and verified on this SU68 · **pa
 | 6 | Fixed release / deadzone | `fixedRelease`, `fixedDead` raw fields | partial | Serialized today but read-only in the UI; expose with raw units |
 | 7 | Multi-key edit | serializer supports per-key frames only so far | re | `ApplyToAll` type `7` branch is traced statically; needs framing and live proof |
 | 8 | Layers | `dev_cfg_t.mag_cfg_layer` + M2/M3 banks | partial | Read M2/M3; layer semantics for writes unverified |
-| 9 | Remap / layer assignment | `FullKeyProgViewModel` exists | re | No verified report family |
+| 9 | Remap / layer assignment | `FullKeyProgViewModel` exists | re | Write family captured (`e1`/`03 01`/`c8 00`/`e2`, CRC-guarded); page read opcode and record layout still unknown |
 | 10 | Advanced keys (SOCD, A-SOCD, DKS, Tap Hold, OKS, Modifier) | `ComboKeyProgViewModel`, `DKSModeViewModel` exist | re | No verified report family |
 | 11 | Focus keys | not found in the J2W68 path | re | Scan static analysis before claiming support |
 | 12 | Lighting | separate `MMLight` device/ROM in MMPanel | re | Not part of the verified `MI_02` family; investigate before any attempt |
@@ -61,6 +64,8 @@ Status legend: **done** = implemented, tested, and verified on this SU68 · **pa
 - The Debug panel shows the masked 20-byte transcript for the frames of the current session.
 
 ### Phase 2 — protocol recovery required
+
+Remap capture status (2026-11-21): the MMPanel Programming tab writes through the `0x03` page family, not the `0x31` surname used by the magnetic-config editor. A save is guarded by a compare-and-swap on the bank CRC (`c8 02 <expected>`) that the host learned from a startup read, so a host that cannot read the page and recompute the CRC cannot produce an accepted write. Page reads use `08 00 <op> <total:LE16> <index:LE16> <len> <data>` fragments for ops `0x06` (19×2 B), `0x07` (63×6 B), `0x09` (9×10 B), `0x0d` (19×4 B), `0x18` (38×6 B) and `0x02`/`0x13` (401×8 B); none of them has been identified as the remap table yet.
 
 Offline status (2026-11-21): the send queue field `0x0400004a` is only reached through `ldflda` plus helper copies in the protected bodies (15 sites, 4 methods), so command opcodes are not literal `ldc.i4` values that can be read out of the IL. The two pinned J2W68 update images contain no matching ASCII feature strings. Deriving the remap, advanced-key, lighting, or rate/NKRO families offline is therefore not possible from the files already in the repository; each family needs at least one stock capture of that screen on this hardware.
 
