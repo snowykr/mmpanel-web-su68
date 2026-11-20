@@ -54,7 +54,7 @@ main { min-width: 0; padding: clamp(.8rem, 2.6vw, 2.5rem); }
 .welcome-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .35rem; }
 .page-heading { display: flex; justify-content: space-between; align-items: end; gap: .6rem; margin-bottom: 1.25rem; }
 .page-heading h1 { margin-top: .35rem; }
-.workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(17rem, 21rem); align-items: start; gap: .9rem; }
+.workspace { display: grid; grid-template-columns: minmax(0, 1fr) clamp(17rem, 25vw, 21rem); align-items: start; gap: .9rem; }
 .surface { min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: .75rem; background: var(--panel); }
 .surface-head, .board-foot { display: flex; align-items: center; justify-content: space-between; gap: .6rem; min-height: 3.15rem; padding: .75rem .9rem; }
 .surface-head { border-bottom: 1px solid var(--line); }
@@ -128,13 +128,3 @@ input, progress { accent-color: var(--accent); }
 .status { font-size: .77rem; color: var(--accent); }
 .status:empty { display: none; }
 progress { width: 100%; }
-
-@media (max-width: 68rem) { .workspace { grid-template-columns: minmax(0, 1fr); } }
-@media (max-width: 47rem) {
-  .shell { grid-template-columns: minmax(0, 1fr); }
-  .sidebar { display: flex; gap: .25rem; overflow-x: auto; padding: .5rem .8rem; border: 0; border-bottom: 1px solid var(--line); }
-  .sidebar .kicker { display: none; }
-  .sidebar button { width: auto; flex: none; margin: 0; }
-  .key-hint { display: none; }
-}
-@media (max-width: 23rem) { .brand small { display: none; } }

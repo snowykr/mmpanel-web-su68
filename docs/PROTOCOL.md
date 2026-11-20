@@ -12,6 +12,8 @@ The current `web/` probe only supports device selection and metadata display. It
 
 ## Browser implementation
 
+Studio targets desktop Chrome with a viewport of at least 1280 × 720 CSS pixels. Mobile and smaller viewports are not supported.
+
 - **Use TypeScript for the codec and WebHID adapter.** Decode request and response bytes with `Uint8Array` and `DataView` and explicit lengths and endianness. Keep the codec pure so captured responses can be tested without Chrome. A separate session adapter owns the chooser, device matching, report I/O, request ordering, timeouts, and disconnect cleanup. Match responses before updating the UI. A verified request may send a report to read settings; that does not authorize arbitrary reports or settings writes.
 - **Keep device state separate from app state.** Keep the last verified device snapshot separate from unsaved edits and host preferences. Export a versioned JSON snapshot locally. Do not mirror undocumented MMPanel storage or imply that a browser preference or export has been saved to the keyboard.
 - **Keep UI independent of report I/O.** `demo/` edits a typed preview profile (`demo/src/profile.ts`) independently of the static probe in `web/`. Arrow keys move focus; Enter or Space selects a key. Drafts, session presets, and checklist state are in memory only. **Export draft** downloads versioned JSON; it is an app draft, not an MMPanel file or a firmware payload. Reload restores the initial profile. See the feature matrix below.
