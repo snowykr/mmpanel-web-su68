@@ -296,9 +296,9 @@ No magnetic setting, AP/RT value, or unselected profile was touched: only page `
 
 * **framing: proven** — `e1` + `03 01` + `e2`, accepted without any acknowledgement;
 * **readback: proven** — a page re-read is a valid success check;
-* **payload layout: still unknown** — which key and which field a given 17-byte record addresses cannot yet be predicted, so no user-facing remap edit is implemented.
+* **payload layout: `mode = 1` decoded** — `d[4]` is the record index, `d[7]`/`d[8]` the target row/column and `d[13]` the mode byte, which is what the verified single-record writer uses (see *Verified remap write*). `mode = 0` records are not decoded and no other position is claimed.
 
-The same capture binds the two large pages to their selectors: `ca 8c 90 df` and page `0x13` with `cb 8c 90 df`, which are exactly the `c1` and `c6` values. Both pages carry byte-identical 3,204-byte bodies while their stored tokens differ by one, so the token is not a checksum of that body in any form tested (`crc32`, `crc32` with the selector folded in, `adler32`, zeroed header). The remaining pages do not begin with a token at all: their first four bytes are ordinary data (`0x06` starts `02 0d ff ff`).
+The same capture binds the two large pages to their selectors: page `0x02` begins `ca 8c 90 df` and page `0x13` begins `cb 8c 90 df`, which are exactly the `c1` and `c6` values. A later single-session read of all four pages settles the relationship: page `0x02` starts with `cbaf7ba3`, `0x04` with `963c19e2`, `0x08` with `09555654` and `0x13` with `ac1507c7`, byte-reversed matches of `c1`, `c2`, `c5` and `c6` read in that same session. The value is therefore each page's own identifier, not a hash of the body in any form tested (`crc32`, `crc32` with the selector folded in, `adler32`, zeroed header), and the earlier "identical bodies, different token" observation came from two captures in different device states. The remaining pages do not begin with a token at all: their first four bytes are ordinary data (`0x06` starts `02 0d ff ff`).
 
 One more consequence for the write family: the captured save used `08 c8 00 <value>` for the new checksum and `08 f2` to apply, while this close sequence used `08 c8 02 <value>` followed by the same `f2`. The two arguments of `c8` are therefore still not conclusively separated into compare and write.
 
