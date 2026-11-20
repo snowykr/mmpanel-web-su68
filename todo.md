@@ -49,10 +49,19 @@ Status legend: **done** = implemented, tested, and verified on this SU68 · **pa
 - [x] Host-side named profiles, draft import/export, and preset application to the draft only.
 - [x] Surface the capability matrix in the UI so unverified categories are visibly unavailable.
 
+### Phase 1 results (verified 2026-11-21 on firmware 1.5.7)
+
+- All seven record fields are editable for M1/layer 0 with per-field integer validation; M2/M3 stay read-only.
+- The `0x10` device-information query returns `1.5.7` in a real Ego session, one request and one reply.
+- The bank reader walks `c7/19 → c8/1a → c9/1b` like the stock client. M1 matched the restored baseline (CRC `0x8a008659`), M2 returned CRC `0xba07ffaf` with mixed `0`/`1` RT flags, and M3 returned CRC `0xafaa72de` with only `0` flags.
+- The 75-cell key map renders the stock labels with the live raw actuation value per key and no page-wide horizontal overflow at the default viewport; selecting a key drives the editor.
+- Host profiles save/restore snapshots in this browser only (75 records, 1,052 bytes, CRC preserved), and import accepts a snapshot file without touching the device.
+- The Debug panel shows the masked 20-byte transcript for the frames of the current session.
+
 ### Phase 2 — protocol recovery required
 
-- [ ] M2/M3 write transaction (needs layer semantics and a live proof).
-- [ ] Multi-key / apply-to-all framing.
+- [ ] M2/M3 write transaction (needs layer semantics and a live proof). Do not send a layered type-1 frame until the layer byte is proven; an unverified write could leave a non-M1 bank altered with no verified rollback.
+- [ ] Multi-key / apply-to-all framing. `MagRapidTrigViewModel.ApplyToAll` exists, but the captured edit frames only cover one record, so the all-key frame layout is unproven.
 - [ ] Remap and layer assignment.
 - [ ] DKS/Combo/SOCD/tap-hold/OKS.
 - [ ] Lighting, if it lives in a reachable interface at all.
