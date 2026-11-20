@@ -78,7 +78,7 @@ function LiveKeyEditor({ status, snapshot, recoveryBaseline, restorePosition, on
     <details open>
       <summary>Live per-key magnetic editor</summary>
       <div className="detail-body">
-        <p className="muted">Key labels come from MMPanel’s stock J2W68 layout. The physical key mapping has not been tested.</p>
+        <p className="muted">Key labels come from MMPanel’s stock J2W68 layout. Physical A was confirmed at row 2, column 1 on this sample; the other coordinates have not been individually tested.</p>
         <p className="muted">An edit may persist on the keyboard, but persistence across reboot has not been verified. The M1 matrix is read back to verify the edit; a failure may trigger one attempt to restore the original record.</p>
         {unsupportedLayer && <p className="status" role="status">Editing requires active magnetic layer 0. The live snapshot reports layer {snapshot.activeMagneticLayer}.</p>}
         <label className="field"><span>Matrix key</span>
@@ -130,7 +130,7 @@ export function LiveSnapshot({ status, error, snapshot, recoveryBaseline, restor
       <div className="surface-head"><h2 id={titleId}>M1 live snapshot</h2><span className="badge">Live device</span></div>
       <div className="panel-body">
         <p className="muted">Close MMPanel before reading or editing. The live snapshot and per-key editor are separate from the demo draft.</p>
-        <p className="muted">On this SU68, browser M1 reads matched a native read. AP and RT threshold edits and restoration were verified by complete readback.</p>
+        <p className="muted">On this SU68, browser M1 reads matched a native read. AP and RT threshold edits, physical actuation change, and restoration were verified by readback and by pressing the physical key.</p>
         <div className="button-row">
           <button className="primary" type="button" disabled={status === 'reading'} onClick={onRead}>Read M1 snapshot</button>
           <button className="quiet" type="button" onClick={onDisconnect}>Disconnect</button>
