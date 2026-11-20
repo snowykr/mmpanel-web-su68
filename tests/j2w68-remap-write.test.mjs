@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { remapJ2w68BindingOnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
-import { remapPageOffsets } from '../tools/encode_j2w68_remap.ts';
+
 
 const txMask = Buffer.from('8e96ce6af272994858612758e89a7f0195eeed2f', 'hex');
 const rxMask = Buffer.from('6a6d64663f2ef0430a41ea8f2bfce0e7d5527ba5', 'hex');
@@ -19,6 +19,8 @@ class Hid extends EventTarget {
   pending = null;
   emitted = 0;
   accept;
+  offsetRow = 0;
+  mutated = false;
   constructor(accept) { super(); this.accept = accept; }
   removeEventListener(type, callback) { this.listeners--; super.removeEventListener(type, callback); }
   addEventListener(type, callback) { this.listeners++; super.addEventListener(type, callback); }
@@ -35,9 +37,11 @@ class Hid extends EventTarget {
     if (logical[0] === 0x08 && logical[1] === 0xe2 && this.pending) {
       if (this.accept) {
         const { keyIndex, row, column } = this.pending;
-        const offsets = remapPageOffsets(keyIndex);
-        this.page[offsets.row] = row;
-        this.page[offsets.column] = column;
+        const drift = this.mutated ? 0 : this.offsetRow;
+        this.mutated = true;
+        void keyIndex;
+        this.page[225] = row + drift;
+        this.page[226] = column;
       }
       this.pending = null;
     }
@@ -66,22 +70,37 @@ class Hid extends EventTarget {
 
 test('reports a confirmed remap write after re-reading the page', async () => {
   const hid = new Hid(true);
-  hid.page[remapPageOffsets(5).row] = 1;
-  hid.page[remapPageOffsets(5).column] = 5;
+  hid.page[225] = 1;
+  hid.page[226] = 5;
   const result = await remapJ2w68BindingOnOpenHidDevice(hid,
     { keyIndex: 5, row: 3, column: 7, mode: 1 }, undefined);
   assert.equal(result.applied, true);
   assert.equal(result.restored, false);
-  assert.equal(result.page[remapPageOffsets(5).row], 3);
+  assert.equal(result.page[225], 3);
   const session = hid.sends.filter(logical => logical[0] === 0x08 && logical[1] === 0xe1);
   assert.equal(session.length, 1);
   assert.equal(hid.listeners, 0);
 });
 
-test('restores the previous binding when the record does not land', async () => {
+test('reports an unapplied write without claiming a restore when nothing changed', async () => {
   const hid = new Hid(false);
-  hid.page[remapPageOffsets(5).row] = 1;
-  hid.page[remapPageOffsets(5).column] = 5;
+  hid.page[225] = 1;
+  hid.page[226] = 5;
+  const result = await remapJ2w68BindingOnOpenHidDevice(hid,
+    { keyIndex: 5, row: 3, column: 7, mode: 1 }, undefined);
+  assert.equal(result.applied, false);
+  assert.equal(result.restored, false);
+  assert.deepEqual(result.changed, []);
+  const records = hid.sends.filter(logical => logical[0] === 0x08 && logical[1] === 0x03);
+  assert.equal(records.length, 1, 'no restoration is attempted when the page did not move');
+  assert.equal(hid.listeners, 0);
+});
+
+test('restores the previous binding when the device stores a different value', async () => {
+  const hid = new Hid(true);
+  hid.offsetRow = 1;
+  hid.page[225] = 1;
+  hid.page[226] = 5;
   const result = await remapJ2w68BindingOnOpenHidDevice(hid,
     { keyIndex: 5, row: 3, column: 7, mode: 1 }, undefined);
   assert.equal(result.applied, false);

@@ -1,5 +1,5 @@
 import { readJ2w68M1, readJ2w68Page, readJ2w68PageCrc, readJ2w68Version, type J2w68Trace, type J2w68Bank } from './read_j2w68.ts';
-import { encodeJ2w68RemapSession, isRemapBindingApplied, remapPageOffsets, type RemapBinding } from './encode_j2w68_remap.ts';
+import { encodeJ2w68RemapSession, previousRemapBinding, readRemapWrite, remapPageDiff, type RemapBinding } from './encode_j2w68_remap.ts';
 import type { J2w68PageCrcOpcode } from './decode_j2w68.ts';
 
 interface OpenHidDevice extends EventTarget {
@@ -116,32 +116,39 @@ export async function readJ2w68PageCrcOnOpenHidDevice(
 }
 
 // A remap save is a three-frame session that the device answers with silence, so
-// the only success check is re-reading page 0x13. The previous binding is captured
-// first and restored once if the requested one does not land.
+// the only success check is re-reading page 0x13 and diffing the key's block. A
+// write that does not land is replayed with the bytes the device actually held.
 export async function remapJ2w68BindingOnOpenHidDevice(
   device: OpenHidDevice, binding: RemapBinding, signal?: AbortSignal, { trace }: SessionOptions = {},
 ) {
   return withReportChannel(device, signal, async (transport, session) => {
     const randomTail = () => crypto.getRandomValues(new Uint8Array(19));
-    const before = await readJ2w68Page(transport, remapPageSelector, { signal: session, trace, randomTail });
-    const offsets = remapPageOffsets(binding.keyIndex);
-    const previous: RemapBinding = {
-      keyIndex: binding.keyIndex, row: before.bytes[offsets.row], column: before.bytes[offsets.column],
-      mode: before.bytes[offsets.row] === 0 && before.bytes[offsets.column] === 0 ? 0 : 1,
-    };
+    const readPage = () => readJ2w68Page(transport, remapPageSelector, { signal: session, trace, randomTail });
     const send = async (frame: { reportId: number; data: Uint8Array<ArrayBuffer> }) => {
       trace?.('tx', frame.data);
       await transport.send(frame.reportId, frame.data, session, false);
     };
-    for (const frame of encodeJ2w68RemapSession(binding)) await send(frame);
-    const applied = await readJ2w68Page(transport, remapPageSelector, { signal: session, trace, randomTail });
-    if (isRemapBindingApplied(applied.bytes, binding)) return { applied: true, restored: false, page: applied.bytes };
-    for (const frame of encodeJ2w68RemapSession(previous)) await send(frame);
-    const restored = await readJ2w68Page(transport, remapPageSelector, { signal: session, trace, randomTail });
-    if (!isRemapBindingApplied(restored.bytes, previous)) {
+    const write = async (value: RemapBinding) => {
+      for (const frame of encodeJ2w68RemapSession(value)) await send(frame);
+    };
+
+    const before = await readPage();
+    await write(binding);
+    const after = await readPage();
+    const result = readRemapWrite(before.bytes, after.bytes, binding);
+    if (result.applied) return { applied: true, restored: false, page: after.bytes, changed: result.changed };
+    if (result.changed.length === 0) {
+      return { applied: false, restored: false, page: after.bytes, changed: result.changed };
+    }
+    const previous = result.changed.length === 0 ? null
+      : previousRemapBinding(before.bytes, result.changed[0], binding.keyIndex);
+    if (!previous) throw new Error('Remap write was not confirmed and no previous binding could be recovered');
+    await write(previous);
+    const restored = await readPage();
+    if (remapPageDiff(before.bytes, restored.bytes).length !== 0) {
       throw new Error('Remap write was not confirmed and the previous binding could not be restored');
     }
-    return { applied: false, restored: true, page: restored.bytes };
+    return { applied: false, restored: true, page: restored.bytes, changed: [] as number[] };
   });
 }
 
