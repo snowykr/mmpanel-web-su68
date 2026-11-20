@@ -61,6 +61,8 @@ Status legend: **done** = implemented, tested, and verified on this SU68 · **pa
 
 ### Phase 2 — protocol recovery required
 
+Offline status (2026-11-21): the send queue field `0x0400004a` is only reached through `ldflda` plus helper copies in the protected bodies (15 sites, 4 methods), so command opcodes are not literal `ldc.i4` values that can be read out of the IL. The two pinned J2W68 update images contain no matching ASCII feature strings. Deriving the remap, advanced-key, lighting, or rate/NKRO families offline is therefore not possible from the files already in the repository; each family needs at least one stock capture of that screen on this hardware.
+
 - [ ] M2/M3 write transaction (needs layer semantics and a live proof). Do not send a layered type-1 frame until the layer byte is proven; an unverified write could leave a non-M1 bank altered with no verified rollback.
 - [ ] Multi-key / apply-to-all framing. `MagRapidTrigViewModel.ApplyToAll` exists, but the captured edit frames only cover one record, so the all-key frame layout is unproven.
 - [ ] Remap and layer assignment.
