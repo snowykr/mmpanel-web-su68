@@ -1,9 +1,11 @@
 # Open Questions and Priorities
 
-| Priority | Open question | How to verify |
+| Priority | Open question | Current evidence and verification |
 | --- | --- | --- |
-| 1 | Which interface carries settings? What are the board and firmware revisions? | Correlate Windows enumeration and verified MMPanel traffic with the [physical and browser HID inventory](USB_HID_INVENTORY.md). WebHID metadata exposes both candidate reports; their purposes remain unknown. |
-| 2 | Which restored MMPanel methods bind the SU68, construct packets, and persist settings? Can automatic updates be prevented during capture? | Trace the [recovered CIL and delegate bindings](MMPanel_STATIC_ANALYSIS.md#recovered-method-bodies) offline, then cross-check with a [Windows capture](WINDOWS_CAPTURE.md). Do not connect through MMPanel until the safety conditions are met. |
-| 3 | Can WebHID perform the verified read? What are the field layouts, units, and ranges for actuation point (AP) and rapid trigger (RT)? | Follow the [protocol evidence requirements](PROTOCOL.md), test the decoder with captures, and exercise only verified reads on hardware. |
+| 1 | Do all 68 stock-view coordinates correspond to the physical keys on this sample? | All labels and coordinates match the hash-pinned J2W68 BAML. Real Ego WebHID edited AP, RT press/release and the RT flag at `(2,1)` and restored the original complete bank. Mechanical key identity and sensor travel have not been observed; the live editor labels its mapping as the stock view, not a physical measurement. |
+| 2 | What firmware ranges and physical units apply, and do edits persist after power loss? | The [protocol record](PROTOCOL.md) verifies raw integer fields, complete readback, and exact restoration on firmware 1.5.7. Stock display conversions are recovered, but not calibrated physical measurements. The editor uses raw units. Reboot persistence, board revision, and recovery after physical interruption remain unverified. |
+| 3 | How should an independent client edit other banks? | Stock MMPanel captures contain all three banks. Native and real Ego clients verify M1/layer zero. The editor rejects any other active layer instead of extrapolating a write flow. Report `0x05` remains unexplained. |
 
-Board compatibility, persistence, and recovery remain unverified. Writes, firmware, bootloader, and calibration are deferred. Automatic calibration at boot, if present, does not establish that host-triggered calibration is safe.
+The live editor exposes only per-key AP (`fixedPress`), RT flag, RT press and RT release. Other fields are retained unchanged. Lighting, remapping, all-key edits, firmware, bootloader, calibration-start and factory reset are not implemented as device actions. The separate demo controls remain host-only drafts.
+
+The operator explicitly accepted possible vendor auto-update for the stock capture. No update screen or IAP transition was observed. No firmware image was flashed by this project; the original settings were restored after every successful live edit test. Lack of an observed update is not an update-prevention interlock.
