@@ -10,7 +10,7 @@ Record verified findings in this order:
 
 The connected SU68 enumerated as `2233:0061` on macOS. [The interface inventory](USB_HID_INVENTORY.md#physical-observations) maps interface 2 to Report `0x04` and interface 3 to Report `0x05`, each with 20-byte input and output payloads. The [Ego Browser metadata probe](USB_HID_INVENTORY.md#browser-observations) exposed both reports after the user selected the SU68. Neither report I/O nor a settings command has been verified.
 
-The current `web/` probe only supports device selection and metadata display. It does not read settings or firmware versions. [The reconstructed MMPanel dispatch table](MMPanel_STATIC_ANALYSIS.md) adds static evidence of API bindings, not wire values.
+The current `web/` probe only supports device selection and metadata display. It does not read settings or firmware versions. [The reconstructed MMPanel dispatch table and recovered method bodies](MMPanel_STATIC_ANALYSIS.md#recovered-method-bodies) identify native and stream call sites, but do not yet establish a SU68 settings request.
 
 ## Browser implementation
 

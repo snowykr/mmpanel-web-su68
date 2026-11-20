@@ -46,8 +46,27 @@ The JSON separates declaration, delegate binding, and static field loads. There 
 ## Startup and settings evidence
 
 - `USBLib.UsbDevice` names `SendThreadInit20` (`0x06000055`), `GetInputReportData_Big` (`0x06000056`), and `GetInputReportData20` (`0x06000057`). `USBLib.UsbBigDevice` names `SendThreadInit` (`0x0600007b`), `GetInputReportData_Big` (`0x0600007c`), and `thread_send` (`0x0600007f`). These are anchors, not proof of protocol versions or packet lengths. Both send initializers and all three named input-report methods have four-byte `nop; nop; nop; ret` bodies in the file. They do not yet explain the [physically observed 20-byte report payloads](USB_HID_INVENTORY.md#physical-observations) or select either interface. Of the 33,722 decoded bodies, 27,249 have one of four trivial four-byte return shapes.
-- Both inspected HID delegate type initializers (`0x060076f3`, `0x06007733`) call `0x0600753b` before binding via `0x06007533`. The former reads the 9,153,997-byte resource `lKt0jPlNL40xrN9Nb1.ScT2Fpw3Xcwpjj7pST`, compares module names against `clrjit.dll`, and takes a function pointer to `0x06007537` at `IL_4196`. That callback performs a table lookup and copies bytes into an allocated buffer before writing pointer/length fields and delegating again. Together with the tiny method bodies, this is strong static evidence of code restoration around JIT compilation. The body table and restored CIL have not been recovered.
+- Both inspected HID delegate type initializers (`0x060076f3`, `0x06007733`) call `0x0600753b` before binding via `0x06007533`. Method `0x0600753b` reads the 9,153,997-byte resource `lKt0jPlNL40xrN9Nb1.ScT2Fpw3Xcwpjj7pST`, compares module names against `clrjit.dll`, and takes a function pointer to `0x06007537` at `IL_4196`. That callback performs a table lookup and copies bytes into an allocated buffer before writing pointer/length fields and delegating again. Together with the tiny method bodies, this is strong static evidence of code restoration around JIT compilation. The body table has since been recovered offline; see below.
 - The shipped `userappdata/MMPanel/setting.ini` contains only `[LanguageSetting]` with `Language = CN` and `DicomCharsetEncoding = "utf-8"`. `MMPanel.Properties.Settings` (`0x0200010d`) extends `System.Configuration.ApplicationSettingsBase`; its only declared property is `Default` (`0x1700005e`), with getter `0x0600070f`. This type does not declare AP/RT or profile properties. The dispatch map binds `RegistryKey.OpenBaseKey`, `OpenSubKey`, and `DeleteValue` (`0x0a0003db` through `0x0a0003dd`), but the file-backed scan found no associated direct references or delegate field loads. None of this establishes where AP/RT, keymaps, or profiles are persisted. Keep host preferences, profile exports, and device storage separate until the application paths are recovered.
+
+## Recovered method bodies
+
+```sh
+uv run --offline tools/inspect_mmpanel.py --body-resource artifacts/mmpanel/4.64.J3tTqb/app/MMPanel.exe
+```
+
+The protected resource uses the dispatch recurrence with a separate repeating 32-byte key and a one-byte tail. The keyed decode matched the first 80 bytes from a separate static CIL data-flow trace. The loader then XORs each complete eight-byte block with `0x000000002e8b6ab0` (`0x0600753b`, `IL_2b82`–`IL_2b8f`). The resulting stream (SHA-256 `61987ee97443a18cc9d4cb21fbeed872d2a4ab3a31029822cacb8d76e543a2a2`) contains 19,659 eight-byte prefix entries and 27,659 method records. Each record contains a body RVA, a kind, a length, and exactly that many bytes. Every record maps uniquely to a MethodDef's RVA plus its on-disk method-header size; no record in this build used the callback's alternate `kind >= 0x70000000` path. All 27,659 payloads decoded as CIL in the offline scan. This does not reconstruct runtime state or validate behavior on hardware.
+
+Restored CIL and the delegate map agree on these transport call sites:
+
+| Method | Observed path |
+| --- | --- |
+| `DeviceManagement.SearchDevice` (`0x06000010`) | SetupAPI enumeration and interface detail (`IL_002e`, `IL_0068`, `IL_0090`, `IL_00dc`). |
+| `UsbDevice.Connect` (`0x06000054`) | `HidD_GetAttributes` at `IL_02d4`, `CreateFile` at three sites, `SendThreadInit20` at `IL_01de`, and `BeginRead` at two sites. |
+| `UsbDevice.GetInputReportData20` (`0x06000057`) | `EndRead` at `IL_00f5` and `BeginRead` at `IL_0727`. |
+| `UsbBigDevice.thread_send` (`0x0600007f`) | Stream `get_CanWrite` at `IL_01a1` and `Write` at `IL_0216`. |
+
+`MMPanel.MainWindowViewModel.PageCmd_Execute` (`0x0600051d`) references IAP navigation instance setters for A68, J3W68, J2W68, and JW68 at `IL_06d5`, `IL_086e`, `IL_117e`, and `IL_11a4`, respectively. These cross-namespace references locate an IAP UI entry point, not an automatic-update guard. A separate method, `MainWindowViewModel.kfCRUikccj` (`0x06000528`), references the `UsbDevice` constructor at 19 sites; both regular keyboard and IAP view models also reference that constructor. A transport constructor alone cannot distinguish updater traffic from normal settings traffic. No direct SU68 VID or name literal was found in the restored bodies either; encoded strings, data resources, and computed values remain possible.
 
 ## Feature declarations
 
@@ -63,4 +82,4 @@ A byte-only `dnfile` scan of the pinned assembly found these TypeDef declaration
 
 A byte-only pass across the 33,722 file-backed CIL bodies in the pinned build found no direct `ldc.i4`/`ldc.i4.s` literal for VID `0x2233` or either tested 32-bit packing of `2233:0061` (`0x00612233`, `0x22330061`), and no `ldstr` value containing `SU68` or `VID_2233`. The standalone PID value `0x61` appeared in 12 integer loads, which does not identify a board. The scan does not cover protected bodies, runtime-computed values, or model identity stored in resources. The [Windows HID metadata](USB_HID_INVENTORY.md#windows-observations) therefore does not yet establish which MMPanel model branch handles this device.
 
-The static boundary is now the protected bodies, not the P/Invoke import table. Packet bytes, payload layout, units, model selection, update routing, and on-device persistence remain unverified. Correlate restored methods with [capture evidence](WINDOWS_CAPTURE.md) before implementing or replaying any command.
+The protected CIL is now available for tracing. Packet bytes, payload layout, units, model selection, the automatic-update guard, and on-device persistence remain unverified. Correlate restored methods with [capture evidence](WINDOWS_CAPTURE.md) before implementing or replaying any command.
