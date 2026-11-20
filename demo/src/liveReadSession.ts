@@ -1,4 +1,5 @@
-import { readJ2w68M1OnOpenHidDevice, readJ2w68PageCrcOnOpenHidDevice, readJ2w68PageOnOpenHidDevice, readJ2w68VersionOnOpenHidDevice } from '../../tools/read_j2w68_webhid.ts';
+import { readJ2w68M1OnOpenHidDevice, readJ2w68PageCrcOnOpenHidDevice, readJ2w68PageOnOpenHidDevice, readJ2w68VersionOnOpenHidDevice, remapJ2w68BindingOnOpenHidDevice } from '../../tools/read_j2w68_webhid.ts';
+import type { RemapBinding } from '../../tools/encode_j2w68_remap.ts';
 import { j2w68PageCrcOpcodes } from '../../tools/decode_j2w68.ts';
 import type { J2w68Bank, J2w68Trace } from '../../tools/read_j2w68.ts';
 import { encodeJ2w68KeyEdit } from '../../tools/encode_j2w68_edit.ts';
@@ -204,6 +205,19 @@ export async function readOwnedSu68Page(
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
   return withOwnedSu68Device(hid, deadline, device, (opened, session) =>
     readJ2w68PageOnOpenHidDevice(opened, selector, session, { trace }));
+}
+
+// A remap save writes one record into page 0x13 and is judged only by re-reading
+// the page, so this owns the device for one read/write/verify session.
+export async function remapOwnedSu68Binding(
+  hid: LiveHid, signal: AbortSignal, binding: RemapBinding, boundBaseline?: LiveSnapshot,
+  { trace }: { trace?: J2w68Trace } = {},
+) {
+  signal.throwIfAborted();
+  const device = boundBaseline === undefined ? await untilAborted(requestSu68Device(hid), signal) : boundDevice(boundBaseline);
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
+  return withOwnedSu68Device(hid, deadline, device, (opened, session) =>
+    remapJ2w68BindingOnOpenHidDevice(opened, binding, session, { trace }));
 }
 
 function sameBytes(a: Uint8Array, b: Uint8Array) {

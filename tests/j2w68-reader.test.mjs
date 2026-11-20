@@ -5,6 +5,7 @@ import {
   applyOwnedSu68Edit, isSu68SnapshotRestored, readOwnedSu68Session, Su68RecoveryRequiredError,
 } from '../demo/src/liveReadSession.ts';
 import { readJ2w68M1, readJ2w68Page, readJ2w68PageCrc } from '../tools/read_j2w68.ts';
+import { encodeJ2w68RemapSession, isRemapBindingApplied, remapPageOffsets } from '../tools/encode_j2w68_remap.ts';
 import { readJ2w68M1OnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
 
 const rxMask = Buffer.from('6a6d64663f2ef0430a41ea8f2bfce0e7d5527ba5', 'hex');
@@ -767,4 +768,46 @@ test('rejects a page fragment delivered out of order', async () => {
   const session = mockSession([output([8, 0, 0x05]), ['receive', input(payload)]]);
   await assert.rejects(readJ2w68Page(session.transport, 0x05, { randomTail: session.randomTail }),
     { name: 'RangeError' });
+});
+
+test('encodes a remap session with the captured payload positions', async () => {
+  const frames = encodeJ2w68RemapSession({ keyIndex: 5, row: 3, column: 7, mode: 1 });
+  assert.equal(frames.length, 3);
+  assert.deepEqual([...frames[0].data], [...wire([8, 0xe1], txMask)]);
+  assert.deepEqual([...frames[2].data], [...wire([8, 0xe2], txMask)]);
+  const payload = frames[1].data;
+  assert.equal(payload.length, 20);
+  const logical = payload.map((byte, index) => byte ^ txMask[index]);
+  assert.deepEqual([...logical.slice(0, 3)], [0x08, 0x03, 0x01]);
+  assert.equal(logical[7], 5, 'key index at payload byte 4');
+  assert.equal(logical[10], 3, 'target row at payload byte 7');
+  assert.equal(logical[11], 7, 'target column at payload byte 8');
+  assert.equal(logical[16], 1, 'mode at payload byte 13');
+  const rest = [...logical.slice(3, 20)].filter((_, index) => ![4, 7, 8, 13].includes(index));
+  assert.deepEqual(rest, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+});
+
+test('matches the stock 5 to G payload byte for byte', async () => {
+  const [, record] = encodeJ2w68RemapSession({ keyIndex: 5, row: 3, column: 5, mode: 1 });
+  const logical = record.data.map((byte, index) => byte ^ txMask[index]);
+  assert.deepEqual([...logical.slice(3, 20)],
+    [0, 0, 0, 0, 5, 0, 0, 3, 5, 0, 0, 0, 0, 1, 0, 0, 0]);
+});
+
+test('maps a remap record to the page bytes that a save changes', async () => {
+  assert.deepEqual(remapPageOffsets(5), { start: 224, row: 225, column: 226 });
+  assert.deepEqual(remapPageOffsets(0), { start: 4, row: 5, column: 6 });
+  const page = new Uint8Array(3208);
+  page[225] = 3;
+  page[226] = 7;
+  assert.equal(isRemapBindingApplied(page, { keyIndex: 5, row: 3, column: 7, mode: 1 }), true);
+  assert.equal(isRemapBindingApplied(page, { keyIndex: 5, row: 3, column: 6, mode: 1 }), false);
+});
+
+test('rejects remap records outside the captured ranges', async () => {
+  for (const bad of [{ keyIndex: 70, row: 3, column: 7, mode: 1 }, { keyIndex: 5, row: 0, column: 7, mode: 1 },
+    { keyIndex: 5, row: 6, column: 7, mode: 1 }, { keyIndex: 5, row: 3, column: 16, mode: 1 },
+    { keyIndex: 5, row: 3, column: 0, mode: 1 }, { keyIndex: 5, row: 3, column: 7, mode: 2 }]) {
+    assert.throws(() => encodeJ2w68RemapSession(bad), { name: 'RangeError' });
+  }
 });

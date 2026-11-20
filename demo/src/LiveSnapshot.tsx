@@ -30,10 +30,12 @@ type LiveSnapshotProps = {
   firmware: string | null;
   pageCrcs: readonly { opcode: number; crc: number }[] | null;
   page: { selector: number; fragments: number; head: string; bytes: number } | null;
+  remap: string | null;
   trace: readonly string[];
   onReadInfo: () => void;
   onReadPageCrcs: () => void;
   onReadPage: (selector: number) => void;
+  onWriteRemap: (keyIndex: number, row: number, column: number) => void;
   onRead: () => void;
   onDisconnect: () => void;
   onApply: (row: number, column: number, patch: KeyPatch) => void;
@@ -265,10 +267,13 @@ function LiveKeyEditor({ status, snapshot, recoveryBaseline, restorePosition, on
 }
 
 export function LiveSnapshot({
-  status, error, snapshot, recoveryBaseline, restorePosition, bank, setBank, firmware, pageCrcs, page, trace,
-  onRead, onReadInfo, onReadPageCrcs, onReadPage, onDisconnect, onApply, onRestore, canRestore,
+  status, error, snapshot, recoveryBaseline, restorePosition, bank, setBank, firmware, pageCrcs, page, remap, trace,
+  onRead, onReadInfo, onReadPageCrcs, onReadPage, onWriteRemap, onDisconnect, onApply, onRestore, canRestore,
 }: LiveSnapshotProps) {
   const titleId = useId();
+  const [remapKey, setRemapKey] = useState(0);
+  const [remapRow, setRemapRow] = useState(1);
+  const [remapColumn, setRemapColumn] = useState(1);
   const [selected, setSelected] = useState(positionId(su68Matrix[0]));
   const statusText = {
     idle: snapshot ? 'Ready to read again.' : 'No magnetic snapshot has been read.',
@@ -306,6 +311,25 @@ export function LiveSnapshot({
         {page && <p className="muted">Page 0x{page.selector.toString(16)}: {page.fragments} fragments, {page.bytes} bytes, first bytes{" "}
           <code className="count">{page.head}</code> (read-only; decoded meaning unknown).</p>}
         {firmware && <p className="muted">Device firmware: <code className="count">{firmware}</code> (read-only query).</p>}
+        <div className="muted">
+          <span>Remap record</span>{" "}
+          <select aria-label="Remap record index" value={remapKey} disabled={status === 'reading'}
+            onChange={event => setRemapKey(Number(event.target.value))}>
+            {Array.from({ length: 70 }, (_, index) => <option key={index} value={index}>{index}</option>)}
+          </select>{" "}
+          <select aria-label="Remap target row" value={remapRow} disabled={status === 'reading'}
+            onChange={event => setRemapRow(Number(event.target.value))}>
+            {[1, 2, 3, 4, 5].map(row => <option key={row} value={row}>row {row}</option>)}
+          </select>{" "}
+          <select aria-label="Remap target column" value={remapColumn} disabled={status === 'reading'}
+            onChange={event => setRemapColumn(Number(event.target.value))}>
+            {Array.from({ length: 15 }, (_, index) => index + 1).map(column => <option key={column} value={column}>column {column}</option>)}
+          </select>{" "}
+          <button className="quiet" type="button" disabled={status === 'reading'}
+            onClick={() => onWriteRemap(remapKey, remapRow, remapColumn)}>Write remap</button>{" "}
+          (writes page 0x13 and verifies by readback; a mismatch restores the previous binding)
+        </div>
+        {remap && <p className="status" role="status">{remap}</p>}
         {pageCrcs && pageCrcs.length > 0 && <p className="muted">Page checksums (read-only, opaque device values):{" "}
           {pageCrcs.map(({ opcode, crc }) => <code className="count" key={opcode}>0x{opcode.toString(16)}: {crc.toString(16).padStart(8, '0')} </code>)}
         </p>}
