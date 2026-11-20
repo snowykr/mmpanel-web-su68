@@ -55,7 +55,7 @@ function downloadSnapshot({ bank, crc, records, activeMagneticLayer, rawBank }: 
 type StoredProfile = { name: string; savedAt: string; snapshot: SnapshotExport };
 // Read-only page selectors discovered beyond the startup set. They are shown
 // as plain buttons; decoding their contents is not implemented.
-const pageCandidates = [0x04, 0x05, 0x08] as const;
+const pageCandidates = [0x04, 0x05, 0x08, 0x13] as const;
 
 const profileKey = 'su68.profiles.v1';
 
