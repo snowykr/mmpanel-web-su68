@@ -1,5 +1,5 @@
-import { readJ2w68M1OnOpenHidDevice, readJ2w68PageCrcOnOpenHidDevice, readJ2w68PageOnOpenHidDevice, readJ2w68VersionOnOpenHidDevice, remapJ2w68BindingOnOpenHidDevice } from '../../tools/read_j2w68_webhid.ts';
-import type { RemapBinding } from '../../tools/encode_j2w68_remap.ts';
+import { readJ2w68M1OnOpenHidDevice, readJ2w68PageCrcOnOpenHidDevice, readJ2w68PageOnOpenHidDevice, readJ2w68VersionOnOpenHidDevice, remapJ2w68BindingOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice } from '../../tools/read_j2w68_webhid.ts';
+import type { DksAssignment, DksClear, RemapBinding } from '../../tools/encode_j2w68_remap.ts';
 import { j2w68PageCrcOpcodes } from '../../tools/decode_j2w68.ts';
 import type { J2w68Bank, J2w68Trace } from '../../tools/read_j2w68.ts';
 import { encodeJ2w68KeyEdit } from '../../tools/encode_j2w68_edit.ts';
@@ -223,6 +223,20 @@ export async function remapOwnedSu68Binding(
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
   return withOwnedSu68Device(hid, deadline, device, (opened, session) =>
     remapJ2w68BindingOnOpenHidDevice(opened, binding, session, { trace }));
+}
+
+// A DKS assignment or clear is the same session with a command-type record, and is
+// judged by the page's command byte. The trigger itself is never serialised, so an
+// assignment cannot be read back or undone from this client except by clearing it.
+export async function setOwnedSu68Dks(
+  hid: LiveHid, signal: AbortSignal, request: DksAssignment | DksClear, boundBaseline?: LiveSnapshot,
+  { trace }: { trace?: J2w68Trace } = {},
+) {
+  signal.throwIfAborted();
+  const device = boundBaseline === undefined ? await untilAborted(requestSu68Device(hid), signal) : boundDevice(boundBaseline);
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
+  return withOwnedSu68Device(hid, deadline, device, (opened, session) =>
+    writeJ2w68DksOnOpenHidDevice(opened, request, session, { trace }));
 }
 
 function sameBytes(a: Uint8Array, b: Uint8Array) {

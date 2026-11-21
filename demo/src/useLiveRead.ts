@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { applyOwnedSu68Edit, isSu68SnapshotRestored, readOwnedSu68Info, readOwnedSu68Page, readOwnedSu68PageCrcs, readOwnedSu68Session, remapOwnedSu68Binding, Su68RecoveryRequiredError,
+import { applyOwnedSu68Edit, isSu68SnapshotRestored, readOwnedSu68Info, readOwnedSu68Page, readOwnedSu68PageCrcs, readOwnedSu68Session, remapOwnedSu68Binding, setOwnedSu68Dks, Su68RecoveryRequiredError,
   type LiveHid, type LiveSnapshot, type MagneticRecord } from './liveReadSession';
 import type { J2w68Bank } from '../../tools/read_j2w68';
 
@@ -214,6 +214,34 @@ export function useLiveRead() {
       }
     } finally { active.current = null; }
   }
+  async function writeDks(keyIndex: number, row: number | null, column: number, interval: number) {
+    if (active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setStatus('reading');
+    setError(null);
+    setRemap(null);
+    const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
+    try {
+      if (!hid) throw new Error('Use desktop Chromium on HTTPS or localhost.');
+      const request = row === null ? { keyIndex } : { keyIndex, row, column, interval };
+      const result = await setOwnedSu68Dks(hid, controller.signal, request, snapshot ?? undefined, { trace: record });
+      controller.signal.throwIfAborted();
+      if (mounted.current) {
+        setRemap(result.applied
+          ? row === null
+            ? `Record ${keyIndex}: the DKS assignment was cleared (command byte at page[${result.typeOffset}] went to 0).`
+            : `Record ${keyIndex}: DKS now triggers row ${row}, column ${column} for ${interval} ms (command byte at page[${result.typeOffset}] confirmed). The trigger cannot be read back.`
+          : `Record ${keyIndex}: the page did not confirm the write (changed bytes: ${result.changed.join(', ') || 'none'}). Nothing was restored because the trigger is not readable — use MMPanel to set it back.`);
+        setStatus(snapshot ? 'ready' : 'idle');
+      }
+    } catch (failure) {
+      if (mounted.current) {
+        setError(failure instanceof Error ? failure.message : String(failure));
+        setStatus(snapshot ? 'ready' : 'error');
+      }
+    } finally { active.current = null; }
+  }
   function onApply(row: number, column: number, patch: Omit<MagneticRecord, 'row' | 'column'>) {
     void apply({ ...patch, row, column }, false);
   }
@@ -221,5 +249,5 @@ export function useLiveRead() {
   function onRestore() { if (previous && canRestore) void apply(previous.record, true); }
   return { status, error, snapshot, bank, setBank, firmware, pageCrcs, page, remap, trace, recoveryBaseline: recovery?.baseline ?? null,
     restorePosition: canRestore && previous ? { row: previous.record.row, column: previous.record.column } : null,
-    onRead: read, onReadInfo: readInfo, onReadPageCrcs: readPageCrcs, onReadPage: readPage, onWriteRemap: writeRemap, onDisconnect: disconnect, onApply, onRestore, canRestore };
+    onRead: read, onReadInfo: readInfo, onReadPageCrcs: readPageCrcs, onReadPage: readPage, onWriteRemap: writeRemap, onWriteDks: writeDks, onDisconnect: disconnect, onApply, onRestore, canRestore };
 }

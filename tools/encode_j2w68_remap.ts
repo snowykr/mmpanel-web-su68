@@ -38,6 +38,73 @@ export function encodeJ2w68RemapSession(binding: RemapBinding) {
   return [begin, record, end];
 }
 
+// The stock client writes a DKS assignment as a command-type record in table
+// 0x01: payload byte 5 carries the command (4 = DKS), bytes 7 and 8 the trigger
+// key's row and column, and byte 14 the pulse length in milliseconds. Clearing
+// uses table 0x02 with only the key index set. Both frames were verified on
+// firmware 1.5.7: key 5 with trigger (row 4, column 2) made a release of 5 inject
+// x for about 18 ms, and the table-0x02 clear stopped the injection.
+//
+// The device never serialises the trigger back, so a stored assignment cannot be
+// read, displayed, or backed up: the page exposes only the command byte.
+export type DksAssignment = { keyIndex: number; row: number; column: number; interval: number };
+export type DksClear = { keyIndex: number };
+export const dksAssignmentTable = 0x01;
+export const dksClearTable = 0x02;
+export const dksCommand = 0x04;
+
+function validateKeyIndex(keyIndex: number) {
+  if (!Number.isInteger(keyIndex) || keyIndex < 0 || keyIndex > 69) throw new RangeError('Invalid record index');
+}
+
+export function encodeJ2w68DksRecord({ keyIndex, row, column, interval }: DksAssignment) {
+  validateKeyIndex(keyIndex);
+  if (!Number.isInteger(row) || row < 1 || row > 5) throw new RangeError('Invalid DKS trigger row');
+  if (!Number.isInteger(column) || column < 1 || column > 15) throw new RangeError('Invalid DKS trigger column');
+  if (!Number.isInteger(interval) || interval < 1 || interval > 255) throw new RangeError('Invalid DKS interval');
+  const logical = new Uint8Array(20);
+  logical.set([0x08, 0x03, dksAssignmentTable]);
+  logical[3 + 4] = keyIndex;
+  logical[3 + 5] = dksCommand;
+  logical[3 + 7] = row;
+  logical[3 + 8] = column;
+  logical[3 + 14] = interval;
+  return frameJ2w68Output(logical);
+}
+
+export function encodeJ2w68DksClearRecord({ keyIndex }: DksClear) {
+  validateKeyIndex(keyIndex);
+  const logical = new Uint8Array(20);
+  logical.set([0x08, 0x03, dksClearTable]);
+  logical[3 + 4] = keyIndex;
+  return frameJ2w68Output(logical);
+}
+
+export function encodeJ2w68DksSession(record: ReturnType<typeof frameJ2w68Output>) {
+  const begin = frameJ2w68Output(Uint8Array.of(0x08, 0xe1));
+  const end = frameJ2w68Output(Uint8Array.of(0x08, 0xe2));
+  return [begin, record, end];
+}
+
+// The first four body bytes are the page token, which every save rewrites.
+export function bodyDiff(before: Uint8Array, after: Uint8Array) {
+  return remapPageDiff(before, after).filter(index => index >= 4);
+}
+
+// A DKS write is confirmed when the page's only content change is the command
+// byte, optionally plus the interval byte when the pulse length was changed too.
+// The offset is discovered from the diff because the packed layout has no address
+// formula, and the trigger itself never appears in the page at all.
+export function readDksWrite(before: Uint8Array, after: Uint8Array, expectedCommand: number, interval?: number) {
+  const changed = bodyDiff(before, after);
+  const allowed = new Set<number>([expectedCommand]);
+  if (interval !== undefined) allowed.add(interval);
+  const typeOffset = changed.find(index => after[index] === expectedCommand) ?? null;
+  const unexpected = changed.filter(index => !allowed.has(after[index]));
+  const applied = typeOffset !== null && unexpected.length === 0;
+  return { applied, typeOffset, changed, unexpected };
+}
+
 export function remapPageDiff(before: Uint8Array, after: Uint8Array) {
   const length = Math.min(before.length, after.length);
   const changed: number[] = [];

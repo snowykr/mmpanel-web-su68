@@ -36,6 +36,7 @@ type LiveSnapshotProps = {
   onReadPageCrcs: () => void;
   onReadPage: (selector: number) => void;
   onWriteRemap: (keyIndex: number, row: number, column: number) => void;
+  onWriteDks: (keyIndex: number, row: number | null, column: number, interval: number) => void;
   onRead: () => void;
   onDisconnect: () => void;
   onApply: (row: number, column: number, patch: KeyPatch) => void;
@@ -268,12 +269,16 @@ function LiveKeyEditor({ status, snapshot, recoveryBaseline, restorePosition, on
 
 export function LiveSnapshot({
   status, error, snapshot, recoveryBaseline, restorePosition, bank, setBank, firmware, pageCrcs, page, remap, trace,
-  onRead, onReadInfo, onReadPageCrcs, onReadPage, onWriteRemap, onDisconnect, onApply, onRestore, canRestore,
+  onRead, onReadInfo, onReadPageCrcs, onReadPage, onWriteRemap, onWriteDks, onDisconnect, onApply, onRestore, canRestore,
 }: LiveSnapshotProps) {
   const titleId = useId();
   const [remapKey, setRemapKey] = useState(0);
   const [remapRow, setRemapRow] = useState(1);
   const [remapColumn, setRemapColumn] = useState(1);
+  const [dksKey, setDksKey] = useState(5);
+  const [dksRow, setDksRow] = useState(4);
+  const [dksColumn, setDksColumn] = useState(1);
+  const [dksInterval, setDksInterval] = useState(20);
   const [selected, setSelected] = useState(positionId(su68Matrix[0]));
   const statusText = {
     idle: snapshot ? 'Ready to read again.' : 'No magnetic snapshot has been read.',
@@ -328,6 +333,30 @@ export function LiveSnapshot({
           <button className="quiet" type="button" disabled={status === 'reading'}
             onClick={() => onWriteRemap(remapKey, remapRow, remapColumn)}>Write remap</button>{" "}
           (writes page 0x13 and verifies by readback; a mismatch restores the previous binding)
+        </div>
+        <div className="muted">
+          <span>DKS record</span>{" "}
+          <select aria-label="DKS record index" value={dksKey} disabled={status === 'reading'}
+            onChange={event => setDksKey(Number(event.target.value))}>
+            {Array.from({ length: 70 }, (_, index) => <option key={index} value={index}>{index}</option>)}
+          </select>{" "}
+          <select aria-label="DKS trigger row" value={dksRow} disabled={status === 'reading'}
+            onChange={event => setDksRow(Number(event.target.value))}>
+            {[1, 2, 3, 4, 5].map(row => <option key={row} value={row}>trigger row {row}</option>)}
+          </select>{" "}
+          <select aria-label="DKS trigger column" value={dksColumn} disabled={status === 'reading'}
+            onChange={event => setDksColumn(Number(event.target.value))}>
+            {Array.from({ length: 15 }, (_, index) => index + 1).map(column => <option key={column} value={column}>column {column}</option>)}
+          </select>{" "}
+          <label>ms{" "}
+            <input type="number" aria-label="DKS interval" min={1} max={255} value={dksInterval}
+              disabled={status === 'reading'} onChange={event => setDksInterval(Number(event.target.value))} />
+          </label>{" "}
+          <button className="quiet" type="button" disabled={status === 'reading'}
+            onClick={() => onWriteDks(dksKey, dksRow, dksColumn, dksInterval)}>Set DKS</button>{" "}
+          <button className="quiet" type="button" disabled={status === 'reading'}
+            onClick={() => onWriteDks(dksKey, null, 0, dksInterval)}>Clear DKS</button>{" "}
+          (writes page 0x13 and confirms only the command byte; the device never serialises the trigger key, so an assignment cannot be read back or undone here)
         </div>
         {remap && <p className="status" role="status">{remap}</p>}
         {pageCrcs && pageCrcs.length > 0 && <p className="muted">Page checksums (read-only, opaque device values):{" "}

@@ -1,5 +1,5 @@
 import { readJ2w68M1, readJ2w68Page, readJ2w68PageCrc, readJ2w68Version, type J2w68Trace, type J2w68Bank } from './read_j2w68.ts';
-import { encodeJ2w68RemapSession, previousRemapBinding, readRemapWrite, remapPageDiff, type RemapBinding } from './encode_j2w68_remap.ts';
+import { bodyDiff, dksCommand, encodeJ2w68DksClearRecord, encodeJ2w68DksRecord, encodeJ2w68DksSession, encodeJ2w68RemapSession, previousRemapBinding, readDksWrite, readRemapWrite, remapPageDiff, type DksAssignment, type DksClear, type RemapBinding } from './encode_j2w68_remap.ts';
 import type { J2w68PageCrcOpcode } from './decode_j2w68.ts';
 
 interface OpenHidDevice extends EventTarget {
@@ -146,10 +146,41 @@ export async function remapJ2w68BindingOnOpenHidDevice(
   if (!previous) throw new Error('Remap write was not confirmed and no previous binding could be recovered');
   await write(previous);
   const restored = await readPage();
-  if (remapPageDiff(before.bytes, restored.bytes).length !== 0) {
+  if (bodyDiff(before.bytes, restored.bytes).length !== 0) {
     throw new Error('Remap write was not confirmed and the previous binding could not be restored');
   }
   return { applied: false, restored: true, page: restored.bytes, changed: [] as number[] };
+}
+
+// A DKS assignment is the same three-frame session with a command-type record.
+// Success is the page's only content change being the command byte (plus the
+// interval byte when the pulse length changed). The trigger key is never
+// serialised, so a write cannot be undone from the page: clearing is the only
+// recovery this client can perform, and it is the stock client's own clear frame.
+export async function writeJ2w68DksOnOpenHidDevice(
+  device: OpenHidDevice, request: DksAssignment | DksClear, signal?: AbortSignal, { trace }: SessionOptions = {},
+) {
+  const randomTail = () => crypto.getRandomValues(new Uint8Array(19));
+  const readPage = () => withReportChannel(device, signal, (transport, session) =>
+    readJ2w68Page(transport, remapPageSelector, { signal: session, trace, randomTail }));
+  const isClear = !('row' in request);
+  const record = isClear ? encodeJ2w68DksClearRecord(request) : encodeJ2w68DksRecord(request);
+  const write = () => withReportChannel(device, signal, async (transport, session) => {
+    for (const frame of encodeJ2w68DksSession(record)) {
+      trace?.('tx', frame.data);
+      await transport.send(frame.reportId, frame.data, session, false);
+    }
+  }, { tolerateUnsolicited: true });
+
+  const before = await readPage();
+  await write();
+  const after = await readPage();
+  const expected = isClear ? 0 : dksCommand;
+  const result = readDksWrite(before.bytes, after.bytes, expected, isClear ? undefined : request.interval);
+  return {
+    applied: result.applied, cleared: isClear && result.applied, page: after.bytes,
+    typeOffset: result.typeOffset, changed: result.changed, unexpected: result.unexpected,
+  };
 }
 
 // Read-only whole-page query. One request, then one HAND-paced fragment per
