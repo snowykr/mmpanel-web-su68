@@ -296,13 +296,16 @@ export function layerPage(layer: number): number {
   return page;
 }
 
-// One bare frame, no begin/end wrapper, exactly as the stock client sent it.
-export function encodeJ2w68LayerFrame(layer: number) {
+// The stock selector carries the whole measured DEV_INIT image, not just
+// the Programming index. This profile has magnetic bank M1 (byte 11 = 0).
+export function programmingLayerConfigImage(layer: number) {
   layerPage(layer);
-  return frameJ2w68Output(Uint8Array.of(
-    0x08, 0x02, 0x05, 0x00, layer - 1, 0x01, 0x01, 0x00, 0x01, 0x0a,
-    0x01, 0x37, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
-  ));
+  return Uint8Array.of(0x05, 0x00, layer - 1, 0x01, 0x01, 0x00, 0x01, 0x0a, 0x01, 0x37, 0x00, 0x00, 0x01, 0x00);
+}
+
+// One bare frame, no begin/end wrapper, as in the measured Studio write path.
+export function encodeJ2w68LayerFrame(layer: number) {
+  return frameJ2w68Output(Uint8Array.of(0x08, layerSelectCommand, ...programmingLayerConfigImage(layer), 0, 0, 0, 0));
 }
 
 // The backlight preset is one bare frame of its own family: "08 05" followed by

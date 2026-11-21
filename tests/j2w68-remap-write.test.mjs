@@ -19,7 +19,12 @@ class Hid extends EventTarget {
   pending = null;
   emitted = 0;
   accept;
-  selectedPage = 0x13;
+  config = Uint8Array.from(Buffer.from('050002010100010a013700000100', 'hex'));
+  configAdvertisedBytes = 2;
+  applyLayerSelection = true;
+  selectorSideEffect = null;
+  get selectedPage() { return [0x02, 0x04, 0x13][this.config[2]]; }
+  set selectedPage(page) { this.config[2] = [0x02, 0x04, 0x13].indexOf(page); }
   columnDrift = 0;
   remapSideEffect = null;
   rewriteToken = false;
@@ -37,13 +42,14 @@ class Hid extends EventTarget {
     this.sends.push(logical);
     if (logical[0] === 0x08 && logical[1] === 0x00) {
       this.reading = logical[2];
-      if (this.pages.has(this.reading)) { this.emitted = 0; this.emit(); }
+      if (this.reading === 0x01 || this.pages.has(this.reading)) { this.emitted = 0; this.emit(); }
       return Promise.resolve();
     }
     if (logical[0] === 0x04) { this.emit(); return Promise.resolve(); }
     if (logical[0] === 0x08 && logical[1] === 0x02 && logical[2] === 0x05) {
       this.layerSend = logical;
-      this.selectedPage = [0x02, 0x04, 0x13][logical[4]];
+      if (this.applyLayerSelection) this.config.set(logical.slice(2, 16));
+      if (this.selectorSideEffect) this.config[this.selectorSideEffect[0]] = this.selectorSideEffect[1];
       return Promise.resolve();
     }
     if (logical[0] === 0x08 && logical[1] === 0x03) {
@@ -87,16 +93,19 @@ class Hid extends EventTarget {
   }
   emit() {
     const index = this.emitted + 1;
-    if (index > this.fragments) return;
-    const start = this.emitted * this.fragmentBytes;
+    const config = this.reading === 0x01;
+    const count = config ? 2 : this.fragments;
+    if (index > count) return;
+    const stride = config ? 12 : this.fragmentBytes;
+    const start = this.emitted * stride;
     const payload = new Uint8Array(20);
     payload.set([8, 0, this.reading]);
-    payload[3] = this.fragments & 0xff;
-    payload[4] = this.fragments >> 8;
+    payload[3] = count & 0xff;
+    payload[4] = count >> 8;
     payload[5] = index & 0xff;
     payload[6] = index >> 8;
-    payload[7] = this.fragmentBytes;
-    payload.set((this.pages.get(this.reading) ?? this.page).subarray(start, start + this.fragmentBytes), 8);
+    payload[7] = config ? this.configAdvertisedBytes : this.fragmentBytes;
+    payload.set((config ? this.config : this.pages.get(this.reading)).subarray(start, start + stride), 8);
     const masked = payload.map((byte, i) => byte ^ rxMask[i]);
     this.emitted = index;
     const event = Object.assign(new Event('inputreport'), {
@@ -154,10 +163,47 @@ test('selects layer 3 by default and confirms the remap pair after re-reading it
   assert.equal(result.applied, true);
   assert.deepEqual(result.changed, [225, 226]);
   assert.deepEqual(result.page.slice(225, 227), Uint8Array.of(3, 7));
-  assert.deepEqual(hid.sends[0].slice(0, 5), [0x08, 0x02, 0x05, 0x00, 0x02]);
+  assert.deepEqual(hid.layerSend.slice(0, 5), [0x08, 0x02, 0x05, 0x00, 0x02]);
   assert.deepEqual(settingsFrames(hid).map(frame => frame[1]), [0xe1, 0x03, 0xe2]);
   assert.equal(hid.pages.get(0x02)[225], 0);
+  assert.deepEqual(hid.sends.filter(frame => frame[0] !== 4).map(frame => frame.slice(0, 3)), [
+    [8, 0, 1], [8, 2, 5], [8, 0, 1], [8, 0, 0x13], [8, 0xe1, 0], [8, 3, 1], [8, 0xe2, 0], [8, 0, 0x13],
+  ]);
   assert.equal(hid.listeners, 0);
+});
+
+test('blocks a Programming selector on mismatched or incomplete DEV_INIT before any edit', async () => {
+  for (const [name, alter] of [
+    ['active M2', hid => { hid.config[11] = 1; }],
+    ['active M3', hid => { hid.config[11] = 2; }],
+    ['unrecognized Programming index', hid => { hid.config[2] = 3; }],
+    ['unprojected settings byte', hid => { hid.config[6] ^= 1; }],
+    ['unrecognized page shape', hid => { hid.configAdvertisedBytes = 3; }],
+  ]) {
+    const hid = new Hid(true);
+    alter(hid);
+    await assert.rejects(remapJ2w68BindingOnOpenHidDevice(hid, { keyIndex: 5, row: 3, column: 7, mode: 1 }),
+      /require the complete measured active-M1 device configuration; no selector or edit was sent/, name);
+    assert.deepEqual(hid.sends.filter(frame => frame[0] !== 4).map(frame => frame.slice(0, 3)), [[8, 0, 1]], name);
+    assert.equal(hid.listeners, 0, name);
+  }
+});
+
+test('stops without a Programming edit or retry when selector state is unconfirmed', async () => {
+  for (const [name, alter] of [
+    ['ignored selector', hid => { hid.applyLayerSelection = false; }],
+    ['magnetic drift', hid => { hid.selectorSideEffect = [11, 2]; }],
+    ['unprojected settings drift', hid => { hid.selectorSideEffect = [6, 0]; }],
+  ]) {
+    const hid = new Hid(true);
+    hid.selectedPage = 0x02;
+    alter(hid);
+    await assert.rejects(remapJ2w68BindingOnOpenHidDevice(hid, { keyIndex: 5, row: 3, column: 7, mode: 1 }),
+      /Programming selection was not confirmed.*no edit or restoration was sent/, name);
+    assert.deepEqual(hid.sends.filter(frame => frame[0] !== 4).map(frame => frame.slice(0, 3)),
+      [[8, 0, 1], [8, 2, 5], [8, 0, 1]], name);
+    assert.equal(hid.listeners, 0, name);
+  }
 });
 
 test('reports an unconfirmed write when page content did not change', async () => {
@@ -210,7 +256,7 @@ test('selects layer 3 and confirms the DKS command and interval there', async ()
   assert.equal(result.page[220], 0x04);
   assert.equal(result.page[262], 20);
   assert.deepEqual(result.changed, [220, 262]);
-  assert.deepEqual(hid.sends[0].slice(0, 5), [0x08, 0x02, 0x05, 0x00, 0x02]);
+  assert.deepEqual(hid.layerSend.slice(0, 5), [0x08, 0x02, 0x05, 0x00, 0x02]);
   assert.equal(hid.pages.get(0x02)[220], 0);
   const records = hid.sends.filter(logical => logical[0] === 0x08 && logical[1] === 0x03);
   assert.equal(records.length, 1);
@@ -327,7 +373,7 @@ test('selects layer 3 and confirms the SNAP marker on page 0x13', async () => {
   assert.equal(result.applied, true);
   assert.equal(result.state, 'snap');
   assert.deepEqual(result.changed, [1328]);
-  assert.deepEqual(hid.sends[0].slice(0, 5), [0x08, 0x02, 0x05, 0x00, 0x02]);
+  assert.deepEqual(hid.layerSend.slice(0, 5), [0x08, 0x02, 0x05, 0x00, 0x02]);
   assert.equal(hid.pages.get(0x02)[1328], 0);
   const records = hid.sends.filter(frame => frame[0] === 0x08 && frame[1] === 0x03);
   assert.equal(records.length, 1, 'a SNAP write is a single record frame');
@@ -406,7 +452,7 @@ test('selects layer 3 and confirms an FN write from its type byte', async () => 
   assert.equal(result.applied, true);
   assert.deepEqual(result.changed, [220]);
   assert.equal(hid.page[220], 0x03);
-  assert.deepEqual(hid.sends[0].slice(0, 5), [0x08, 0x02, 0x05, 0x00, 0x02]);
+  assert.deepEqual(hid.layerSend.slice(0, 5), [0x08, 0x02, 0x05, 0x00, 0x02]);
   assert.equal(hid.pages.get(0x04)[220], 0);
 });
 
@@ -442,9 +488,7 @@ test('encodes one bare layer frame per layer and maps it to that layer page', ()
     const frame = encodeJ2w68LayerFrame(layer);
     const logical = Array.from(frame.data, (byte, index) => byte ^ txMask[index]);
     assert.equal(frame.data.length, 20);
-    assert.deepEqual(logical.slice(0, 6), [0x08, 0x02, 0x05, 0x00, layer - 1, 0x01]);
-    assert.deepEqual(logical.slice(9, 12), [0x0a, 0x01, 0x37]);
-    assert.deepEqual(logical.slice(15), [0, 0, 0, 0, 0]);
+    assert.equal(Buffer.from(logical).toString('hex'), `080205000${layer - 1}010100010a01370000010000000000`);
   }
 });
 

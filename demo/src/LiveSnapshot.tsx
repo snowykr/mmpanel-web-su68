@@ -610,7 +610,7 @@ export function LiveSnapshot({
           </select>{" "}
           <button className="quiet" type="button" disabled={writingBlocked || remapPairOffset(remapSelector, remapKey) === null}
             onClick={() => onWriteRemap(remapKey, remapRow, remapColumn, remapLayer)}>Write remap</button>{" "}
-          (selects the layer, writes one record, and checks only the target pair, not the full assignment. No automatic restoration. Column 0 targets a modifier slot; only row 4 was observed, as left Shift.)
+          (requires the measured active-M1 configuration. Confirms the Programming layer before writing one record and checking its target pair. No automatic restoration. Column 0 targets a modifier slot; only row 4 was observed, as left Shift.)
         </div>
         <div className="muted">
           <span>Backlight preset</span>{" "}

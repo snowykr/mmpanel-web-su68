@@ -305,9 +305,8 @@ export async function readOwnedSu68Page(
   }
 }
 
-// A remap save writes one record into the page of the selected layer and is judged
-// only by re-reading that page, so this owns the device for one session. The layer
-// frame goes out first because the device only writes into the live table.
+// One owned session covers DEV_INIT checks around Programming selection and
+// the record write with page readback. The device only writes to the live table.
 export async function remapOwnedSu68Binding(
   hid: LiveHid, signal: AbortSignal, binding: RemapBinding, boundBaseline?: LiveSnapshot,
   { trace, layer }: { trace?: J2w68Trace; layer?: J2w68Layer } = {},
@@ -319,8 +318,8 @@ export async function remapOwnedSu68Binding(
     remapJ2w68BindingOnOpenHidDevice(opened, binding, session, { trace, layer }));
 }
 
-// Layer selection on its own. It cannot be confirmed by a read, so callers use it
-// only as the first step of a write that the layer's own page then verifies.
+// Select a Programming layer with an exact active-M1 DEV_INIT preimage and
+// readback on the same device. This is not a magnetic-bank switch.
 export async function selectOwnedSu68Layer(
   hid: LiveHid, signal: AbortSignal, layer: J2w68Layer, boundBaseline?: LiveSnapshot,
   { trace }: { trace?: J2w68Trace } = {},

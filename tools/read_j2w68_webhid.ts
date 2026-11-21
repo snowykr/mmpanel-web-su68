@@ -1,5 +1,5 @@
 import { readJ2w68M1, readJ2w68Page, readJ2w68PageCrc, readJ2w68Version, type J2w68Trace, type J2w68Bank } from './read_j2w68.ts';
-import { dksCommand, encodeJ2w68BacklightBrightnessFrame, encodeJ2w68FpsSpeedFrame, encodeJ2w68LayerFrame, encodeJ2w68LightingZoneFrame, layerPage, lightEffect, lightPageSelector, lightingZonePageSelector, lightingZones, readBacklightBrightness, readFpsSpeed, readLightingZoneStates, readLightWrite, fnCommand, mediaCommand, encodeJ2w68DksClearRecord, encodeJ2w68DksRecord, encodeJ2w68DksSession, encodeJ2w68RemapSession, encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, key5TypeOffset, modeOffset, remapPairOffset, readDksWrite, readModeWrite, readRemapWrite, readAssignmentClear, readCounterStrakeMode, readTypeWrite, type BacklightBrightness, type DksAssignment, type DksClear, type CounterStrakeMode, type FnAssignment, type FpsSpeed, type J2w68Layer, type LightingZone, type MediaAssignment, type RemapBinding } from './encode_j2w68_remap.ts';
+import { dksCommand, encodeJ2w68BacklightBrightnessFrame, encodeJ2w68FpsSpeedFrame, encodeJ2w68LayerFrame, encodeJ2w68LightingZoneFrame, layerPage, programmingLayerConfigImage, lightEffect, lightPageSelector, lightingZonePageSelector, lightingZones, readBacklightBrightness, readFpsSpeed, readLightingZoneStates, readLightWrite, fnCommand, mediaCommand, encodeJ2w68DksClearRecord, encodeJ2w68DksRecord, encodeJ2w68DksSession, encodeJ2w68RemapSession, encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, key5TypeOffset, modeOffset, remapPairOffset, readDksWrite, readModeWrite, readRemapWrite, readAssignmentClear, readCounterStrakeMode, readTypeWrite, type BacklightBrightness, type DksAssignment, type DksClear, type CounterStrakeMode, type FnAssignment, type FpsSpeed, type J2w68Layer, type LightingZone, type MediaAssignment, type RemapBinding } from './encode_j2w68_remap.ts';
 import { frameJ2w68Output, type J2w68PageCrcOpcode } from './decode_j2w68.ts';
 
 interface OpenHidDevice extends EventTarget {
@@ -283,18 +283,30 @@ export async function writeJ2w68FpsSpeedOnOpenHidDevice(
   }
 }
 
-// Layer selection is one bare frame with no begin/end wrapper. The device answers
-// with status frames the client does not use, so the channel tolerates them. It is
-// not verifiable on its own: the remap that follows checks for the expected
-// change on the page that belongs to the requested layer.
+// Layer selection sends a whole device configuration. Admit only the measured
+// active-M1 preimage, and independently confirm the full resulting DEV_INIT
+// before any assignment report can follow.
 export async function selectJ2w68LayerOnOpenHidDevice(
   device: OpenHidDevice, layer: J2w68Layer, signal?: AbortSignal, { trace }: SessionOptions = {},
 ) {
+  const expected = programmingLayerConfigImage(layer);
+  const readConfig = () => readJ2w68PageOnOpenHidDevice(device, 0x01, signal, { trace });
+  const { candidateFullBytes: before } = await readConfig();
+  if (before === null || before.length !== expected.length || before[2] > 2 ||
+      !sameBytes(before, programmingLayerConfigImage(before[2] + 1))) {
+    throw new Error('Programming writes require the complete measured active-M1 device configuration; no selector or edit was sent.');
+  }
   const frame = encodeJ2w68LayerFrame(layer);
-  await withReportChannel(device, signal, async (transport, session) => {
-    trace?.('tx', frame.data);
-    await transport.send(frame.reportId, frame.data, session, false);
-  }, { tolerateUnsolicited: true });
+  try {
+    await withReportChannel(device, signal, async (transport, session) => {
+      trace?.('tx', frame.data);
+      await transport.send(frame.reportId, frame.data, session, false);
+    }, { tolerateUnsolicited: true });
+    const { candidateFullBytes: after } = await readConfig();
+    if (after === null || !sameBytes(after, expected)) throw new Error('Page 0x01 did not match the requested device configuration.');
+  } catch (cause) {
+    throw new Error('Programming selection was not confirmed. The keyboard may have changed; no edit or restoration was sent.', { cause });
+  }
   return { layer, selector: layerPage(layer) };
 }
 
