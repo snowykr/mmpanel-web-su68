@@ -226,6 +226,27 @@ All three families were replayed from this client and confirmed by readback in t
 
 Key 6 behaves differently from key 5 for the same records — a type-3 write there touched `page[264]` and `page[270]` rather than a type byte at the key-5 offsets — so the families are proven for key 5's slot only. Any client that writes them must discover the effect from the diff and treat an unexpected byte as unconfirmed.
 
+### Macro transfer uses its own opcode, captured but not replayed
+
+Saving a three-step macro on key 5 produced one `08 03 01` record followed by a stream of `08 04` frames, a command family that appears nowhere else in the traffic collected so far:
+
+```
+OUT 08 03 01 | 00 04 00 00 | 05 | 01 | 04 | 00 00 01 1e 00 00 00 00 00 00
+OUT 08 04 01 04 00 00 00 01 05 00 04 00 01 00 00 00 00 01 03 01
+OUT 08 04 01 04 00 01 00 01 05 00 04 00 41 00 00 00 00 01 03 00
+OUT 08 04 01 04 00 02 00 01 05 00 04 00 38 01 00 00 00 01 03 01
+OUT 08 04 01 04 00 03 00 01 05 00 04 00 51 00 00 00 00 01 03 00
+```
+
+Resetting the assignment sent the usual table-`0x02` clear for key 5 followed by a record whose command byte is `0x10`:
+
+```
+OUT 08 03 02 | 00 00 00 00 | 05 | 00 00 00 00 00 00 00 00 00 00 00 00
+OUT 08 03 01 | 00 00 00 00 | 05 | 10 00 00 00 00 00 00 00 00 00 00 00
+```
+
+Only the framing is established. The payload bytes of the `08 04` frames are not decoded, no page diff was taken, and nothing was replayed from this client, so this family stays read-only documentation: a macro assignment has no known recovery path from our own frames, unlike the record families above.
+
 ### The counter-strafe modes are bare selector frames
 
 The panel's top-left segment is an immediate global mode, not a per-key record: the stock client sends one record that carries only a table selector, with no `08 e1`/`08 e2` wrapper and an otherwise zero payload. The three selectors line up exactly with the stock command enum — `WASD_DKS_ON`, `WASD_DKS_SNAP_OFF`, `SNAP_TAB_ON` — and each was replayed on firmware 1.5.7 with a page diff:
