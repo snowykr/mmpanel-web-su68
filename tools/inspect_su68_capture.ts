@@ -465,7 +465,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
             : 'complete';
     if (status !== 'complete') {
       return { selector, requestFrame, fragmentIndexes: [...indexes].sort((a, b) => a - b),
-        status, projectedBytes: null, candidateFullPrefixBytes: null, coordinateMatches: null };
+        status, projectedBytes: null, candidateFullPrefixBytes: null, coordinateMatches: null, descriptorAllStepCount: null };
     }
     // A page advertises eight bytes per fragment but each nonfinal report still
     // carries the bank-sized twelve-byte payload. The projected page is the
@@ -486,10 +486,13 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       const column = key % keyColumns;
       if (candidate[key * 64 + 17] === row && candidate[key * 64 + 18] === column) coordinateMatches++;
     }
+    // Stock HidRcvProc reads the LE16 descriptor count at logical reply bytes
+    // 12–13 (candidate bytes 4–5). This does not establish an inbound step stream.
+    const descriptorAllStepCount = candidate[4] | (candidate[5] << 8);
     return {
       selector, requestFrame, fragmentIndexes: [...indexes].sort((a, b) => a - b), status,
       projectedBytes: fragments.reduce((sum, payload) => sum + payload[7], 0),
-      candidateFullPrefixBytes: candidate.length, coordinateMatches,
+      candidateFullPrefixBytes: candidate.length, coordinateMatches, descriptorAllStepCount,
     };
   });
   const lightingExchanges = pageExchanges.filter(

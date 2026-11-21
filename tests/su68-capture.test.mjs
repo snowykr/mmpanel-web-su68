@@ -232,7 +232,9 @@ test('reports a complete 401×8 programming page from the full candidate prefix'
   // Key 1 starts at candidate byte 81, inside a nonfinal fragment's four
   // unadvertised tail bytes, so the count depends on them.
   assert.ok((1 * 64 + 17) % 12 >= 8);
-  for (const selector of [0x02, 0x04, 0x13]) {
+  candidate.set([0, 0, 0xab, 0xcd], 4);
+  for (const [selector, count] of [[0x02, 0x1234], [0x04, 0], [0x13, 0x5678]]) {
+    candidate.writeUInt16LE(count, 4);
     const capture = inspectSu68Capture(pcap([
       ...identity(), pageRequest(selector), ...pageFragments(selector, candidate),
     ]));
@@ -243,6 +245,7 @@ test('reports a complete 401×8 programming page from the full candidate prefix'
     assert.equal(page.projectedBytes, 3208);
     assert.equal(page.candidateFullPrefixBytes, 4808);
     assert.equal(page.coordinateMatches, 75);
+    assert.equal(page.descriptorAllStepCount, count);
     assert.equal(page.fragmentIndexes.length, 401);
     assert.deepEqual(page.fragmentIndexes.slice(0, 3), [1, 2, 3]);
     assert.equal(page.fragmentIndexes.at(-1), 401);
@@ -259,6 +262,7 @@ test('rejects unattributed page fragments and marks repeat, partial, and non-401
     ...identity(), pageRequest(0x13), ...pageFragments(0x13, candidate, { address: 9 }),
   ]);
   assert.equal(wrongAddress.status, 'unknown');
+  assert.equal(wrongAddress.descriptorAllStepCount, null);
   assert.deepEqual(wrongAddress.fragmentIndexes, []);
 
   const [repeated] = inspect([
@@ -268,6 +272,7 @@ test('rejects unattributed page fragments and marks repeat, partial, and non-401
   assert.equal(repeated.projectedBytes, null);
   assert.equal(repeated.candidateFullPrefixBytes, null);
   assert.equal(repeated.coordinateMatches, null);
+  assert.equal(repeated.descriptorAllStepCount, null);
 
   const [partial] = inspect([
     ...identity(), pageRequest(0x13), ...complete.slice(1),
@@ -275,18 +280,27 @@ test('rejects unattributed page fragments and marks repeat, partial, and non-401
   assert.equal(partial.status, 'partial');
   assert.deepEqual(partial.fragmentIndexes, Array.from({ length: 400 }, (_, i) => i + 2));
   assert.equal(partial.projectedBytes, null);
+  assert.equal(partial.descriptorAllStepCount, null);
+
+  const [missingLast] = inspect([
+    ...identity(), pageRequest(0x13), ...complete.slice(0, -1),
+  ]);
+  assert.equal(missingLast.status, 'partial');
+  assert.equal(missingLast.descriptorAllStepCount, null);
 
   const [otherCount] = inspect([
     ...identity(), pageRequest(0x02), ...pageFragments(0x02, candidate, { total: 400 }),
   ]);
   assert.equal(otherCount.status, 'unknown');
   assert.equal(otherCount.projectedBytes, null);
+  assert.equal(otherCount.descriptorAllStepCount, null);
 
   const [otherSize] = inspect([
     ...identity(), pageRequest(0x04), ...pageFragments(0x04, candidate, { length: 12 }),
   ]);
   assert.equal(otherSize.status, 'unknown');
   assert.equal(otherSize.coordinateMatches, null);
+  assert.equal(otherSize.descriptorAllStepCount, null);
 });
 
 test('reconstructs exact lighting pages, including nonfinal tails but not final padding', () => {
