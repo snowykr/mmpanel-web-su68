@@ -13,7 +13,7 @@ On 2026-11-20, macOS identified **SU68** (USB manufacturer string **M.M Studio**
 | 2 | Consumer / Undefined (`0x0c/0x00`) | `0x04`: 20 B | `0x04`: 20 B | 29 |
 | 3 | Consumer / Undefined (`0x0c/0x00`) | `0x05`: 20 B | `0x05`: 20 B | 29 |
 
-Lengths are descriptor-declared payload bytes excluding the one-byte Report ID. No feature reports were declared. Interfaces 2 and 3 are candidates for configuration traffic; their purpose and protocol are not established by the descriptor. These results describe the connected sample, not every hardware revision.
+Lengths are descriptor-declared payload bytes excluding the one-byte Report ID. No feature reports were declared. The descriptors do not establish what interfaces 2 and 3 do. Later captures and live tests verify interface 2 for settings; the role of interface 3 remains unverified. These results describe the connected sample, not every hardware revision.
 
 ## Windows observations
 
@@ -31,18 +31,19 @@ Windows 11 Pro build 26200 enumerated `2233:0061` as a USB composite device. All
 
 ## Verified interface traffic on the wire
 
-A USBPcap capture of the whole root hub on 2026-11-21 (firmware 1.5.7, one A/S/D
-press sequence at three travel depths) maps the interfaces to their endpoints and
-shows what each one actually sends. `tools/inspect_keypress_capture.mjs` reads
-such a capture; it needs `SU68_BUS`/`SU68_ADDRESS` when the capture started after
-enumeration and therefore carries no device descriptor.
+The [enumeration trace](WINDOWS_CAPTURE.md) maps interfaces to endpoints. A
+separate whole-root-hub USBPcap capture on 2026-11-21 (firmware 1.5.7, one A/S/D
+press sequence at three travel depths) shows the traffic below.
+`tools/inspect_keypress_capture.mjs` accepts classic USBPcap `.pcap`; when the
+capture has no SU68 descriptor, use `SU68_BUS` and `SU68_ADDRESS` only after
+independently confirming the bus and address for that connection.
 
 | Endpoint | Direction | Report | Observed payload |
 | --- | --- | --- | --- |
 | `0x82` | IN | `0x01` | 16 bytes, one bit set per pressed key, every other byte zero |
-| `0x81`, `0x83`, `0x84` | IN | — | only zero-length completions; no data during the press sequence |
-| `0x03` | OUT | masked 20-byte frames | the stock client's settings writes (`04 <var> <payload>`) |
-| `0x80`/`0x00` | control | — | descriptor and feature requests |
+| `0x81`, `0x83`, `0x84` | IN | — | only zero-length completions during the press sequence |
+| `0x03` | OUT | `0x04` | stock settings traffic: 1-byte Report ID followed by 20 masked bytes |
+| `0x80`/`0x00` | control | — | descriptor and feature requests; this does not establish a Feature report for `MI_02` or `MI_03` |
 
 The keyboard report is a binary bitmap, not an analog reading. Frames captured
 while keys were held part-way down alternate between one bit set and all zeros:
@@ -55,11 +56,13 @@ while keys were held part-way down alternate between one bit set and all zeros:
 01 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00      a third key (byte 2, bit 0x01)
 ```
 
-No byte carried an intermediate value, and the two vendor collections stayed
-silent for the whole sequence. The device therefore does not stream per-key
-travel depth, so a Venom-style live depth view has no data source here. Windows
-also owns this collection exclusively, so a WebHID client cannot read it even as
-a bitmap; the capture above is the only way to observe it.
+No captured keyboard report carried an intermediate value, and neither
+vendor collection returned nonempty input during those presses. No analog
+travel stream was observed for this sequence on firmware 1.5.7. This gives
+Studio no verified source for a live depth view, but does not rule out other
+modes, host requests, or revisions. The keyboard collection was absent from
+the recorded WebHID chooser result below; the bitmap was observed by USBPcap,
+not by this WebHID client.
 
 ## Browser observations
 
@@ -67,7 +70,7 @@ On 2026-11-20, the user selected `SU68` in the WebHID chooser in Ego Browser (Ch
 
 - Both `0x0c/0x00` collections were exposed: one with Report `0x04`, the other with Report `0x05`. Both reports described 160 bits (20 bytes) of payload in each direction, matching USB interfaces 2 and 3.
 - The third object exposed Reports `0x02` and `0x03`, matching the mouse and consumer-control interface. No keyboard collection or Report `0x01` was present in the returned objects.
-- All three objects reported `opened: false`. The probe did not open a device or exchange any reports. Exposed report metadata does not establish that report I/O works or that either report carries settings.
+- All three objects reported `opened: false`. The probe did not open a device or exchange any reports. This chooser-only observation did not establish report I/O or the roles of the two collections.
 
 ## With an SU68 connected
 
@@ -87,4 +90,4 @@ On 2026-11-20, the user selected `SU68` in the WebHID chooser in Ego Browser (Ch
 
 Separately, [MMPanel 4.64 static analysis](MMPanel_STATIC_ANALYSIS.md#su68-device-routing) matches `2233:0061` on `MI_02` to the regular J2W68 handler. This does not change the scope of the observations above.
 
-**Subsequent verification:** real Windows Ego WebHID opens `MI_02`, reads all M1 records, and applies/restores per-key AP/RT settings as documented in [the protocol evidence](PROTOCOL.md#edit-acknowledgement-and-integrated-ui-verification). The role of `MI_03` and behavior on other hardware revisions remain unverified. An empty result cannot distinguish disconnection, cancellation, or browser filtering. Chooser visibility alone does not establish that `open()` or report I/O will work.
+**Subsequent verification:** on the firmware 1.5.7 sample, Windows Ego WebHID opened `MI_02`, [read M1, M2 and M3](PROTOCOL.md#bank-reading-and-device-information), and [applied and restored per-key AP/RT settings on M1](PROTOCOL.md#edit-acknowledgement-and-integrated-ui-verification). These were separate from the macOS chooser observation. The role of `MI_03` and behavior on other hardware revisions remain unverified. An empty result cannot distinguish disconnection, cancellation, or browser filtering. Chooser visibility alone does not establish that `open()` or report I/O will work.

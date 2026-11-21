@@ -191,7 +191,7 @@ export function useLiveRead() {
     } finally { active.current = null; }
   }
   async function writeRemap(keyIndex: number, row: number, column: number, layer: J2w68Layer) {
-    if (active.current) return;
+    if (active.current || recoveryRef.current) return;
     const controller = new AbortController();
     active.current = controller;
     setStatus('reading');
@@ -204,11 +204,10 @@ export function useLiveRead() {
         { keyIndex, row, column, mode: 1 }, snapshot ?? undefined, { trace: record, layer });
       controller.signal.throwIfAborted();
       if (mounted.current) {
+        const pageLabel = `page 0x${layerPage(layer).toString(16)}`;
         setRemap(result.applied
-          ? `Record ${keyIndex} on layer ${layer} now targets row ${row}, column ${column} (confirmed by page 0x${layerPage(layer).toString(16)} readback).`
-          : result.restored
-            ? `Record ${keyIndex} on layer ${layer} did not take the new target; the previous binding was restored and the page matched its earlier content.`
-            : `Record ${keyIndex} on layer ${layer} was not applied and the page did not change.`);
+          ? `Record ${keyIndex} on layer ${layer}: target pair changed to row ${row}, column ${column} on ${pageLabel}.`
+          : `Remap for record ${keyIndex} on layer ${layer} was not confirmed: ${pageLabel} content did not change.`);
         setStatus(snapshot ? 'ready' : 'idle');
       }
     } catch (failure) {
@@ -219,7 +218,7 @@ export function useLiveRead() {
     } finally { active.current = null; }
   }
   async function writeDks(keyIndex: number, row: number | null, column: number, interval: number) {
-    if (active.current) return;
+    if (active.current || recoveryRef.current) return;
     const controller = new AbortController();
     active.current = controller;
     setStatus('reading');
@@ -234,9 +233,9 @@ export function useLiveRead() {
       if (mounted.current) {
         setRemap(result.applied
           ? row === null
-            ? `Record ${keyIndex}: the assignment was cleared (page changed at ${result.changed.join(', ')} and no command byte remains).`
-            : `Record ${keyIndex}: DKS now triggers row ${row}, column ${column} for ${interval} ms (command byte at page[${result.typeOffset}] confirmed). The trigger cannot be read back.`
-          : `Record ${keyIndex}: the clear was not confirmed (changed bytes: ${result.changed.join(', ') || 'none'}). Nothing was restored; use MMPanel to set the key back.`);
+            ? `Record ${keyIndex} on layer 3: page 0x13 readback matched the expected clear.`
+            : `Record ${keyIndex} on layer 3: page 0x13 readback matched the DKS command and ${interval} ms interval. The trigger cannot be read back.`
+          : `Record ${keyIndex} on layer 3: page 0x13 did not confirm ${row === null ? 'the clear' : 'the DKS assignment'}. The keyboard may have changed; nothing was restored.`);
         setStatus(snapshot ? 'ready' : 'idle');
       }
     } catch (failure) {
@@ -247,7 +246,7 @@ export function useLiveRead() {
     } finally { active.current = null; }
   }
   async function writeType(keyIndex: number, kind: 'fn' | 'media', mediaType: number, mediaIndex: number) {
-    if (active.current) return;
+    if (active.current || recoveryRef.current) return;
     const controller = new AbortController();
     active.current = controller;
     setStatus('reading');
@@ -262,8 +261,8 @@ export function useLiveRead() {
       if (mounted.current) {
         const label = kind === 'fn' ? 'FN' : 'Media';
         setRemap(result.applied
-          ? `Record ${keyIndex}: ${label} applied (page changed at ${result.changed.join(', ')} to ${result.values.map((v: number) => `0x${v.toString(16)}`).join(', ')}).`
-          : `Record ${keyIndex}: the page did not confirm ${label} (changed bytes: ${result.changed.join(', ') || 'none'}). Nothing was restored automatically.`);
+          ? `Record ${keyIndex} on layer 3: page 0x13 readback matched the requested ${label} fields.`
+          : `Record ${keyIndex} on layer 3: page 0x13 did not confirm ${label}. The keyboard may have changed; nothing was restored.`);
         setStatus(snapshot ? 'ready' : 'idle');
       }
     } catch (failure) {
@@ -274,7 +273,7 @@ export function useLiveRead() {
     } finally { active.current = null; }
   }
   async function writeMode(mode: CounterStrakeMode) {
-    if (active.current) return;
+    if (active.current || recoveryRef.current) return;
     const controller = new AbortController();
     active.current = controller;
     setStatus('reading');
@@ -288,8 +287,8 @@ export function useLiveRead() {
       if (mounted.current) {
         const label = mode === 'off' ? 'off' : mode === 'snap' ? 'SNAP' : 'WASD DKS';
         setRemap(result.applied
-          ? `Counter-strafe mode is now ${label} (page changed at ${result.changed.join(', ')}).`
-          : `The mode change was not confirmed: the page changed at ${result.changed.join(', ') || 'no offsets'}. Device state is unchanged from the last read.`);
+          ? `Layer 3 page 0x13 readback matched the ${label} counter-strafe markers.`
+          : 'Layer 3 page 0x13 did not confirm the requested counter-strafe markers. The keyboard may have changed; nothing was restored.');
         setStatus(snapshot ? 'ready' : 'idle');
       }
     } catch (failure) {
@@ -300,7 +299,7 @@ export function useLiveRead() {
     } finally { active.current = null; }
   }
   async function writeLight(index: number) {
-    if (active.current) return;
+    if (active.current || recoveryRef.current) return;
     const controller = new AbortController();
     active.current = controller;
     setStatus('reading');

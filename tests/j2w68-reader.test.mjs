@@ -5,7 +5,7 @@ import {
   applyOwnedSu68Edit, isSu68SnapshotRestored, readOwnedSu68Session, Su68RecoveryRequiredError,
 } from '../demo/src/liveReadSession.ts';
 import { readJ2w68M1, readJ2w68Page, readJ2w68PageCrc } from '../tools/read_j2w68.ts';
-import { encodeJ2w68RemapSession, previousRemapBinding, readRemapWrite, remapPageDiff } from '../tools/encode_j2w68_remap.ts';
+import { encodeJ2w68RemapSession, readAssignmentClear, readDksWrite, readLightWrite, readModeWrite, readRemapWrite, readTypeWrite, remapPageDiff } from '../tools/encode_j2w68_remap.ts';
 import { readJ2w68M1OnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
 
 const rxMask = Buffer.from('6a6d64663f2ef0430a41ea8f2bfce0e7d5527ba5', 'hex');
@@ -794,28 +794,41 @@ test('matches the stock 5 to G payload byte for byte', async () => {
     [0, 0, 0, 0, 5, 0, 0, 3, 5, 0, 0, 0, 0, 1, 0, 0, 0]);
 });
 
-test('confirms a remap write from the page diff, not a fixed offset', async () => {
+test('requires the measured key/page pair and rejects collateral changes', () => {
   const before = new Uint8Array(3208);
   const after = new Uint8Array(3208);
   // Key 5 keeps its pair at 225/226 and key 21 at 909/910: the layout is packed.
   before[225] = 1; before[226] = 5;
   after[225] = 3; after[226] = 7;
   assert.deepEqual(remapPageDiff(before, after), [225, 226]);
-  assert.equal(readRemapWrite(before, after, { keyIndex: 5, row: 3, column: 7, mode: 1 }).applied, true);
-  assert.equal(readRemapWrite(before, after, { keyIndex: 5, row: 3, column: 6, mode: 1 }).applied, false);
+  const binding = { keyIndex: 5, row: 3, column: 7, mode: 1 };
+  after[0] = 7; // token changes do not confirm or invalidate a binding
+  assert.equal(readRemapWrite(before, after, binding, 0x13).applied, true);
+  assert.equal(readRemapWrite(before, after, { ...binding, keyIndex: 6 }, 0x02).applied, false);
+  assert.equal(readRemapWrite(before, after, binding, 0x19).applied, false);
+  after[937] = 1;
+  assert.equal(readRemapWrite(before, after, binding, 0x13).applied, false);
+  assert.equal(readRemapWrite(before, before, binding, 0x13).applied, false);
+});
 
-  const packed = new Uint8Array(before);
-  packed[909] = 2; packed[910] = 6;
-  const packedAfter = new Uint8Array(packed);
-  packedAfter[910] = 3;
-  const packedResult = readRemapWrite(packed, packedAfter, { keyIndex: 21, row: 2, column: 3, mode: 1 });
-  assert.equal(packedResult.applied, true);
-  assert.equal(packedResult.offset, 909);
-  assert.deepEqual(previousRemapBinding(packed, packedResult.offset, 21), { keyIndex: 21, row: 2, column: 6, mode: 1 });
+test('matching values in unrelated fields do not confirm a programming write', () => {
+  const before = new Uint8Array(3208);
+  const after = before.slice();
+  after[400] = 4;
+  assert.equal(readDksWrite(before, after, 4, 20).applied, false);
+  after[400] = 3;
+  assert.equal(readTypeWrite(before, after, [3]).applied, false);
+  before[220] = after[220] = 4;
+  after[400] = 1;
+  assert.equal(readAssignmentClear(before, after).applied, false);
+  after[400] = 5;
+  assert.equal(readModeWrite(before, after, 'snap').applied, false);
+});
 
-  const untouched = readRemapWrite(packed, new Uint8Array(packed), { keyIndex: 21, row: 2, column: 3, mode: 1 });
-  assert.equal(untouched.applied, false);
-  assert.deepEqual(untouched.changed, []);
+test('rejects a preset change accompanied by another change or a shorter read', () => {
+  const before = Uint8Array.of(1, 2, 3);
+  assert.equal(readLightWrite(before, Uint8Array.of(8, 2, 4), 8).applied, false);
+  assert.equal(readLightWrite(before, Uint8Array.of(8, 2), 8).applied, false);
 });
 
 test('rejects remap records outside the captured ranges', async () => {

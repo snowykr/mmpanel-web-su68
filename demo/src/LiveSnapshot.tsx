@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import { su68Labels, su68Matrix } from './su68Matrix';
-import { layerPage, lightEffects } from '../../tools/encode_j2w68_remap';
+import { layerPage, lightEffects, remapPairOffset } from '../../tools/encode_j2w68_remap';
+import { advancedAssignmentKeyIndex } from '../../tools/read_j2w68_webhid';
 
 const rawFields = [
   { key: 'rtFlag', label: 'RT flag', max: 1 },
@@ -154,9 +155,12 @@ const capabilityRows = [
   ['Firmware version', 'verified here (read-only)'],
   ['Per-key AP / RT flag / RT press / RT release', 'verified here'],
   ['RT head / fixed release / fixed dead', 'writable, firmware meaning unverified'],
-  ['Multi-key or apply-to-all edit', 'not implemented — needs framing proof'],
-  ['M2/M3 writing', 'not implemented — layer semantics unverified'],
-  ['Remap, layers, macros, SOCD/DKS/tap-hold, lighting, polling rate, NKRO, key locks', 'not implemented — no verified report family'],
+  ['Magnetic edits beyond one M1 key', 'not available in this build'],
+  ['Layered remap', 'target pair readback for record 5 on layers 1–3 and record 6 on layer 1 only'],
+  ['DKS, FN, media and clear', 'record 5 on layer 3 only; DKS trigger cannot be read back'],
+  ['Counter-strafe', 'Off, WASD DKS and SNAP; checks known markers on the layer 3 page'],
+  ['Lighting', 'stock backlight presets only; no custom parameters'],
+  ['Macros, Combo, custom SOCD, Tap Hold, OKS, polling rate, NKRO, key locks', 'no device controls in this build'],
   ['Firmware update, bootloader, factory reset, calibration start', 'excluded by the safety gates'],
 ] as const;
 
@@ -278,24 +282,26 @@ export function LiveSnapshot({
   const titleId = useId();
   const [remapLayer, setRemapLayer] = useState<1 | 2 | 3>(1);
   const [lightIndex, setLightIndex] = useState(1);
-  const [remapKey, setRemapKey] = useState(0);
+  const [remapKey, setRemapKey] = useState(5);
   const [remapRow, setRemapRow] = useState(1);
   const [remapColumn, setRemapColumn] = useState(1);
-  const [dksKey, setDksKey] = useState(5);
   const [dksRow, setDksRow] = useState(4);
   const [dksColumn, setDksColumn] = useState(1);
   const [dksInterval, setDksInterval] = useState(20);
-  const [typeKey, setTypeKey] = useState(5);
   const [mediaType, setMediaType] = useState(1);
   const [mediaIndex, setMediaIndex] = useState(2);
   const [selected, setSelected] = useState(positionId(su68Matrix[0]));
+  const writingBlocked = status === 'reading' || recoveryBaseline !== null;
+  const remapSelector = layerPage(remapLayer);
+  const remapKeys = Array.from({ length: 70 }, (_, index) => index)
+    .filter(index => remapPairOffset(remapSelector, index) !== null);
   const statusText = {
     idle: snapshot ? 'Ready to read again.' : 'No magnetic snapshot has been read.',
-    reading: 'Working with the magnetic matrix…',
+    reading: 'Working with the keyboard…',
     ready: snapshot ? `M${snapshot.bank} snapshot available: ${snapshot.records.length} records.` : 'No magnetic snapshot is available.',
     error: '',
   }[status];
-  const errorText = error || (status === 'error' ? 'The M1 operation failed.' : '');
+  const errorText = error || (status === 'error' ? 'The device operation failed.' : '');
 
   return (
     <section className="surface" aria-labelledby={titleId}>
@@ -322,21 +328,25 @@ export function LiveSnapshot({
           {snapshot && <button className="quiet" type="button" disabled={status === 'reading'} onClick={() => downloadSnapshot(snapshot)}>Download snapshot JSON</button>}
         </div>
         <p className="status" role="status">{statusText}</p>
-        {page && <p className="muted">Page 0x{page.selector.toString(16)}: {page.fragments} fragments, {page.bytes} bytes, first bytes{" "}
-          <code className="count">{page.head}</code> (read-only; decoded meaning unknown).</p>}
-        {page?.mode != null && <p className="muted">Counter-strafe mode from this read:{" "}
+        {page && <p className="muted">Last page read, 0x{page.selector.toString(16)}: {page.fragments} fragments, {page.bytes} bytes, first bytes{" "}
+          <code className="count">{page.head}</code>.</p>}
+        {page?.mode != null && <p className="muted">Counter-strafe marker from the last page read:{" "}
           <code className="count">{page.mode === 'off' ? 'off' : page.mode === 'snap' ? 'SNAP' : page.mode === 'wasdDks' ? 'WASD DKS' : 'unknown'}</code>{" "}
           (page[{1328}]).</p>}
         {firmware && <p className="muted">Device firmware: <code className="count">{firmware}</code> (read-only query).</p>}
         <div className="muted">
           <span>Remap record</span>{" "}
           <select aria-label="Remap layer" value={remapLayer} disabled={status === 'reading'}
-            onChange={event => setRemapLayer(Number(event.target.value) as 1 | 2 | 3)}>
+            onChange={event => {
+              const layer = Number(event.target.value) as 1 | 2 | 3;
+              if (remapPairOffset(layerPage(layer), remapKey) === null) setRemapKey(5);
+              setRemapLayer(layer);
+            }}>
             {[1, 2, 3].map(layer => <option key={layer} value={layer}>layer {layer} (page 0x{layerPage(layer).toString(16)})</option>)}
           </select>{" "}
           <select aria-label="Remap record index" value={remapKey} disabled={status === 'reading'}
             onChange={event => setRemapKey(Number(event.target.value))}>
-            {Array.from({ length: 70 }, (_, index) => <option key={index} value={index}>{index}</option>)}
+            {remapKeys.map(index => <option key={index} value={index}>{index}</option>)}
           </select>{" "}
           <select aria-label="Remap target row" value={remapRow} disabled={status === 'reading'}
             onChange={event => setRemapRow(Number(event.target.value))}>
@@ -347,9 +357,9 @@ export function LiveSnapshot({
             {Array.from({ length: 16 }, (_, index) => index).map(column =>
               <option key={column} value={column}>{column === 0 ? 'column 0 (modifier)' : `column ${column}`}</option>)}
           </select>{" "}
-          <button className="quiet" type="button" disabled={status === 'reading'}
+          <button className="quiet" type="button" disabled={writingBlocked || remapPairOffset(remapSelector, remapKey) === null}
             onClick={() => onWriteRemap(remapKey, remapRow, remapColumn, remapLayer)}>Write remap</button>{" "}
-          (selects the layer, writes one record and verifies by reading that layer's page; a mismatch restores the previous binding. Column 0 targets a modifier slot — only row 4 has been observed, as left Shift)
+          (selects the layer, writes one record, and checks only the target pair, not the full assignment. No automatic restoration. Column 0 targets a modifier slot; only row 4 was observed, as left Shift.)
         </div>
         <div className="muted">
           <span>Backlight preset</span>{" "}
@@ -357,16 +367,12 @@ export function LiveSnapshot({
             onChange={event => setLightIndex(Number(event.target.value))}>
             {lightEffects.map(effect => <option key={effect.index} value={effect.index}>{effect.label} ({effect.index})</option>)}
           </select>{" "}
-          <button className="quiet" type="button" disabled={status === 'reading'}
+          <button className="quiet" type="button" disabled={writingBlocked}
             onClick={() => onWriteLight(lightIndex)}>Apply preset</button>{" "}
           (sends the preset frame the stock panel sent and confirms it on page 0x6; preset 13 is not used by any tile)
         </div>
         <div className="muted">
-          <span>DKS record</span>{" "}
-          <select aria-label="DKS record index" value={dksKey} disabled={status === 'reading'}
-            onChange={event => setDksKey(Number(event.target.value))}>
-            {Array.from({ length: 70 }, (_, index) => <option key={index} value={index}>{index}</option>)}
-          </select>{" "}
+          <span>DKS record {advancedAssignmentKeyIndex} (layer 3)</span>{" "}
           <select aria-label="DKS trigger row" value={dksRow} disabled={status === 'reading'}
             onChange={event => setDksRow(Number(event.target.value))}>
             {[1, 2, 3, 4, 5].map(row => <option key={row} value={row}>trigger row {row}</option>)}
@@ -379,18 +385,14 @@ export function LiveSnapshot({
             <input type="number" aria-label="DKS interval" min={1} max={255} value={dksInterval}
               disabled={status === 'reading'} onChange={event => setDksInterval(Number(event.target.value))} />
           </label>{" "}
-          <button className="quiet" type="button" disabled={status === 'reading'}
-            onClick={() => onWriteDks(dksKey, dksRow, dksColumn, dksInterval)}>Set DKS</button>{" "}
-          <button className="quiet" type="button" disabled={status === 'reading'}
-            onClick={() => onWriteDks(dksKey, null, 0, dksInterval)}>Clear assignment</button>{" "}
-          (DKS confirms only the command byte; the device never serialises the trigger key. Clear assignment sends the same table-0x02 record and also clears an FN or media record)
+          <button className="quiet" type="button" disabled={writingBlocked}
+            onClick={() => onWriteDks(advancedAssignmentKeyIndex, dksRow, dksColumn, dksInterval)}>Set DKS</button>{" "}
+          <button className="quiet" type="button" disabled={writingBlocked}
+            onClick={() => onWriteDks(advancedAssignmentKeyIndex, null, 0, dksInterval)}>Clear assignment</button>{" "}
+          (selects layer 3; checks the DKS command and interval on page 0x13, not the trigger. Clear can reset a plain binding or remove a DKS, FN, or media assignment; it refuses macro and unknown types.)
         </div>
         <div className="muted">
-          <span>FN / Media record</span>{" "}
-          <select aria-label="FN or media record index" value={typeKey} disabled={status === 'reading'}
-            onChange={event => setTypeKey(Number(event.target.value))}>
-            {Array.from({ length: 70 }, (_, index) => <option key={index} value={index}>{index}</option>)}
-          </select>{" "}
+          <span>FN / Media record {advancedAssignmentKeyIndex} (layer 3)</span>{" "}
           <label>type{" "}
             <input type="number" aria-label="Media type" min={0} max={255} value={mediaType}
               disabled={status === 'reading'} onChange={event => setMediaType(Number(event.target.value))} />
@@ -399,21 +401,21 @@ export function LiveSnapshot({
             <input type="number" aria-label="Media index" min={0} max={255} value={mediaIndex}
               disabled={status === 'reading'} onChange={event => setMediaIndex(Number(event.target.value))} />
           </label>{" "}
-          <button className="quiet" type="button" disabled={status === 'reading'}
-            onClick={() => onWriteType(typeKey, 'fn', mediaType, mediaIndex)}>Set FN</button>{" "}
-          <button className="quiet" type="button" disabled={status === 'reading'}
-            onClick={() => onWriteType(typeKey, 'media', mediaType, mediaIndex)}>Set media</button>{" "}
-          (writes page 0x13 and confirms only the values that changed; the exact offsets differ per key, so nothing is computed)
+          <button className="quiet" type="button" disabled={writingBlocked}
+            onClick={() => onWriteType(advancedAssignmentKeyIndex, 'fn', mediaType, mediaIndex)}>Set FN</button>{" "}
+          <button className="quiet" type="button" disabled={writingBlocked}
+            onClick={() => onWriteType(advancedAssignmentKeyIndex, 'media', mediaType, mediaIndex)}>Set media</button>{" "}
+          (selects layer 3 and checks the type and any media payload on page 0x13)
         </div>
         <div className="muted">
           <span>Counter-strafe</span>{" "}
-          <button className="quiet" type="button" disabled={status === 'reading'}
+          <button className="quiet" type="button" disabled={writingBlocked}
             onClick={() => onWriteMode('off')}>Off</button>{" "}
-          <button className="quiet" type="button" disabled={status === 'reading'}
+          <button className="quiet" type="button" disabled={writingBlocked}
             onClick={() => onWriteMode('wasdDks')}>WASD DKS</button>{" "}
-          <button className="quiet" type="button" disabled={status === 'reading'}
+          <button className="quiet" type="button" disabled={writingBlocked}
             onClick={() => onWriteMode('snap')}>SNAP</button>{" "}
-          (one immediate mode frame; page 0x13 must report the new state or nothing is claimed)
+          (selects layer 3, sends one mode frame, and checks the known markers on page 0x13, not physical key behavior)
         </div>
         {remap && <p className="status" role="status">{remap}</p>}
         {pageCrcs && pageCrcs.length > 0 && <p className="muted">Page checksums (read-only, opaque device values):{" "}

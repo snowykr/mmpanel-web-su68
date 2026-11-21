@@ -1,19 +1,9 @@
 import { frameJ2w68Output } from './decode_j2w68.ts';
 
-// A remap record as observed on firmware 1.5.7. `keyIndex` is the record slot the
-// device addresses through payload byte 4 and equals the 1-based key number, so
-// key 21 (row 2, column 6) lives in block 21. `row`/`column` are the target key
-// coordinates; `mode` 1 stores a binding and 0 is not decoded. Every other
-// payload byte is zero exactly as the stock client sends it.
+// Payload byte 4 identifies the source record. Row and column identify its
+// target, not a byte offset. The live writer permits only measured mappings.
 export type RemapBinding = { keyIndex: number; row: number; column: number; mode: 0 | 1 };
 
-export const remapRecordStride = 44;
-export const remapRecordBase = 4;
-
-// Records are packed per key and their field offsets are not constant: key 5 kept
-// its (row, column) pair at +1/+2 while key 21 kept it at 909/910 with its mode
-// byte at 913. Address a binding by key index and target only, and verify a write
-// by diffing the page for the pair the device actually stored.
 export function encodeJ2w68RemapRecord({ keyIndex, row, column, mode }: RemapBinding) {
   if (!Number.isInteger(keyIndex) || keyIndex < 0 || keyIndex > 69) throw new RangeError('Invalid remap record index');
   if (!Number.isInteger(row) || row < 1 || row > 5) throw new RangeError('Invalid remap target row');
@@ -32,8 +22,7 @@ export function encodeJ2w68RemapRecord({ keyIndex, row, column, mode }: RemapBin
 }
 
 // The stock save is one session: begin, one record, end. The device sends no
-// acknowledgement even when the record lands, so the caller must re-read page
-// 0x13 to judge the result.
+// acknowledgement even when the record lands; read the selected layer's page.
 export function encodeJ2w68RemapSession(binding: RemapBinding) {
   const begin = frameJ2w68Output(Uint8Array.of(0x08, 0xe1));
   const record = encodeJ2w68RemapRecord(binding);
@@ -118,21 +107,22 @@ export function encodeJ2w68MediaRecord({ keyIndex, mediaType, mediaIndex }: Medi
   return frameJ2w68Output(logical);
 }
 
-// FN and media are confirmed by the values the write left behind, because the
-// packed layout puts each key's fields at its own offsets. A field that already
-// held the requested value cannot appear in the diff, so the check accepts a
-// subset but requires the command's own type value to be present.
+export const key5TypeOffset = 220;
+
+// These are measured offsets for key 5 on Programming page 0x13, not a stride.
+// Check final field values even if a field already held the requested value.
 export function readTypeWrite(before: Uint8Array, after: Uint8Array, expectedValues: number[]) {
   const command = expectedValues[0];
-  const expected = [...expectedValues].sort((a, b) => a - b);
+  const fields = command === fnCommand ? [key5TypeOffset] : command === mediaCommand ? [key5TypeOffset, 222, 223] : [];
   const changed = bodyDiff(before, after);
-  const values = changed.map(index => after[index]).sort((a, b) => a - b);
-  const applied = values.includes(command) && values.every(value => expected.includes(value));
-  return { applied, changed, values, expected };
+  const values = changed.map(index => after[index]);
+  const applied = before.length === after.length && changed.length > 0 &&
+    fields.length === expectedValues.length && fields.every((offset, i) => after[offset] === expectedValues[i]) &&
+    changed.every(offset => fields.includes(offset));
+  return { applied, changed, values };
 }
 
-// The counter-strafe segment is an immediate global mode, not a per-key record:
-// the stock client sends one bare record that carries only a table selector,
+// For the counter-strafe controls the stock client sends one bare table selector,
 // with no begin/end wrapper and no payload. The three selectors match the stock
 // command enum — WASD_DKS_ON, WASD_DKS_SNAP_OFF, SNAP_TAB_ON — and each was
 // replayed on firmware 1.5.7 with a page diff:
@@ -141,8 +131,7 @@ export function readTypeWrite(before: Uint8Array, after: Uint8Array, expectedVal
 //   0x0b sets page[1328] to 0x05
 //   0x0a returns all three to 0x00
 //
-// Because the selector is the whole message, this is the one mode this client
-// can set *and* read back.
+// These are readback markers, not physical counter-strafe behavior tests.
 export const modeOffTable = 0x0a;
 export const wasdDksTable = 0x09;
 export const snapOnTable = 0x0b;
@@ -172,13 +161,14 @@ export function encodeJ2w68ModeFrame(mode: CounterStrakeMode) {
 export function readModeWrite(before: Uint8Array, after: Uint8Array, mode: CounterStrakeMode) {
   const changed = bodyDiff(before, after);
   const expected = counterStrakeValues[mode];
-  const applied = changed.length > 0 && changed.every(index => after[index] === expected);
+  const fields = mode === 'snap' ? [1328] : [732, 1328, 1372];
+  const applied = before.length === after.length && changed.length > 0 &&
+    fields.every(offset => after[offset] === expected) && changed.every(offset => fields.includes(offset));
   return { applied, changed, expected };
 }
 
-// The mode byte is a fixed position in the live key table. Unlike the packed
-// per-key records, this offset is global and was confirmed by toggling all three
-// modes, so it is safe to read directly after any page 0x13 read.
+// Decode the marker only on the page used by the layer-3 mode verifier.
+// Offset 1328 on layer 1 also changed during a macro write.
 export const modePageSelector = 0x13;
 export const modeOffset = 1328;
 
@@ -205,26 +195,26 @@ export function bodyDiff(before: Uint8Array, after: Uint8Array) {
 // Clearing is one table-0x02 record for every assignment family. What it leaves
 // behind depends on what was there: a DKS record loses its command byte, while a
 // plain binding has its row and column returned to the key's defaults. So the
-// verdict is that the clear changed something and left no command byte behind,
-// and the caller reports the offsets instead of a computed address.
+// readback must show the observed transition at the key-5 fields only.
 export function readAssignmentClear(before: Uint8Array, after: Uint8Array) {
   const changed = bodyDiff(before, after);
-  const commandBytes = new Set([0x02, 0x03, 0x04]);
-  const applied = changed.length > 0 && changed.every(index => !commandBytes.has(after[index]));
+  const wasCommand = [fnCommand, mediaCommand, dksCommand].includes(before[key5TypeOffset]);
+  const clearedType = wasCommand && changed.length === 1 && changed[0] === key5TypeOffset;
+  const defaultPair = before[key5TypeOffset] === 0 && after[225] === 1 && after[226] === 5 &&
+    changed.length > 0 && changed.every(i => i === 225 || i === 226);
+  const applied = before.length === after.length && after[key5TypeOffset] === 0 && (clearedType || defaultPair);
   return { applied, changed };
 }
 
 // A DKS write is confirmed when the page's only content change is the command
 // byte, optionally plus the interval byte when the pulse length was changed too.
-// The offset is discovered from the diff because the packed layout has no address
-// formula, and the trigger itself never appears in the page at all.
+// These fields do not identify the trigger or confirm playback behavior.
 export function readDksWrite(before: Uint8Array, after: Uint8Array, expectedCommand: number, interval?: number) {
   const changed = bodyDiff(before, after);
-  const allowed = new Set<number>([expectedCommand]);
-  if (interval !== undefined) allowed.add(interval);
-  const typeOffset = changed.find(index => after[index] === expectedCommand) ?? null;
-  const unexpected = changed.filter(index => !allowed.has(after[index]));
-  const applied = typeOffset !== null && unexpected.length === 0;
+  const typeOffset = after[key5TypeOffset] === expectedCommand ? key5TypeOffset : null;
+  const unexpected = changed.filter(index => index !== key5TypeOffset && !(index === 262 && interval !== undefined));
+  const applied = before.length === after.length && changed.length > 0 && typeOffset !== null &&
+    (interval === undefined || after[262] === interval) && unexpected.length === 0;
   return { applied, typeOffset, changed, unexpected };
 }
 
@@ -235,29 +225,21 @@ export function remapPageDiff(before: Uint8Array, after: Uint8Array) {
   return changed;
 }
 
-// Locate the requested pair at an offset that the write actually moved. Because
-// the packed layout differs per key, the offset is discovered from the diff and
-// never computed from the key index.
-export function readRemapWrite(before: Uint8Array, after: Uint8Array, binding: RemapBinding) {
-  const changed = remapPageDiff(before, after);
-  const touched = new Set(changed);
-  for (const offset of changed) {
-    for (const candidate of [offset, offset - 1]) {
-      if (candidate < 0 || candidate + 1 >= after.length) continue;
-      if (!touched.has(candidate) && !touched.has(candidate + 1)) continue;
-      if (after[candidate] === binding.row && after[candidate + 1] === binding.column) {
-        return { applied: true, offset: candidate, changed };
-      }
-    }
-  }
-  return { applied: false, offset: null as number | null, changed };
+// Allow only key/page pairs with an observed binding location and no known
+// collateral write. In particular, the key-21 run also changed a side entry.
+export function remapPairOffset(selector: number, keyIndex: number): number | null {
+  if (keyIndex === 5 && [0x02, 0x04, 0x13].includes(selector)) return 225;
+  if (keyIndex === 6 && selector === 0x02) return 269;
+  return null;
 }
 
-// The binding that must be replayed if a write is not confirmed. It comes from
-// the same offsets the diff reported, so it is the value the device actually held.
-export function previousRemapBinding(before: Uint8Array, offset: number, keyIndex: number): RemapBinding | null {
-  if (offset < 0 || offset + 1 >= before.length) return null;
-  return { keyIndex, row: before[offset], column: before[offset + 1], mode: 1 };
+export function readRemapWrite(before: Uint8Array, after: Uint8Array, binding: RemapBinding, selector: number) {
+  const offset = remapPairOffset(selector, binding.keyIndex);
+  const changed = bodyDiff(before, after);
+  const applied = before.length === after.length && offset !== null &&
+    after[offset] === binding.row && after[offset + 1] === binding.column &&
+    changed.length > 0 && changed.every(i => i === offset || i === offset + 1);
+  return { applied, offset, changed };
 }
 
 // The key table has three layers and each layer is a different page: layer 1 is
@@ -354,6 +336,6 @@ export function readLightWrite(before: Uint8Array, after: Uint8Array, index: num
   // Page 0x06 keeps its index in byte 0, so this page has no leading token to
   // skip; every offset on it is content.
   const changed = remapPageDiff(before, after);
-  const applied = changed.length > 0 && readLightEffect(after) === index;
+  const applied = before.length === after.length && changed.length === 1 && changed[0] === 0 && readLightEffect(after) === index;
   return { applied, changed, before: readLightEffect(before), after: readLightEffect(after) };
 }

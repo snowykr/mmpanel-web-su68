@@ -6,7 +6,7 @@ Record verified findings in this order:
 
 1. **Device matching:** Record VID/PID, USB interface, usage page and usage for the target collection, and report IDs and directions. Record OS inventory and Chrome visibility separately.
 2. **Read commands:** Record the capture hash and frame numbers, device and firmware revisions, transfer type, report ID, whether the ID byte is included, payload length, request/response pairing, and evidence that the command is read-only. Compare repeated captures and values shown by MMPanel. Leave unverified bytes and units unspecified.
-3. **Browser verification:** Match only verified devices and implement `connect`, `disconnect`, `getDeviceInfo`, and `readConfig`. Allow only independently verified reads and validated per-key AP/RT transactions; do not add a raw hex editor or arbitrary report transmission. Test pure decoders with sanitized real responses, including wrong IDs, invalid lengths, and truncated responses. Display actual device responses and export JSON locally only.
+3. **Browser verification:** Match only verified devices and implement `connect`, `disconnect`, `getDeviceInfo`, and `readConfig`. Allow only independently verified reads and the scoped write transactions documented below; do not add a raw hex editor or arbitrary report transmission. Test pure decoders with sanitized real responses, including wrong IDs, invalid lengths, and truncated responses. Display actual device responses and export JSON locally only.
 
 The connected SU68 enumerated as `2233:0061` on macOS. [The interface inventory](USB_HID_INVENTORY.md#physical-observations) maps interface 2 to Report `0x04` and interface 3 to Report `0x05`, each with 20-byte input and output payloads. The [Ego Browser metadata probe](USB_HID_INVENTORY.md#browser-observations) exposed both reports after the user selected the SU68. The [MMPanel 4.64 device table and regular J2W68 callback](MMPanel_STATIC_ANALYSIS.md#su68-device-routing) point to interface 2 for this VID/PID, making Report `0x04` the settings candidate. Windows report I/O on `MI_02` is confirmed for the version query below. The role of `0x05` is not established.
 
@@ -86,25 +86,23 @@ OUT 08 e1                                        write begin
 OUT 08 03 01 00 00 00 00 05 00 00 03 05 00 00 00 00 01 00 00 00   5 -> G
 OUT 08 03 01 00 00 00 00 05 00 00 03 06 00 00 00 00 01 00 00 00   5 -> H
 IN  00 c8 00 c9 ...                             ack
-OUT 08 c8 00 <crc32>                             new bank CRC
+OUT 08 c8 00 <4-byte value>                      stock-supplied token
 OUT 08 e2                                        write end
-OUT 08 03 02 00 00 00 00 05 00 00 00 ...         second page, unchanged by this edit
+OUT 08 03 02 00 00 00 00 05 00 00 00 ...         table-0x02 record
 OUT 08 c8 00 ea ad 4c 74
 OUT 08 f2
 OUT 08 e2 ff
 ```
 
-Byte 4 of the 17-byte payload carries the edited key's index (`0x05` for the key labelled `5`), byte 8 carries the target key id (`0x05`=G, `0x06`=H, `0x01`=A in a separate session), and byte 3 took `0x00` and `0x02` in two sessions, which is most consistent with a layer selector than with a row index. These are observed correlations, not a decoded record schema.
+Byte 4 of the 17-byte payload carries the edited record index (`0x05` for the key labelled `5`), and byte 8 carries the target column (`0x05` for `G`, `0x06` for `H`, and `0x01` for `A` in a separate session). Byte 3 took `0x00` and `0x02` in two stock sessions; its role is not established by that comparison. The verified layer selection uses a [separate frame](#the-three-layers-are-three-pages).
 
-The save is CRC-guarded end to end: the host first sends `08 c8 02 <expected crc>`, and a client that cannot reproduce that value cannot produce an accepted write. An earlier reading of this capture said the value was the checksum read at startup; the full-session capture below disproves that, because MMPanel sent `08 c8 02 c0fb1c1f` immediately after reading `0xc1 = 0xdf908cca`. Reproducing the guard is the current blocker, and the evidence says it is not a content hash:
+An early interpretation treated `08 c8 02 <value>` as a mandatory guard. The [full-session capture](#full-startup-capture-and-the-unresolved-guard-value) shows that its value was not the checksum just read at startup, and the independent remap below succeeded without a `c8` frame.
 
-The startup read of a page is a fragment stream of the form `08 00 <op> <total:LE16> <index:LE16> <len> <data>`; the observed pages are `0x02` and `0x13` (401 × 8 B each, identical bodies), `0x06` (19 × 2 B), `0x07` (63 × 6 B), `0x09` (9 × 10 B), `0x0d` (19 × 4 B) and `0x18` (38 × 6 B). Assembling every page from a default-state capture and from a capture taken while `5 → G` was active shows **identical bodies for every page**, including `0x02` and `0x13`, while their leading four bytes changed (`e5bbf54c → eaad4c74` for `0x02`, `8c171fcb → b4c0dae0` for `0x13`). Two pages with byte-identical bodies carry different leading values, and `zlib.crc32` of the body matches none of them, so that value is not a hash over the page it precedes. It is a device-side state token over something this client cannot yet read — possibly the logical record set before masking.
-
-Consequence: a remap write cannot be made safe from the evidence in hand. The `03 01` record shape is known, but the guard value, the page that actually stores the binding, and the record stride of the logical table are all still unknown. No host write to this family has been attempted, and the captured PCAPs were deleted after extracting these facts.
+The startup page response is a fragment stream of the form `08 00 <op> <total:LE16> <index:LE16> <len> <data>`. The initial captures included `0x02` and `0x13` (401 × 8 B each), `0x06` (19 × 2 B), `0x07` (63 × 6 B), `0x09` (9 × 10 B), `0x0d` (19 × 4 B) and `0x18` (38 × 6 B). The initial comparison used startup reads from different device states, not immediate reads around the edit. It found unchanged bodies but changed leading values (`e5bbf54c → eaad4c74` for `0x02`, `8c171fcb → b4c0dae0` for `0x13`). `zlib.crc32` of the body matched none of those values. The original scoped PCAPs were deleted after extraction; later before/after reads verified the binding on the selected layer's page.
 
 ### Verified remap write
 
-The Programming save is decoded and reimplemented. One session is three reports and the device answers none of them:
+The tested independent remap used three reports and landed despite receiving no reply:
 
 ```
 OUT 08 e1                                            write begin
@@ -114,11 +112,11 @@ OUT 08 e2                                            write end
 
 The 17 payload bytes are addressed as `d[0..16]` after the `08 03 01` prefix. Only four positions are proven, and every other byte is zero exactly as the stock client sends it:
 
-| Payload byte | Meaning | Page effect |
+| Payload byte | Meaning | Observed effect for key 5 on page `0x13` |
 | --- | --- | --- |
-| `d[4]` | record index | selects `page[4 + 44 * d[4]]` |
-| `d[7]` | target row (1-5) | lands in `page[4 + 44 * d[4] + 1]` |
-| `d[8]` | target column (1-15) | lands in `page[4 + 44 * d[4] + 2]` |
+| `d[4]` | record index | selects key 5 when set to `0x05`; no general offset formula is established |
+| `d[7]` | target row (1–5) | `page[225]` |
+| `d[8]` | target column (1–15; `0` for a modifier slot) | `page[226]` |
 | `d[13]` | mode, `1` for a binding | required for the row/column pair to apply |
 
 Proof on firmware 1.5.7, key 5 on the experimental layer, every step judged by re-reading page `0x13`:
@@ -129,11 +127,11 @@ write J     page[225] = 0x03  page[226] = 0x07     (key 5 -> row 3, column 7)
 write back  page[225] = 0x01  page[226] = 0x05     (restored, page identical to before)
 ```
 
-The write is selective: the record's other bytes are untouched. `page[238] = 0x1e` (an internal delay value) and `page[262..263] = 0x14 0xff` were unchanged by all of these writes, so sending zeros in the unproven payload positions does not clear the rest of the record.
+For this key the writes left the other bytes unchanged, including `page[238] = 0x1e` and `page[262..263] = 0x14 0xff`. This does not establish that other slots leave the same fields untouched.
 
-**The page is not a fixed-stride array.** Repeating the same experiment on key 21 showed the pair at a different offset: the same `mode = 1` record moved `page[910]` (`0x06 → 0x03`) and `page[913]` (`0x00 → 0x01`), not `page[225]`/`page[226]`. Each key owns a packed record whose field offsets depend on which sub-records the key carries, so a client must address a binding by key index and target only, and verify by diffing the page rather than by computing an offset. Two side effects of the key-21 experiment were not reversed by a `mode = 0` write: `page[937]` went `0x02 → 0x01` and `page[938]` went `0x06 → 0x15` (decimal 21, the key index), which looks like a second table recording the edited key. Later `mode = 0` writes moved only the mode byte, so that entry is sticky in this client. MMPanel re-syncs the page from its own state on its next save; the current device content differs from the post-reset baseline by exactly those two bytes.
+The key-5 offsets do not establish a fixed stride. On key 21, the `mode = 1` record changed `page[910]` (`0x06 → 0x03`) and `page[913]` (`0x00 → 0x01`), and also changed `page[937]` from `0x02` to `0x01` and `page[938]` from `0x06` to `0x15` (decimal 21). Subsequent `mode = 0` writes did not reverse the latter pair. A stock save later returned it to `(2, 6)`, the stock row and column for key 21. The pair's meaning is unverified. Key 21 is outside the supported writer scope.
 
-The client implements this as `encodeJ2w68RemapSession` (`tools/encode_j2w68_remap.ts`), `remapJ2w68BindingOnOpenHidDevice` (`tools/read_j2w68_webhid.ts`) and the Studio action **Write remap**. The action reads page `0x13`, sends the session, re-reads the page and looks for the requested `(row, column)` pair at an offset the write actually moved, then replays the bytes the device held before if the write did not land; a page that does not return to its previous content raises instead of reporting success. Nothing here assumes a record stride, because the record layout is packed per key.
+The Studio action **Write remap** uses `encodeJ2w68RemapSession` and `remapJ2w68BindingOnOpenHidDevice`. Its verification scope is key 5 on layers 1/2/3 (`0x02`/`0x04`/`0x13`, offsets `[225,226]`) and key 6 on layer 1 (`0x02`, `[269,270]`). It checks the requested pair at those offsets, not at arbitrary changed bytes. A change outside the expected pair and the page token is not success. An unexpected diff is reported as an unconfirmed write that may have changed the keyboard; no guessed restoration is sent. This is separate from the M1 magnetic editor's layer-checked restoration.
 
 ### A DKS record on the same page family
 
@@ -169,7 +167,7 @@ The DKS target key did not appear anywhere in the page diff. A second save on th
 
 The first reading of page `0x02` was wrong and the later layer experiments replaced it. Writing a verified binding to key 5 while the stock panel had layer 3 selected changed `page[225]` and `page[226]` on `0x13` and left `0x02` byte-identical — but that is because `0x13` is the layer-3 table, not because `0x02` is a stored copy. Selecting layer 1 puts the same record write on `0x02` and selecting layer 2 puts it on `0x04`; see [the three layers are three pages](#the-three-layers-are-three-pages).
 
-Three side effects noticed while reading: the earlier key-21 experiment's stray entry at `page[937..938]` was normalised by the stock client's own save from `(1, 21)` to `(2, 6)` — the row and column of key 21 — so that pair records the last edited key rather than a per-key field. `page[737]`/`page[738]` moved from `00 00` to `02 02`, and `page[13]`/`page[17]` from `00 00` to `01 ff`, during the first save; those four bytes were not reverted by the reset.
+Other changes on `0x13` during the first save were `page[737]`/`page[738]` from `00 00` to `02 02` and `page[13]`/`page[17]` from `00 00` to `01 ff`. The reset did not revert these four bytes.
 
 ### The DKS record, verified end to end
 
@@ -191,7 +189,7 @@ Three writes fixed the field map by diffing the page after each one, with everyt
 | `d[7]`/`d[8]` | — | trigger key row and column, **never serialised** |
 | `d[14]` | `page[262]` for key 5 | pulse length in milliseconds |
 
-Writing interval `0x32` changed `page[262]` from `0x14` to `0x32`; writing `0x14` changed it back. Clearing uses a different table with only the key index set — `08 03 02` followed by sixteen zero bytes — and changes only `page[220]` back to `0x00`, leaving the interval intact. All three writes were made from this client's own frames, without the stock client's `08 c8` guard frame, so that frame is optional for a settings save.
+Writing interval `0x32` changed `page[262]` from `0x14` to `0x32`; writing `0x14` changed it back. Clearing uses `08 03 02` plus 17 payload bytes, with only `d[4]` set to the key index. In this test it changed `page[220]` back to `0x00` and left the interval intact. All three writes succeeded without the stock client's `08 c8` frame.
 
 The behaviour matches the fields exactly. With key 5 assigned trigger `Z` the device injected `z` 0.4 ms after every release of `5` and held it for 18.7–21.1 ms, which tracks the interval; after assigning trigger `X` from this client the injection became `x` for 18.1–19.0 ms; after the clear, releasing `5` injected nothing at all. The assignment also survived an unplug and reconnect, so it is stored in device flash.
 
@@ -217,24 +215,24 @@ Byte 4 is the zero-based layer index. What makes this family matter is that each
 
 A record write lands in whichever table is live, so the same `08 03 01` frame is confirmed on a different page per layer. That also explains the earlier confusion about page `0x02`: it is not a stale copy of `0x13`, it is the layer-1 table, and it only looks idle because the stock panel had layer 3 selected.
 
-The evidence is three write-and-clear pairs with every candidate page read each time:
+The verification runs read the candidate pages after each write:
 
 - layer 1 selected, key 5 written as row 2 / column 3 → only `page[226]` of page `0x02` moved (`05` → `03`), pages `0x04` and `0x13` were byte-identical; the clear restored it.
 - layer 1 selected, key 6 written as row 1 / column 1 → only `page[270]` of page `0x02` moved (`06` → `01`); the clear restored it.
 - layer 2 selected, key 5 written the same way → only `page[226]` of page `0x04` moved; the clear restored it.
 - layer 3 selected, key 5 written the same way → only `page[226]` of page `0x13` moved, which is the behaviour documented below.
 
-Layer selection is not independently readable — no page reports which layer is live — so the only honest confirmation is that the write changed the page that belongs to the layer that was selected, and no other. From this client the sequence is: send the layer frame, read that layer's page, write the record, read the page again, and diff it; a mismatch replays the binding the diff found.
+No known page read independently identifies the active Programming layer. The experiments confirmed layer routing by reading the candidate pages. Studio sends the layer frame, reads the expected page, writes the record, then checks that page again. This confirms the relevant fields on that page; the Studio transaction does not verify that every other page is unchanged.
 
-After restoring, pages `0x02` and `0x13` matched their baselines byte for byte, token included, and the checksum selectors `0xc1`, `0xc2` and `0xc8` (`KEY_M1_CRC`, `KEY_M2_CRC`, `KEY_M3_CRC`) still reported `ce 7e 22 74`, `e2 19 3c 96` and `af ff 07 ba`. Selector `0x14` sits between these pages but does not answer a read, so no fourth table is reachable.
+After the operator's restoration in this test, pages `0x02` and `0x13` matched their baselines byte for byte, token included. Selectors `0xc1`, `0xc2` and `0xc8` still reported `ce 7e 22 74`, `e2 19 3c 96` and `af ff 07 ba`; `0xc8` is the magnetic M2 CRC, not the layer-3 page token. Selector `0x14` did not return a page.
 
 The served page reports the layer in its own words: `Record 5 on layer 1 now targets row 2, column 3 (confirmed by page 0x2 readback).` followed by `Record 5 on layer 1 now targets row 1, column 5 (confirmed by page 0x2 readback).` when the original binding was written back.
 
 ### The per-key type byte and the three record families
 
-A key's Programming assignment is a *type* plus family-specific fields, and the packed per-key layout puts the type byte at a different offset for every key: key 5's type byte is `page[220]`, while key 6's fields sit at `page[264]`, `page[269]`, `page[270]` and `page[273]`. That is why every write is verified by diffing the page instead of computing an address.
+A key's Programming assignment uses a *type* plus family-specific fields. Observed offsets differ by slot: key 5's type is at `page[220]`, while key 6's fields include `page[264]`, `page[269]`, `page[270]` and `page[273]`. The supported writer uses the observed offsets, not a general slot formula.
 
-Three distinct record families were captured from the stock panel in one session — each sent inside an `08 e1` / `08 e2` session, each followed by a `08 c8 00` token write — and then replayed from this client:
+MOD (a binding), FN and media were captured from the stock panel in one session, each using `08 e1`, `08 e2` and a stock `08 c8 00` token frame. These and the separately observed DKS record were independently replayed:
 
 | family | payload | page effect for key 5 |
 | --- | --- | --- |
@@ -243,23 +241,23 @@ Three distinct record families were captured from the stock panel in one session
 | media (type 2) | `d[5]=02`, `d[6]=type`, `d[7]=index` | `page[220]` = `0x02`, `page[222]` = `d[6]`, `page[223]` = `d[7]` |
 | DKS | `d[5]=04`, `d[7]`/`d[8]` = trigger, `d[14]` = ms | `page[220]` = `0x04`, `page[262]` = ms |
 
-Every family clears with the same table-`0x02` record that carries only the key index, and each clear returned the page to its exact previous content, token included.
+The binding, FN, media and DKS controls use the same table-`0x02` clear record, with only the key index set. This result does not extend to [macro clearing and its residue](#macro-transfer-framing-and-layer-1-readback).
 
 The labels come from the operator's own sequence in that captured session, MOD then FN then MEDIA, which is also the order the three set/clear pairs appear in the capture.
 
-Two negative results bound the fields. For FN (type 3), `d[6]` is a constant: writing `0`, `1` and `2` all produced `page[220] = 0x03` and nothing else, so FN has no serialised payload of its own. For media (type 2) the payload is `d[6]` and `d[7]` only: writing `d[6]=4` moved `page[222]` from its baseline `0x01` to `0x04`, and writing `d[7]=5` moved `page[223]` to `0x05`.
+The observed FN (type 3) readback did not distinguish values of `d[6]`: writing `0`, `1` and `2` each produced only `page[220] = 0x03`. For media (type 2), writing `d[6]=4` moved `page[222]` from `0x01` to `0x04`, and writing `d[7]=5` moved `page[223]` to `0x05`.
 
 MOD turned out to be the plain binding family rather than a fourth command: the captured record was `d[5]=00`, `d[7]=04`, `d[8]=00`, `d[13]=01`, which wrote `page[225]=0x04` and `page[226]=0x00`. Replaying it and pressing key 5 made the keyboard send report `01 02 00 …` on the keyboard collection — modifier byte `0x02` (left Shift) with no keycode — so column 0 addresses a modifier slot instead of a physical key. The Studio therefore accepts column 0 in the remap controls, labelled as a modifier slot, and says that only row 4 has been observed there.
 
-Clearing is a single table-`0x02` record for every family, and what it leaves behind depends on what was there: a DKS record loses its command byte, while a binding has its row and column returned to the key's defaults (`225:04->01`, `226:00->05`). The clear verdict is therefore "something changed and no command byte remains", reported with the offsets it touched.
+Studio restricts the DKS, FN, media and shared clear actions to key 5 on explicitly selected layer 3. It reads page `0x13` first and does not send an assignment record if the existing type is a macro or unrecognized. Readback checks the type at `[220]`, media fields at `[222,223]`, and the DKS interval at `[262]` as applicable, rejecting unrelated content changes. The DKS trigger itself is not verified by page readback. The clear checks the known assignment fields, not complete restoration of the page: a DKS clear leaves the interval, while the tested binding clear restores the pair to defaults (`225:04->01`, `226:00->05`).
 
 All three families were replayed from this client and confirmed by readback in the served Studio page: `Record 5: FN applied (page changed at 220 to 0x3)`, then cleared back to zero, then `Record 5: Media applied (page changed at 220, 223 to 0x2, 0x2)`, then cleared again, leaving page `0x13` byte-identical to its pre-test content, token included.
 
-Key 6 behaves differently from key 5 for the same records — a type-3 write there touched `page[264]` and `page[270]` rather than a type byte at the key-5 offsets — so the families are proven for key 5's slot only. Any client that writes them must discover the effect from the diff and treat an unexpected byte as unconfirmed.
+The same type-3 write on key 6 touched `page[264]` and `page[270]` rather than the key-5 fields. That slot is outside the FN writer's supported scope.
 
-### Macro transfer uses its own opcode, captured but not replayed
+### Macro transfer framing and layer 1 readback
 
-Saving a three-step macro on key 5 produced one `08 03 01` record followed by a stream of `08 04` frames, a command family that appears nowhere else in the traffic collected so far:
+Saving a macro entered with MMPanel's on-screen keys and assigned to `5` produced one `08 03 01` record (`d[5] = 0x01`) followed by four `08 04` step frames:
 
 ```
 OUT 08 03 01 | 00 04 00 00 | 05 | 01 | 04 | 00 00 01 1e 00 00 00 00 00 00
@@ -276,9 +274,9 @@ OUT 08 03 02 | 00 00 00 00 | 05 | 00 00 00 00 00 00 00 00 00 00 00 00
 OUT 08 03 01 | 00 00 00 00 | 05 | 10 00 00 00 00 00 00 00 00 00 00 00
 ```
 
-A page diff after that reset shows the reset is partial: the record's type byte and binding returned to their defaults (`page[220] = 0x00`, `page[225]/[226] = 01/05`), but four step records stayed behind at `page[240..256)` — `78 35 00 20`, `88 35 00 20`, `a8 35 00 20`, `b8 35 00 20` where the pre-macro page was all zero. So a macro reset clears the assignment but not the stored steps, and the residue is inert while the type byte stays zero. Any client that later replays a macro record must clear those bytes itself rather than assume the reset did.
+After that stock reset, layer 1's page `0x02` reported the default type and binding (`page[220] = 0x00`, `page[225]/[226] = 01/05`), but `page[240..256)` still held `78 35 00 20`, `88 35 00 20`, `a8 35 00 20`, `b8 35 00 20` where the pre-macro page was all zero. The bytes are not decoded; neither their effect after reset nor a way to restore them was verified.
 
-Only the framing is established by that earlier capture. A second capture recorded a real three-key macro from the physical keyboard — `A`, then `B`, then `C`, with the operator leaving a pause between them — and it decodes cleanly, because the panel's own list showed the same numbers:
+A second stock capture (`macro2-e37.pcap`) recorded `A`, `B` and `C` from the physical keyboard, with a pause between keys. Report `0x01` traffic corroborates those recording inputs; it is not a capture of macro playback:
 
 ```
 08 03 01 00 06 00 00 05 01 06 00 00 01 1e 00 …
@@ -290,37 +288,42 @@ Only the framing is established by that earlier capture. A second capture record
 08 04 01 06 00 05 00 01 05 00 06 00 7c 00 00 00 00 03 04 00
 ```
 
-The panel listed the six steps as `1`, `94 A`, `2345 B`, `156 B` (and, below the fold, `2597 C`, `124 C`). Bytes 12–13 of each `08 04` frame are exactly those numbers little-endian — `01 00`, `5e 00`, `29 09`, `9c 00`, `25 0a`, `7c 00` — so a step carries a delay or hold in milliseconds and the press/release kind sits in byte 19 (`01` then `00`). The only byte that differs between the three keys is byte 17 (`01`, `05`, `03`), which is therefore the key code the protocol uses here; it is not the HID usage, not ASCII, and not the key index the remap family uses.
+The panel listed the six steps as `1`, `94 A`, `2345 B`, `156 B`, `2597 C` and `124 C`. At zero-based offsets in the 20-byte logical `08 04` frame (excluding the HID report ID):
 
-Saving that list changed four things on layer 1's page: `page 0x02[220]` became `0x01` (the type byte for this family, alongside `0x02` media, `0x03` FN and `0x04` DKS), `page 0x02[232]` became the target key, and `page 0x02[240..256)` received four 4-byte groups — `e0 35 00 20`, `f0 35 00 20`, `10 36 00 20`, `20 36 00 20`. Those groups are not the step data: none of `94`, `2345`, `2597` or `156` appears anywhere in the page.
-
-Replaying only the record and step frames from this client gets no reply and changes nothing. The missing piece turned out to be the transaction's bookends: the panel opens a program session with a bare `08 e1` and `08 e2` pair, then sends the record and the steps, then reads the layer's checksum, then closes with `08 e2 ff`. With those bookends the same frames do land, and the page proves it:
-
-| frame set | page `0x02` |
+| Offsets | Observed encoding |
 | --- | --- |
-| `08 e1`, `08 e2`, record, two steps, `08 c1 00`, `08 e2 ff` | `[4]` `0x00`→`0x02`, `[348]` `0x00`→`0x01`, `[360]` `0x00`→`0x02`, four words in the block at `[368..384)` |
+| 12–13 | Little-endian values `01 00`, `5e 00`, `29 09`, `9c 00`, `25 0a`, `7c 00` match the panel's millisecond timings. Playback timing was not measured. |
+| 17–18 | **Column, then row** in the stock layout: `A = 01 03`, `B = 05 04`, `C = 03 04`. The column is zero-based and the row is one-based (`row + 1` from Studio's zero-based matrix). These pairs encode the key in each step, not the assigned key in `d[4]`. |
+| 19 | `01` on the recorded press, `00` on the recorded release. |
 
-Pressing the assigned key afterwards typed the macro, so the write is real in behaviour as well as in the page. Clearing uses the same bookends and a `08 03 02` record with `d[4]` set to the assigned key: that turned `[4]` back to `0x00`, `[348]` back to `0x00` and `[360]` back to `0x00`.
+The stock save set layer 1's `0x02[220]` to `0x01`, changed `0x02[232]` and left `e0 35 00 20`, `f0 35 00 20`, `10 36 00 20`, `20 36 00 20` at `0x02[240..256)`. The step timings `94`, `2345`, `2597` and `156` did not appear verbatim in that page read. The words do not give a known way to reconstruct the macro.
 
-The step frame's key fields are the panel's own matrix coordinates, not HID usages: bytes 17 and 18 are the typed key's column and row **plus one**, which the three recorded letters confirm — `A` is row 3 column 1, `B` is row 4 column 5, `C` is row 4 column 3, and the captured frames carry exactly `(03, 01)`, `(04, 05)` and `(04, 03)`.
+An early independent replay of the record and steps produced no reply and no page diff, both bare and with only the usual `08 e1`/`08 e2` record wrapper. A later independent run on firmware 1.5.7 succeeded by replaying the fuller stock sequence on layer 1. The test verified the following page changes, not which individual surrounding frames are necessary:
 
-The record's assigned-key byte is the panel's own row-major key index: `(row − 1) × 15 + column`, with one-based rows and zero-based columns, which is exactly the order of the 75 `MMPanel.Keyboard.J2W68.key` records in the host cache (`KEY_M1.bin`). The panel sent `5` and `8` for the number-row keys of those names and our own record with `0x1f` (= 31) reached `A`, which is row 3 column 1.
+| Transaction | Page `0x02` readback |
+| --- | --- |
+| `08 e1`, `08 e2`, `08 03 01` record, two `08 04` steps, `08 c1 00`, `08 e2 ff` | `[4]` `0x00` → `0x02`, `[348]` `0x00` → `0x01`, `[360]` `0x00` → `0x02`; four words appeared at `[368..384)`. |
+| Same framing with `08 03 02`, the assignment's `d[4]` set and no steps | `[4]`, `[348]` and `[360]` returned to `0x00`; the words at `[368..384)` remained. |
 
-That index is why no writer ships. A record for key 31 wrote a macro block that reached `page 0x02[1328]` — the same byte a stock `08 03 0b` (SNAP on) writes `0x05` to. The page is a packed structure whose offsets move as macro blocks appear, so the same byte is reached by two unrelated features. The matching clear put `[1328]` back to `0x00` and the device behaved normally afterwards, but until that overlap is understood a macro writer could silently change the counter-strafe mode, which is out of scope for a settings client.
+**Assigned-key index.** Stock saves for number-row `5` and `8` carried `d[4] = 0x05` and `0x08`. Both values equal their column, so these examples cannot distinguish a column or key identifier from the row-major index hypothesis `(row − 1) × 15 + column`. The hypothesis follows the 5 × 15 stock layout and the 75 records in `KEY_M1.bin`; it predicts `0x1f` (31) for `A` at row 3, column 1. Sending `0x1f` changed the page, but no stock save for the physical `A` key or playback test on that key verified the prediction. Do not use this formula as a general macro key map.
 
-A reset or a clear leaves the block bytes behind — `[240..256)` after the first macro, `[368..384)` after the second — which is why a cleared key is not byte-identical to a key that never had a macro. Only the type byte and the key field return to zero.
+**Overlap with SNAP.** In a separate layer-1 experiment, `0x02[1328]` changed `0x00` → `0x05` after SNAP on (`08 03 0b`), `0x05` → `0x01` after a macro write with `d[4] = 0x1f`, and `0x01` → `0x00` after clearing that macro. That is an overlap at the same returned byte, not proof that the macro changed SNAP behavior, that the byte belongs to a particular field, or that offsets shift when macros are added. The [counter-strafe readback](#the-counter-strafe-modes-are-bare-selector-frames) is separately verified on page `0x13`. Clearing did not restore the pre-macro value `0x05` on `0x02`; it is not a byte-for-byte rollback. Studio does not expose a macro writer: general assignment mapping, step readback, and safe restoration are unresolved.
 
-### Macro repeat is panel-local and never reaches the device
+### Macro playback observations and repeat limits
 
-A macro written this way repeats without end while the key is held, and the panel offers two toggles for that — `press hold` and `press repeat` — so the repeat looked like a frame we had not found. It is not.
+After the stock assignment, the operator pressed physical `5` and saw repeating `abc`. In a separate trial after the independent client's replay, the operator observed many `x` characters and explicitly reported that the repetition was not endless. These are playback observations, not a controlled tap-versus-hold comparison or evidence of the default repeat mode. They do not verify the `0x1f` assignment to physical `A`.
 
-Clicking either toggle sends **no frame at all**. In a capture of one panel session, all 179 configuration frames arrive in the first three seconds as the panel synchronises, then nothing is written until the panel closes with `08 e2 ff` at 28 s, even though both toggles were clicked four times in between.
+In `tog-e53.pcap` (SHA-256 prefix `8a0d4c5e108612ea`), an offline scan found 183 data-bearing OUT submissions to endpoint `0x03` of the descriptor-matched SU68 (`2233:0061`): 3 in the first 2 s, 179 in the 2–4 s interval and 1 at close. There was no macro record header. Four `press hold`/`press repeat` clicks without saving produced no observed immediate OUT report; the last gap was 25.94 s before `08 e2 ff` on close at about 28 s. This does not rule out a setting sent on save.
 
-The value is not carried inside the macro either. A macro recorded and saved with `press repeat` off produced a record byte-identical to one saved with it on — `08 03 01 00 04 00 00 07 01 04 00 00 01 1e …`, same `01 1e` at bytes 12 and 13, same step frames. Only the step count and delays differed, because they describe different keys.
+The same OUT filter was used to compare full 20-byte logical macro record headers from three saves. They differed exactly at zero-based offsets 4, 7 and 9:
 
-So the toggle is a panel-side preference with no protocol representation on this firmware. A client can neither read it nor change it, and the device repeats macros by default. That is the second reason the macro family stays documentation: writing one is possible, but writing one that plays a single time is not.
+| Capture | SHA-256 prefix | Byte 4 | Byte 7 (`d[4]`) | Byte 9 | Bytes 12–13 |
+| --- | --- | --- | --- | --- | --- |
+| `macro2-e37.pcap` | `6404ca2abdba7c6b` | `06` | `05` | `06` | `01 1e` |
+| `reset-e43.pcap` | `bb1cd57a0f88c61f` | `02` | `08` | `02` | `01 1e` |
+| `repof-e54.pcap` (repeat off) | `02a80c9709cd7f6f` | `04` | `07` | `04` | `01 1e` |
 
-The first capture of this family had one weakness: the steps were produced by clicking the panel's own on-screen keys, so they could not show how a physically pressed key is encoded. The second capture closes that — every step in it came from a real key press on the keyboard, and the physical presses appear in the same capture as `0x01` report traffic from the device — and the three keys differ only in byte 17.
+Matching bytes 12–13 do not isolate a repeat setting: the assigned key and steps differed, and `press hold` was not controlled. Playback on the repeat-off save and a controlled tap-versus-hold comparison were not tested. Repeat defaults and any protocol fields for the two toggles remain unknown.
 
 ### The backlight preset is one bare frame
 
@@ -351,7 +354,7 @@ Walking the grid in order recovered the whole mapping. Each tile was clicked and
 
 Index 13 belongs to no tile on this firmware. Two presets were confirmed a second time, independently of the walk order — Ripple as 8 and Normal as 2 — which is what validates the alignment; a preset frame sent by hand with only the index changed also moved `page[0x06][0]` to 8 and back.
 
-The Studio now writes each preset by replaying the frame the panel itself sent for that preset, then reading page `0x06` and requiring its byte 0 to hold the index. The served page reported `Backlight preset 8 is applied (page 0x6 index 8).` and then `Backlight preset 22 is applied (page 0x6 index 22).`, and a final page read was byte-identical to the state before the test.
+The Studio writes each preset by replaying the captured frame and reading page `0x06`. The readback check requires byte 0 to hold the requested index and rejects unrelated changes. The served page reported `Backlight preset 8 is applied (page 0x6 index 8).` and then `Backlight preset 22 is applied (page 0x6 index 22).`, and a final page read was byte-identical to the state before the test.
 
 A preset's parameters are not modelled yet, so a write applies the parameters that were captured with that frame rather than whatever the keyboard currently holds. No automatic rollback is attempted on a failed preset write, because restoring a page whose field layout is only partially known would be a blind write.
 
@@ -373,7 +376,7 @@ with every threshold in units of 1/200 mm, so `0.050` is `0x0a` and `0.100` is `
 | raise `Head` to `0.100`, save | `14 00 0a 00 0a 00` | `[292]` `0x0a` → `0x14` |
 | replay `0a 00 0a 00 0a 00` from this client | — | `[292]` `0x14` → `0x0a` |
 
-That last row is the important one: unlike the macro family, this client can send the frame and the device applies it. The device answered each write with a `08 c9` status record, and the page readback is a real verification.
+An independent replay changed the page as shown in the last row. The device answered each write with an `08 c9` status record; the page diff confirms where the value landed.
 
 The slot model is only partly decoded, and two probes show why it cannot be guessed. Writing with the fifth byte set to `2` changed `page 0x19[300]` and `[302]`, while writing with it set to `1` changed `[290]` and `[292]` no matter whether the sixth byte held `1`, `3` or `5`:
 
@@ -399,11 +402,11 @@ The panel's top-left segment is an immediate global mode, not a per-key record: 
 | `08 03 0b 00…` (SNAP) | `page[1328]` → `0x05` |
 | `08 03 0a 00…` (off) | all three → `0x00` |
 
-`page[1328]` is therefore the mode byte, with the observed values `0x00` off, `0x04` WASD DKS and `0x05` SNAP, and `0x0a` is the shared off for both modes. Because the selector is the whole message and the result is serialised, this is the one advanced mode this client can set **and** read back; the Studio shows the mode after any page `0x13` read and offers all three through one control.
+On `0x13`, `[1328]` is a readback indicator for these frames: `0x00` off, `0x04` WASD DKS and `0x05` SNAP. `0x0a` is the shared off frame. Studio selects layer 3 before applying a mode, checks the fields for that mode, and rejects unrelated content changes. This is page readback, not a physical behavior test or proof that offset `[1328]` always denotes the same field on other pages; see the [layer-1 macro experiment](#macro-transfer-framing-and-layer-1-readback).
 
 Verified from this client in the served Studio page against the real device: `Counter-strafe mode is now WASD DKS (page changed at 732, 1328, 1372)`, then `now SNAP (page changed at 1328)`, then `now off (page changed at 732, 1328, 1372)`, leaving page `0x13` byte-identical to its pre-test content.
 
-Two facts about the stock UI matter for operators. These modes apply immediately with no save step, so a client that only models saved records will miss them, and the panel's segment indicator can stay on DKS while another mode is active, so the indicator is not state evidence — `page[1328]` is.
+The stock mode controls send their frame immediately, with no save step. The panel's segment indicator can remain on DKS after another mode is selected, so prefer the verified `0x13` readback over the UI indication.
 
 ### Which selectors answer
 
@@ -425,14 +428,14 @@ Probing every selector from `0x00` to `0x2f` with the stock page request separat
 | `0x18` | 38 | 228 | magnetic calibration |
 | `0x19`, `0x1a`, `0x1b` | 88 | 704 | M1, M2 and M3 settings banks |
 
-That is the whole readable space: no selector outside this table returns a page. Pages `0x02`, `0x04` and `0x13` all hold the same per-key layout because they are the three layers of the key table, not copies of one table; which one a record write reaches depends on the layer selected first, as [the next section](#the-three-layers-are-three-pages) records.
+These are the pages identified in the selector sweep. Pages `0x02`, `0x04` and `0x13` are separate key tables, not copies. Which page a record write reaches depends on the [Programming layer selected first](#the-three-layers-are-three-pages).
 
 ### Configuration page checksums
 
 The four checksum selectors that the stock startup stream reports are directly readable with one request each:
 
 ```
-OUT 08 <c1|c2|c5|c6> 00
+OUT 08 00 <c1|c2|c5|c6> 00
 IN  08 00 <selector> 01 00 01 00 04 <value:LE32>
 ```
 
@@ -447,7 +450,7 @@ Measured on firmware 1.5.7:
 0xc6 = b4c0dae0
 ```
 
-`0xc2` staying fixed while `0xc1` moves is consistent with `0xc1` guarding the settings page that a remap edit changes, but which table each selector covers is still unproven. These values are opaque device-side checksums: no algorithm in this repository reproduces them, and `zlib.crc32` over every assembled page body matches none of them.
+These are opaque tokens: `zlib.crc32` over the assembled page bodies does not reproduce them. [Whole-page reads](#pages-the-stock-client-never-reads-at-startup) match them to page headers but do not establish the token algorithm, the fields it covers, or a compare-and-swap guard.
 
 ### Remap record semantics from the host cache
 
@@ -460,17 +463,17 @@ $.key[5].mod.key_row : 1 -> 3
 $.key[5].mod.mode    : 0 -> 1
 ```
 
-That pins the record. `mod.key_row` and `mod.key_col` are 1-based target coordinates (`G` is row 3, column 5; the key labelled `5` itself is row 1, column 5), and `mod.mode` becomes 1 once a binding exists. Cross-reading the cached fields against the captured 17-byte payload explains every captured byte:
+The host fields `mod.key_row` and `mod.key_col` match target coordinates (`G` is row 3, column 5; the key labelled `5` is row 1, column 5), and `mod.mode` became 1 for the tested binding. The cache and stock payload provide the following correlations:
 
 | Payload byte | Meaning | Evidence |
 | --- | --- | --- |
-| 3 | layer, 0-based (`00` = M1, `02` = M3) | the `A` session carried `02`, the `5` sessions `00` |
-| 4 | source key column | `05` for the key labelled `5` |
+| 3 | unverified | the `A` session carried `02`, the `5` sessions `00` |
+| 4 | source record index | `05` for the key labelled `5` |
 | 7 | target row, 1-based | `03` for `G` and for `A` |
 | 8 | target column, 1-based | `05` for `G`, `06` for `H` |
 | 13 | `mod.mode` | `01` in every bound record |
 
-So the write payload is the `mod_key` record, not a raw key id. This does not by itself unblock the write, because the guard value and the storage page are still unknown.
+The cache comparison corroborates the tested binding fields; it does not identify every byte or establish a firmware layout for other command types.
 
 ### Compare-only guard probe
 
@@ -481,7 +484,7 @@ OUT 08 c8 02 <value>
 IN  00 fe 00 00 00 c8 00 c9 ... ff 00
 ```
 
-The reply is byte-identical for the current `0xc1` value and for a deliberately wrong one, so outside the write sequence that frame is not a validated compare-and-swap verdict. It also produced no state change. No write to this family has been attempted from this repository.
+The reply was byte-identical for the current `0xc1` value and for a deliberately different one, so it is not a compare-and-swap verdict. This probe did not show a state change; the later page-token experiment below did.
 
 ### Full startup capture and the unresolved guard value
 
@@ -506,13 +509,11 @@ OUT 08 f2 00
 OUT 08 e2 ff
 ```
 
-This is the decisive negative result. The `c8 02` payload `0xc0fb1c1f` is **not** the `c1` value it had just read (`0xdf908cca`), and neither value is `zlib.crc32` or `zlib.adler32` of any page body reassembled from this capture (`0x02` 3,208 B, `0x06` 38 B, `0x07` 378 B, `0x09` 90 B, `0x0d` 76 B, `0x13` 3,208 B, `0x18` 228 B). `c1` and `c6` differ by one (`…ca` / `…cb`) while pages `0x02` and `0x13` carry byte-identical bodies, which is impossible for a content hash of either page.
-
-So the guard is host-side state that MMPanel never re-derives from the device, and a remap write still cannot be made verifiable. The sequence also shows that MMPanel sends its close-time frames without a preceding `e1`, which is why they are answered by that fixed frame rather than by a verdict.
+The `c8 02` payload `0xc0fb1c1f` differs from the just-read `c1` value (`0xdf908cca`). Neither value matched `zlib.crc32` or `zlib.adler32` of any page body reassembled in this capture (`0x02` 3,208 B, `0x06` 38 B, `0x07` 378 B, `0x09` 90 B, `0x0d` 76 B, `0x13` 3,208 B, `0x18` 228 B). MMPanel sent these close-time frames without a preceding `e1`; the fixed reply does not explain where MMPanel got the value or what `f2` does.
 
 ### Pages the stock client never reads at startup
 
-The read frame `08 00 <selector> 00` also answers selectors that MMPanel never asks for during startup. A read-only enumeration (`[Su68PageCrcProbe]::RunEnumerate`) found three more pages, one reply delivered late, which is why the enumeration reads stale frames:
+The read frame `08 00 <selector> 00` also answers selectors not requested in the observed stock startup. An early read-only enumeration (`[Su68PageCrcProbe]::RunEnumerate`) returned these observations, including a late reply whose selector attribution was not reliable:
 
 ```
 0x04  401 fragments, data begins e2 19 3c 96   -> token is the c2 value (0x963c19e2)
@@ -520,7 +521,7 @@ The read frame `08 00 <selector> 00` also answers selectors that MMPanel never a
 0x08    1 fragment of 12 bytes: 54 56 55 09 00 00 01 00 ff 00 ff 00  (token is c5)
 ```
 
-So the checksum selectors map to page selectors: `0xc1 -> 0x02`, `0xc2 -> 0x04`, `0xc5 -> 0x08`, `0xc6 -> 0x13`. Pages `0x04` and `0x05` are not part of the startup read set. `0x05` never answered a whole-page read (the client now reports that instead of hanging) and no capture shows the stock client requesting it, so it is not exposed as an action; `0x04` reads 401 fragments and its first four bytes are `c2`.
+Whole-page reads later confirmed the token mapping `0xc1 -> 0x02`, `0xc2 -> 0x04`, `0xc5 -> 0x08`, `0xc6 -> 0x13`. The apparent `0x05` fragment did not reproduce in a whole-page read and does not establish a readable page.
 
 Reading a whole 401-fragment page from the probe fails at the second write with `ERROR_INVALID_PARAMETER`, so `RunReadPage` is only usable for pages small enough to finish inside one probe call; the browser client has the working path, `readJ2w68Page` (`tools/read_j2w68.ts`) behind the Studio actions **Read page 0x02 / 0x04 / 0x08 / 0x13** and `readOwnedSu68Page`.
 
@@ -536,11 +537,11 @@ That path is hardware-verified end to end on 1.5.7 through the served Studio pag
 | Read device info | `1.5.7` | — |
 | Read M1 snapshot | 75 records | — |
 
-Each page body begins with its own checksum in little-endian, so the token/checksum pair confirms the same bytes travel through both selector families. Page `0x05` was listed as a candidate but never answered: the read now fails after 60 s with an explicit message instead of hanging, and the button is gone because no capture ever showed the stock client requesting that page.
+Each of the four confirmed page reads begins with the same four bytes returned by its token query, interpreted little-endian. `0x05` is not exposed as a Studio read action.
 
-A write session answers with status frames the client does not consume (`00 c8 00 c9` in the stock capture), so the remap writer runs in a channel that tolerates unsolicited frames while the page reads before and after it stay strict. Without that split the second write aborted the whole session with `Unexpected or duplicate SU68 input report`.
+The stock write session can produce unsolicited status frames (`00 c8 00 c9` in the capture). The remap writer tolerates unsolicited frames during the write, while its before/after page reads stay strict. Without that split the second write aborted the whole session with `Unexpected or duplicate SU68 input report`.
 
-### The live remap table is page `0x13`
+### Layer 3 remap readback on page `0x13`
 
 Reading the same page before and after a `5 → G` → `5 → H` change isolates it completely. Page `0x13` differs in five bytes: the four-byte token and one body byte.
 
@@ -551,9 +552,7 @@ page 0x02  body unchanged, token changed
 page 0x07, 0x09, 0x0d  unchanged
 ```
 
-Offset 225/226 is a `(row, column)` pair and matches the host cache exactly (`mod.key_row = 3`, `mod.key_col = 6` after the change). The body is preceded by a four-byte token, and that token is the same value the `c6` selector returns: `08 00 c6 00` answered `c0 fb 1c 1f`, which is byte-identical to the first four bytes of the page. Page `0x02` still carries the same 3,204-byte body but its token changed on its own, so the token is a per-page version value rather than a content hash of the bytes the device streams.
-
-This finally gives a readback target for a remap write: after a write the client can re-read page `0x13` and require that exactly the intended `(row, column)` bytes changed. The write frame itself is still the captured `08 03 01 <17 bytes>` family followed by `08 c8 02 <token>`, and the token that must accompany it is still not computable from the page, so the write stays unverified and unimplemented.
+Offsets 225/226 match the host cache's `(row, column)` for key 5 (`mod.key_row = 3`, `mod.key_col = 6` after the change). The four-byte token matches the reply to `08 00 c6 00` (`c0 fb 1c 1f`). Page `0x02`'s token changed even though its 3,204-byte body did not. Thus a token change alone is not evidence of a remap. The [verified write](#verified-remap-write) reads back the observed key fields and does not use `08 c8 02`.
 
 ### Write frames proven on hardware
 
@@ -572,7 +571,7 @@ A first controlled write experiment on the remap page established these facts. T
                        page must be re-read to judge the result.
 ```
 
-An all-current-values "idempotent" record (each of the 16 data bytes set to the value already stored) produced **no page change**, which is the strongest available evidence that the record frame is accepted and applied rather than dropped.
+A record constructed to reproduce the current values produced no page change. That does not distinguish an accepted idempotent write from a dropped frame.
 
 The 17-byte payload is not a flat field list. A byte-by-byte sweep set exactly one data byte at a time with `d[13] = 0` and recorded every page byte that moved:
 
@@ -588,9 +587,7 @@ The 17-byte payload is not a flat field list. A byte-by-byte sweep set exactly o
 | `d[14]` | `page[18]` |
 | `d[15]` | `page[19]` |
 
-`d[0]`, `d[3]`, `d[5]`, `d[9]`, `d[10]`, `d[11]`, `d[12]` and `d[16]` never changed a byte, and an all-zero payload is a clean no-op that restores the page. The base offset is not constant (`d[1]`/`d[2]` land at index + 3, `d[7]`/`d[8]` at index + 6, `d[13..15]` at index + 4) and `d[6]` moves two bytes, so a single-byte sweep proves which positions participate but not an address formula: the parse depends on earlier bytes and on the mode. The `mode = 1` writer uses only the four positions proven for it (`d[4]`, `d[7]`, `d[8]`, `d[13]`).
-
-The eight unmapped positions stay unmapped on purpose. Each blind write to page `0x13` risks leaving entries this client cannot revert (the key-21 experiment left `page[937]`/`page[938]` set, which MMPanel only normalises on its next save), so the correct next step is a stock capture of a save on a key that carries DKS or program data, not more sweeps.
+Varying `d[0]`, `d[3]`, `d[5]`, `d[9]`, `d[10]`, `d[11]`, `d[12]` or `d[16]` did not change a byte in this sweep. An all-zero payload returned the swept values to baseline in that run; it is not a general no-op or a safe restoration. The `mode = 0` sweep neither establishes a page address formula nor rules out effects of these bytes in other command types. The `mode = 1` writer uses only the four positions verified for it (`d[4]`, `d[7]`, `d[8]`, `d[13]`).
 
 No magnetic setting, AP/RT value, or unselected profile was touched: only page `0x13` changed, and MMPanel's own `reset` + save on the affected key normalised its binding byte (`page[225]=3, page[226]=6` became `1, 5`). One byte (`page[17] = 0xff`) was left over by a partial restore and MMPanel did not normalise it; sending the same record with `d[13] = 0` wrote it back to `0x00`, and the page then matched the post-reset page except for that repaired byte. A remap write is therefore now
 
@@ -598,9 +595,9 @@ No magnetic setting, AP/RT value, or unselected profile was touched: only page `
 * **readback: proven** — a page re-read is a valid success check;
 * **payload layout: `mode = 1` decoded** — `d[4]` is the record index, `d[7]`/`d[8]` the target row/column and `d[13]` the mode byte, which is what the verified single-record writer uses (see *Verified remap write*). `mode = 0` records are not decoded and no other position is claimed.
 
-The same capture binds the two large pages to their selectors: page `0x02` begins `ca 8c 90 df` and page `0x13` begins `cb 8c 90 df`, which are exactly the `c1` and `c6` values. A later single-session read of all four pages settles the relationship: page `0x02` starts with `cbaf7ba3`, `0x04` with `963c19e2`, `0x08` with `09555654` and `0x13` with `ac1507c7`, byte-reversed matches of `c1`, `c2`, `c5` and `c6` read in that same session. The value is therefore each page's own identifier, not a hash of the body in any form tested (`crc32`, `crc32` with the selector folded in, `adler32`, zeroed header), and the earlier "identical bodies, different token" observation came from two captures in different device states. The remaining pages do not begin with a token at all: their first four bytes are ordinary data (`0x06` starts `02 0d ff ff`).
+In the earlier capture, `0x02` began `ca 8c 90 df` and `0x13` began `cb 8c 90 df`, matching `c1` and `c6`. The later single-session [whole-page reads](#pages-the-stock-client-never-reads-at-startup) match the headers of `0x02`, `0x04`, `0x08` and `0x13` to `c1`, `c2`, `c5` and `c6`. No tested `crc32` or `adler32` variant reproduced those tokens. Not every page starts with a token: page `0x06` starts with preset and settings data (`02 0d ff ff` in this capture).
 
-One more consequence for the write family: the captured save used `08 c8 00 <value>` for the new checksum and `08 f2` to apply, while this close sequence used `08 c8 02 <value>` followed by the same `f2`. The two arguments of `c8` are therefore still not conclusively separated into compare and write.
+The stock save included `08 c8 00 <value>` and `08 f2`; the close sequence included `08 c8 02 <value>` and `08 f2`. These captures do not determine the roles of both `c8` variants or whether `f2` commits anything.
 
 ### The keyboard collection has no analog depth
 
@@ -629,12 +626,12 @@ Studio targets desktop Chromium with a viewport of at least 1280 × 720 CSS pixe
   npm --prefix demo run dev
   ```
 
-  Open <http://127.0.0.1:5173/> and select **Continue in test mode** to enter Studio without hardware. **Request HID permission** filters Chrome’s chooser to `2233:0061` and Consumer usage page `0x0c`. Studio enters **Device workspace** only when a returned device exposes a `0x0c/0x00` collection with 20-byte input and output reports, both using ID `0x04`. This is a descriptor match, not a settings session. The separate **Read M1 snapshot** action reuses an unambiguous existing grant (otherwise showing the chooser), opens the settings interface, runs the verified read prefix, shows 75 raw matrix records only after a complete response, and closes it. **Disconnect** aborts pending I/O; there is no automatic retry. The live per-key editor applies only the verified AP/RT record fields with fresh-state checking, ACK, full readback, and one restoration attempt on failure. A stock-labelled key map shows the live raw actuation value per key, a host-only profile library stores snapshots in this browser, and a Debug view lists the masked 20-byte transcript of the current session. It sends no firmware update, calibration-start or reset command. The controls below it remain an independent demo draft. Reload returns to onboarding. Build with `npm --prefix demo run build`; serve `demo/dist/` as a separate static site. Use HTTPS for deployment and localhost for development.
+  Open <http://127.0.0.1:5173/> and select **Continue in test mode** to enter Studio without hardware. **Request HID permission** filters Chrome’s chooser to `2233:0061` and Consumer usage page `0x0c`. Studio enters **Device workspace** only when a returned device exposes a `0x0c/0x00` collection with 20-byte input and output reports, both using ID `0x04`. This is a descriptor match, not a settings session. The separate **Read M1 snapshot** action reuses an unambiguous existing grant (otherwise showing the chooser), opens the settings interface, runs the verified read prefix, shows 75 raw matrix records only after a complete response, and closes it. **Disconnect** aborts pending I/O; there is no automatic retry. The live per-key editor applies only the verified AP/RT record fields with fresh-state checking, ACK, full readback, and one restoration attempt on failure. A stock-labelled key map shows the live raw actuation value per key, a host-only profile library stores snapshots in this browser, and a Debug view lists the masked 20-byte transcript of the current session. It sends no firmware update, calibration-start or reset command. The [Programming controls](#verified-remap-write) use separate scoped transactions for supported remap, FN, media, DKS, clear, counter-strafe and preset writes. The demo draft is independent and never sends those reports. Reload returns to onboarding. Build with `npm --prefix demo run build`; serve `demo/dist/` as a separate static site. Use HTTPS for deployment and localhost for development.
 - **Do not port the Windows EXE to WebAssembly.** The WPF UI, SetupAPI, Windows HID bindings, and runtime bootstrap are host-specific. WebAssembly would still need browser host calls for WebHID permission and I/O; it cannot make a protected collection available. Revisit WASM only for an existing portable codec worth reusing or an independently measured CPU bottleneck. Firmware changes are separate from this browser design.
 
 ## Feature coverage
 
-Public references: [MonstarGear product listing](https://www.monstargear.co.kr/1655/?idx=1198), [MonstarGear MMPanel notice](https://www.monstargear.co.kr/257/?bmode=view&idx=57926609), and [DPQP's SU68 review and specs](https://dpqp.jp/keyboard/everglide-su68). MMPanel 4.64 contains multiple board namespaces. The [static type declarations](MMPanel_STATIC_ANALYSIS.md#feature-declarations) identify application features, but do not establish which are reached through the matched J2W68 path on hardware. The following table describes only the separate illustrative draft controls, which do not write to the device. The verified live M1 AP/RT panel is described above.
+Public references: [MonstarGear product listing](https://www.monstargear.co.kr/1655/?idx=1198), [MonstarGear MMPanel notice](https://www.monstargear.co.kr/257/?bmode=view&idx=57926609), and [DPQP's SU68 review and specs](https://dpqp.jp/keyboard/everglide-su68). MMPanel 4.64 contains multiple board namespaces. The [static type declarations](MMPanel_STATIC_ANALYSIS.md#feature-declarations) identify application features, but do not establish which are reached through the matched J2W68 path on hardware. The following table describes only the illustrative draft controls, which do not write to the device. Live [magnetic editing](#observed-single-record-edit-and-restoration) and [Programming writes](#observed-remap-write-programming-tab) use separate controls.
 
 | Feature | Evidence | Studio preview |
 | --- | --- | --- |
@@ -642,7 +639,7 @@ Public references: [MonstarGear product listing](https://www.monstargear.co.kr/1
 | LED | SU68 backlight and case lighting are documented; MMPanel declares multiple lighting views | Live keyboard visualization with effect, color, brightness, and animation speed. Effects are not asserted to match firmware options or zones. |
 | Response speed | DPQP reports Beast/Eye modes and an 8 kHz polling specification | Choose a response mode locally. Balanced is a studio option; mode encodings and any configurable polling rates are unknown. |
 | Key custom and Fn | MMPanel full-key, Fn, and media view-model declarations | Edit Base and Fn bindings, including media keys. Fn inheritance is a studio convention until verified. |
-| Advanced functions | DPQP lists SOCD support; MonstarGear lists macro capability; MMPanel declares DKS and combo views | Draft one SOCD key pair, per-key DKS action slots, and macro steps. No playback or device writes. Combo handling and exact semantics are unverified. |
+| Advanced functions | DPQP lists SOCD support; MonstarGear lists macro capability; MMPanel declares DKS and combo views. [Macro writes and clears](#macro-transfer-framing-and-layer-1-readback) have scoped readback evidence; the operator also observed [playback in two trials](#macro-playback-observations-and-repeat-limits). | Draft one SOCD key pair, per-key DKS action slots, and macro steps. No draft playback or device writes. Combo handling and macro repeat semantics remain unverified. |
 | Presets | MMPanel/SU68 device slot count, preset formats, and persistence are unverified | Built-in studio profiles, named session snapshots, and JSON draft export. |
 | Calibration | MonstarGear's MMPanel notice explicitly calls for calibration after an initial firmware update | Manual key checklist only. No sensor data, calibration command, or firmware action. |
 

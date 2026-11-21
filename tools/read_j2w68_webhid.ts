@@ -1,5 +1,5 @@
 import { readJ2w68M1, readJ2w68Page, readJ2w68PageCrc, readJ2w68Version, type J2w68Trace, type J2w68Bank } from './read_j2w68.ts';
-import { bodyDiff, dksCommand, encodeJ2w68LayerFrame, layerPage, lightEffect, lightPageSelector, readLightWrite, fnCommand, mediaCommand, encodeJ2w68DksClearRecord, encodeJ2w68DksRecord, encodeJ2w68DksSession, encodeJ2w68RemapSession, encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, previousRemapBinding, readDksWrite, readModeWrite, readRemapWrite, readAssignmentClear, readCounterStrakeMode, readTypeWrite, remapPageDiff, type DksAssignment, type DksClear, type CounterStrakeMode, type FnAssignment, type J2w68Layer, type MediaAssignment, type RemapBinding } from './encode_j2w68_remap.ts';
+import { dksCommand, encodeJ2w68LayerFrame, layerPage, lightEffect, lightPageSelector, readLightWrite, fnCommand, mediaCommand, encodeJ2w68DksClearRecord, encodeJ2w68DksRecord, encodeJ2w68DksSession, encodeJ2w68RemapSession, encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, key5TypeOffset, modeOffset, remapPairOffset, readDksWrite, readModeWrite, readRemapWrite, readAssignmentClear, readCounterStrakeMode, readTypeWrite, type DksAssignment, type DksClear, type CounterStrakeMode, type FnAssignment, type J2w68Layer, type MediaAssignment, type RemapBinding } from './encode_j2w68_remap.ts';
 import { frameJ2w68Output, type J2w68PageCrcOpcode } from './decode_j2w68.ts';
 
 interface OpenHidDevice extends EventTarget {
@@ -14,8 +14,22 @@ interface InputReport extends Event {
 
 type SessionOptions = { trace?: J2w68Trace };
 
-// Page 0x13 holds the live remap table on firmware 1.5.7.
-const remapPageSelector = 0x13;
+// Advanced assignment readback is only mapped for record 5 on layer 3.
+export const advancedAssignmentKeyIndex = 5;
+const advancedLayer = 3;
+const advancedPageSelector = layerPage(advancedLayer);
+
+function requireAdvancedAssignmentKey(keyIndex: number) {
+  if (keyIndex !== advancedAssignmentKeyIndex) throw new RangeError('Advanced assignments are only supported for record 5 on layer 3.');
+}
+
+function requireAdvancedAssignmentPreimage(bytes: Uint8Array, lastOffset: number) {
+  if (bytes.length <= lastOffset) throw new Error('Page 0x13 is too short to verify the assignment; no assignment record was sent.');
+  const type = bytes[key5TypeOffset];
+  if (type !== 0 && type !== mediaCommand && type !== fnCommand && type !== dksCommand) {
+    throw new Error('Record 5 on layer 3 has a macro or unknown assignment type; no assignment record was sent.');
+  }
+}
 
 function waitUntilAbortedOrDone<T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
   signal.throwIfAborted();
@@ -143,8 +157,8 @@ export async function writeJ2w68LightOnOpenHidDevice(
 
 // Layer selection is one bare frame with no begin/end wrapper. The device answers
 // with status frames the client does not use, so the channel tolerates them. It is
-// not verifiable on its own: the proof is that the record written next changes the
-// page that belongs to the selected layer and no other.
+// not verifiable on its own: the remap that follows checks for the expected
+// change on the page that belongs to the requested layer.
 export async function selectJ2w68LayerOnOpenHidDevice(
   device: OpenHidDevice, layer: J2w68Layer, signal?: AbortSignal, { trace }: SessionOptions = {},
 ) {
@@ -158,52 +172,43 @@ export async function selectJ2w68LayerOnOpenHidDevice(
 
 // A remap save is a three-frame session that the device answers with status frames
 // the client does not use, so the write runs in a channel that tolerates them and
-// the page reads run in strict channels. Success is judged only by re-reading page
-// 0x13 and diffing it; a write that does not land is replayed with the bytes the
-// device actually held.
+// the page reads run in strict channels. Verification compares the selected
+// layer's page before and after the write. A mismatch never triggers a replay.
 export async function remapJ2w68BindingOnOpenHidDevice(
   device: OpenHidDevice, binding: RemapBinding, signal?: AbortSignal,
-  { trace, layer }: SessionOptions & { layer?: J2w68Layer } = {},
+  { trace, layer = 3 }: SessionOptions & { layer?: J2w68Layer } = {},
 ) {
-  const randomTail = () => crypto.getRandomValues(new Uint8Array(19));
-  const selector = layer === undefined ? remapPageSelector : layerPage(layer);
-  const readPage = () => withReportChannel(device, signal, (transport, session) =>
-    readJ2w68Page(transport, selector, { signal: session, trace, randomTail }));
-  if (layer !== undefined) await selectJ2w68LayerOnOpenHidDevice(device, layer, signal, { trace });
-  const write = (value: RemapBinding) => withReportChannel(device, signal, async (transport, session) => {
-    for (const frame of encodeJ2w68RemapSession(value)) {
+  const selector = layerPage(layer);
+  const offset = remapPairOffset(selector, binding.keyIndex);
+  if (offset === null) throw new RangeError(`Remap record ${binding.keyIndex} is not supported on layer ${layer}.`);
+  if (binding.mode !== 1) throw new RangeError('Only mode 1 remap writes are supported.');
+  const frames = encodeJ2w68RemapSession(binding);
+  const readPage = () => readJ2w68PageOnOpenHidDevice(device, selector, signal, { trace });
+  await selectJ2w68LayerOnOpenHidDevice(device, layer, signal, { trace });
+  const before = await readPage();
+  if (before.bytes.length <= offset + 1) throw new Error('Remap page is too short to check the target pair; no remap record was sent.');
+  await withReportChannel(device, signal, async (transport, session) => {
+    for (const frame of frames) {
       trace?.('tx', frame.data);
       await transport.send(frame.reportId, frame.data, session, false);
     }
   }, { tolerateUnsolicited: true });
-
-  const before = await readPage();
-  await write(binding);
   const after = await readPage();
-  const result = readRemapWrite(before.bytes, after.bytes, binding);
-  if (result.applied) return { applied: true, restored: false, page: after.bytes, changed: result.changed };
-  if (result.changed.length === 0) return { applied: false, restored: false, page: after.bytes, changed: result.changed };
-  const previous = previousRemapBinding(before.bytes, result.changed[0], binding.keyIndex);
-  if (!previous) throw new Error('Remap write was not confirmed and no previous binding could be recovered');
-  await write(previous);
-  const restored = await readPage();
-  if (bodyDiff(before.bytes, restored.bytes).length !== 0) {
-    throw new Error('Remap write was not confirmed and the previous binding could not be restored');
+  const { applied, changed } = readRemapWrite(before.bytes, after.bytes, binding, selector);
+  if (before.bytes.length !== after.bytes.length || (!applied && changed.length > 0)) {
+    throw new Error(`Remap write was not confirmed: page 0x${selector.toString(16)} changed unexpectedly. The keyboard may have changed; no second write was sent.`);
   }
-  return { applied: false, restored: true, page: restored.bytes, changed: [] as number[] };
+  return { applied, page: after.bytes, changed };
 }
 
-// A DKS assignment is the same three-frame session with a command-type record.
-// Success is the page's only content change being the command byte (plus the
-// interval byte when the pulse length changed). The trigger key is never
-// serialised, so a write cannot be undone from the page: clearing is the only
-// recovery this client can perform, and it is the stock client's own clear frame.
+// A DKS assignment is a three-frame session with a command-type record. A
+// readback can check the command and interval but cannot verify the trigger.
+// Clear is a separate action, not a way to restore an earlier assignment.
 export async function writeJ2w68DksOnOpenHidDevice(
   device: OpenHidDevice, request: DksAssignment | DksClear, signal?: AbortSignal, { trace }: SessionOptions = {},
 ) {
-  const randomTail = () => crypto.getRandomValues(new Uint8Array(19));
-  const readPage = () => withReportChannel(device, signal, (transport, session) =>
-    readJ2w68Page(transport, remapPageSelector, { signal: session, trace, randomTail }));
+  requireAdvancedAssignmentKey(request.keyIndex);
+  const readPage = () => readJ2w68PageOnOpenHidDevice(device, advancedPageSelector, signal, { trace });
   const isClear = !('row' in request);
   const record = isClear ? encodeJ2w68DksClearRecord(request) : encodeJ2w68DksRecord(request);
   const write = () => withReportChannel(device, signal, async (transport, session) => {
@@ -213,7 +218,9 @@ export async function writeJ2w68DksOnOpenHidDevice(
     }
   }, { tolerateUnsolicited: true });
 
+  await selectJ2w68LayerOnOpenHidDevice(device, advancedLayer, signal, { trace });
   const before = await readPage();
+  requireAdvancedAssignmentPreimage(before.bytes, isClear ? 226 : 262);
   await write();
   const after = await readPage();
   if (isClear) {
@@ -230,16 +237,14 @@ export async function writeJ2w68DksOnOpenHidDevice(
   };
 }
 
-// FN and media share the DKS session shape. Their state is the per-key type
-// byte plus, for media, two payload bytes, so a write is confirmed by the values
-// that appeared and never by a computed offset.
+// FN and media share the DKS session shape. Readback checks the mapped type
+// byte for record 5 and, for media, the two mapped payload bytes.
 export async function writeJ2w68TypeOnOpenHidDevice(
   device: OpenHidDevice, request: FnAssignment | MediaAssignment, kind: 'fn' | 'media',
   signal?: AbortSignal, { trace }: SessionOptions = {},
 ) {
-  const randomTail = () => crypto.getRandomValues(new Uint8Array(19));
-  const readPage = () => withReportChannel(device, signal, (transport, session) =>
-    readJ2w68Page(transport, remapPageSelector, { signal: session, trace, randomTail }));
+  requireAdvancedAssignmentKey(request.keyIndex);
+  const readPage = () => readJ2w68PageOnOpenHidDevice(device, advancedPageSelector, signal, { trace });
   const record = kind === 'fn' ? encodeJ2w68FnRecord(request) : encodeJ2w68MediaRecord(request as MediaAssignment);
   const write = () => withReportChannel(device, signal, async (transport, session) => {
     for (const frame of encodeJ2w68DksSession(record)) {
@@ -249,7 +254,9 @@ export async function writeJ2w68TypeOnOpenHidDevice(
     await new Promise(resolve => setTimeout(resolve, 300));
   }, { tolerateUnsolicited: true });
 
+  await selectJ2w68LayerOnOpenHidDevice(device, advancedLayer, signal, { trace });
   const before = await readPage();
+  requireAdvancedAssignmentPreimage(before.bytes, kind === 'fn' ? key5TypeOffset : 223);
   await write();
   const after = await readPage();
   const expected = kind === 'fn' ? [fnCommand] : [mediaCommand, (request as MediaAssignment).mediaType, (request as MediaAssignment).mediaIndex];
@@ -259,16 +266,14 @@ export async function writeJ2w68TypeOnOpenHidDevice(
 
 // The counter-strafe segment is the one mode this client can both set and read
 // back: the stock client sends one bare table-selector frame, and the device
-// serialises the result into page 0x13. Success is every changed byte holding
-// the requested value; anything else is reported instead of assumed.
+// serialises the result into page 0x13. Readback checks the known fields
+// for the requested mode and rejects collateral content changes.
 export async function writeJ2w68ModeOnOpenHidDevice(
   device: OpenHidDevice, mode: CounterStrakeMode, signal?: AbortSignal, { trace }: SessionOptions = {},
 ) {
-  const randomTail = () => crypto.getRandomValues(new Uint8Array(19));
-  const readPage = () => withReportChannel(device, signal, (transport, session) =>
-    readJ2w68Page(transport, remapPageSelector, { signal: session, trace, randomTail }));
+  const frame = encodeJ2w68ModeFrame(mode);
+  const readPage = () => readJ2w68PageOnOpenHidDevice(device, advancedPageSelector, signal, { trace });
   const write = () => withReportChannel(device, signal, async (transport, session) => {
-    const frame = encodeJ2w68ModeFrame(mode);
     trace?.('tx', frame.data);
     await transport.send(frame.reportId, frame.data, session, false);
     // The device answers this frame with a status report. Closing the channel
@@ -277,7 +282,14 @@ export async function writeJ2w68ModeOnOpenHidDevice(
     await new Promise(resolve => setTimeout(resolve, 300));
   }, { tolerateUnsolicited: true });
 
+  await selectJ2w68LayerOnOpenHidDevice(device, advancedLayer, signal, { trace });
   const before = await readPage();
+  if (before.bytes.length <= (mode === 'snap' ? modeOffset : 1372)) {
+    throw new Error('Page 0x13 is too short to verify the requested mode; no mode frame was sent.');
+  }
+  if (readCounterStrakeMode(advancedPageSelector, before.bytes) === 'unknown') {
+    throw new Error('Page 0x13 has an unrecognized counter-strafe marker; no mode frame was sent.');
+  }
   await write();
   const after = await readPage();
   const result = readModeWrite(before.bytes, after.bytes, mode);

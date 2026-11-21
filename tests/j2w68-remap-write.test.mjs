@@ -7,9 +7,8 @@ import { encodeJ2w68FnRecord, encodeJ2w68LayerFrame, lightEffect, lightEffects, 
 const txMask = Buffer.from('8e96ce6af272994858612758e89a7f0195eeed2f', 'hex');
 const rxMask = Buffer.from('6a6d64663f2ef0430a41ea8f2bfce0e7d5527ba5', 'hex');
 
-// Minimal SU68 that serves page 0x13 as a fragment stream and applies a record
-// only when `accept` is true, so the writer's verify and restore paths can be
-// driven deterministically.
+// Minimal SU68 serving the three layer pages as fragment streams. Reads do not
+// select a layer; any accepted record affects the currently selected page.
 class Hid extends EventTarget {
   opened = true;
   fragments;
@@ -20,9 +19,11 @@ class Hid extends EventTarget {
   pending = null;
   emitted = 0;
   accept;
-  offsetRow = 0;
-  mutated = false;
-  constructor(accept, fragments = 20, fragmentBytes = 12) {
+  selectedPage = 0x13;
+  columnDrift = 0;
+  remapSideEffect = null;
+  rewriteToken = false;
+  constructor(accept, fragments = 24, fragmentBytes = 12) {
     super(); this.accept = accept; this.fragments = fragments; this.fragmentBytes = fragmentBytes;
     this.page = new Uint8Array(fragments * fragmentBytes);
     this.pages = new Map([[0x02, new Uint8Array(fragments * fragmentBytes)],
@@ -42,38 +43,43 @@ class Hid extends EventTarget {
     if (logical[0] === 0x04) { this.emit(); return Promise.resolve(); }
     if (logical[0] === 0x08 && logical[1] === 0x02 && logical[2] === 0x05) {
       this.layerSend = logical;
-      this.reading = [0x02, 0x04, 0x13][logical[4]];
+      this.selectedPage = [0x02, 0x04, 0x13][logical[4]];
       return Promise.resolve();
     }
     if (logical[0] === 0x08 && logical[1] === 0x03) {
-      const payload = logical.slice(3, 20);
-      this.pending = {
-        table: logical[2], keyIndex: payload[4], command: payload[5], row: payload[7],
-        column: payload[8], mode: payload[13], interval: payload[14],
-        typeByte: payload[6], indexByte: payload[7],
-      };
-      if ((logical[2] === 0x09 || logical[2] === 0x0a || logical[2] === 0x0b) && this.accept) {
-        this.page[1328] = logical[2] === 0x0b ? 0x05 : logical[2] === 0x09 ? 0x04 : 0x00;
-        if (logical[2] === 0x09) { this.page[732] = 0x04; this.page[1372] = 0x04; }
-        if (logical[2] === 0x0a) { this.page[732] = 0x00; this.page[1372] = 0x00; }
+      const table = logical[2];
+      if (table === 0x09 || table === 0x0a || table === 0x0b) {
+        if (this.accept) {
+          const target = this.pages.get(this.selectedPage);
+          target[1328] = table === 0x0b ? 0x05 : table === 0x09 ? 0x04 : 0x00;
+          if (table !== 0x0b) target[732] = target[1372] = target[1328];
+        }
+      } else {
+        const payload = logical.slice(3, 20);
+        this.pending = {
+          table, keyIndex: payload[4], command: payload[5], row: payload[7],
+          column: payload[8], interval: payload[14], typeByte: payload[6], indexByte: payload[7],
+        };
       }
       return Promise.resolve();
     }
     if (logical[0] === 0x08 && logical[1] === 0xe2 && this.pending) {
       if (this.accept) {
-        const target = this.pages.get(this.reading) ?? this.page;
-        const { table, command, keyIndex, row, column, interval } = this.pending;
-        const drift = this.mutated ? 0 : this.offsetRow;
-        this.mutated = true;
-        void keyIndex;
-        if (table === 0x0b) target[1328] = 0x05;
-        else if (table === 0x0a) { target[1328] = 0x00; }
-        else if (command === 0x03) target[220] = 0x03;
-        else if (command === 0x02) { target[220] = 0x02; target[222] = this.pending.typeByte; target[223] = this.pending.indexByte; }
-        else if (table === 0x0a) target[1328] = 0x00;
-        else if (table === 0x02) target[220] = 0;
-        else if (command === 0x04) target[220] = 0x04;
-        else if (command === 0) { target[225] = row + drift; target[226] = column; }
+        const target = this.pages.get(this.selectedPage);
+        const { table, command, keyIndex, row, column, interval, typeByte, indexByte } = this.pending;
+        if (table === 0x02) {
+          if (target[220] === 0) { target[225] = 1; target[226] = 5; }
+          target[220] = 0;
+        } else if (command === 0x03) target[220] = 0x03;
+        else if (command === 0x02) { target[220] = 0x02; target[222] = typeByte; target[223] = indexByte; }
+        else if (command === 0x04) { target[220] = 0x04; target[262] = interval; }
+        else if (command === 0) {
+          const offset = keyIndex === 6 ? 269 : 225;
+          target[offset] = row;
+          target[offset + 1] = column + this.columnDrift;
+          if (this.rewriteToken) target[0]++;
+          if (this.remapSideEffect) target[this.remapSideEffect[0]] = this.remapSideEffect[1];
+        }
       }
       this.pending = null;
     }
@@ -100,58 +106,76 @@ class Hid extends EventTarget {
   }
 }
 
-test('reports a confirmed remap write after re-reading the page', async () => {
+const settingsFrames = hid => hid.sends.filter(([head, command]) => head === 0x08 && [0xe1, 0x03, 0xe2].includes(command));
+
+test('selects layer 3 by default and confirms the remap pair after re-reading its page', async () => {
   const hid = new Hid(true);
+  hid.selectedPage = 0x02;
   hid.page[225] = 1;
   hid.page[226] = 5;
   const result = await remapJ2w68BindingOnOpenHidDevice(hid,
     { keyIndex: 5, row: 3, column: 7, mode: 1 }, undefined);
   assert.equal(result.applied, true);
-  assert.equal(result.restored, false);
-  assert.equal(result.page[225], 3);
-  const session = hid.sends.filter(logical => logical[0] === 0x08 && logical[1] === 0xe1);
-  assert.equal(session.length, 1);
+  assert.deepEqual(result.changed, [225, 226]);
+  assert.deepEqual(result.page.slice(225, 227), Uint8Array.of(3, 7));
+  assert.deepEqual(hid.sends[0].slice(0, 5), [0x08, 0x02, 0x05, 0x00, 0x02]);
+  assert.deepEqual(settingsFrames(hid).map(frame => frame[1]), [0xe1, 0x03, 0xe2]);
+  assert.equal(hid.pages.get(0x02)[225], 0);
   assert.equal(hid.listeners, 0);
 });
 
-test('reports an unapplied write without claiming a restore when nothing changed', async () => {
+test('reports an unconfirmed write when page content did not change', async () => {
   const hid = new Hid(false);
   hid.page[225] = 1;
   hid.page[226] = 5;
   const result = await remapJ2w68BindingOnOpenHidDevice(hid,
     { keyIndex: 5, row: 3, column: 7, mode: 1 }, undefined);
   assert.equal(result.applied, false);
-  assert.equal(result.restored, false);
   assert.deepEqual(result.changed, []);
   const records = hid.sends.filter(logical => logical[0] === 0x08 && logical[1] === 0x03);
   assert.equal(records.length, 1, 'no restoration is attempted when the page did not move');
   assert.equal(hid.listeners, 0);
 });
 
-test('restores the previous binding when the device stores a different value', async () => {
+test('does not confirm a token-only remap change or send a second record', async () => {
   const hid = new Hid(true);
-  hid.offsetRow = 1;
-  hid.page[225] = 1;
-  hid.page[226] = 5;
+  hid.rewriteToken = true;
+  hid.page.set([3, 7], 225);
   const result = await remapJ2w68BindingOnOpenHidDevice(hid,
-    { keyIndex: 5, row: 3, column: 7, mode: 1 }, undefined);
+    { keyIndex: 5, row: 3, column: 7, mode: 1 });
   assert.equal(result.applied, false);
-  assert.equal(result.restored, true);
-  const records = hid.sends.filter(logical => logical[0] === 0x08 && logical[1] === 0x03);
-  assert.equal(records.length, 2, 'the requested record and the restoration record');
-  assert.equal(records[0][3 + 7], 3);
-  assert.equal(records[1][3 + 7], 1, 'restoration replays the previous row');
-  assert.equal(records[1][3 + 8], 5, 'restoration replays the previous column');
+  assert.deepEqual(result.changed, []);
+  assert.equal(result.page[0], 1);
+  assert.deepEqual(settingsFrames(hid).map(frame => frame[1]), [0xe1, 0x03, 0xe2]);
   assert.equal(hid.listeners, 0);
 });
 
-test('writes a DKS assignment and confirms it from the command byte', async () => {
+test('rejects a matching remap pair with an unrelated change without replaying any bytes', async () => {
   const hid = new Hid(true);
+  hid.rewriteToken = true;
+  hid.remapSideEffect = [17, 0x7f];
+  hid.page.set([1, 5], 225);
+  await assert.rejects(remapJ2w68BindingOnOpenHidDevice(hid,
+    { keyIndex: 5, row: 3, column: 7, mode: 1 }),
+  /page 0x13 changed unexpectedly\. The keyboard may have changed; no second write was sent\./);
+  assert.deepEqual(settingsFrames(hid).map(frame => frame[1]), [0xe1, 0x03, 0xe2]);
+  assert.deepEqual(hid.page.slice(225, 227), Uint8Array.of(3, 7));
+  assert.equal(hid.page[17], 0x7f);
+  assert.equal(hid.listeners, 0);
+});
+
+test('selects layer 3 and confirms the DKS command and interval there', async () => {
+  const hid = new Hid(true);
+  hid.selectedPage = 0x02;
   const result = await writeJ2w68DksOnOpenHidDevice(hid, { keyIndex: 5, row: 4, column: 2, interval: 20 }, undefined);
   assert.equal(result.applied, true);
   assert.equal(result.cleared, false);
   assert.equal(result.typeOffset, 220);
   assert.equal(result.page[220], 0x04);
+  assert.equal(result.page[262], 20);
+  assert.deepEqual(result.changed, [220, 262]);
+  assert.deepEqual(hid.sends[0].slice(0, 5), [0x08, 0x02, 0x05, 0x00, 0x02]);
+  assert.equal(hid.pages.get(0x02)[220], 0);
   const records = hid.sends.filter(logical => logical[0] === 0x08 && logical[1] === 0x03);
   assert.equal(records.length, 1);
   assert.equal(records[0][2], 0x01, 'the assignment uses table 0x01');
@@ -164,11 +188,15 @@ test('writes a DKS assignment and confirms it from the command byte', async () =
 
 test('clears a DKS assignment with the table 0x02 frame', async () => {
   const hid = new Hid(true);
+  hid.selectedPage = 0x04;
   hid.page[220] = 0x04;
+  hid.page[262] = 20;
   const result = await writeJ2w68DksOnOpenHidDevice(hid, { keyIndex: 5 }, undefined);
   assert.equal(result.applied, true);
   assert.equal(result.cleared, true);
   assert.equal(result.page[220], 0x00);
+  assert.equal(result.page[262], 20);
+  assert.deepEqual(result.changed, [220]);
   const records = hid.sends.filter(logical => logical[0] === 0x08 && logical[1] === 0x03);
   assert.equal(records.length, 1);
   assert.equal(records[0][2], 0x02, 'the clear uses table 0x02');
@@ -177,8 +205,50 @@ test('clears a DKS assignment with the table 0x02 frame', async () => {
   assert.equal(hid.listeners, 0);
 });
 
+test('checks the plain-binding clear against the default target pair', async () => {
+  const hid = new Hid(true);
+  hid.page.set([4, 0], 225);
+  const result = await writeJ2w68DksOnOpenHidDevice(hid, { keyIndex: 5 });
+  assert.equal(result.cleared, true);
+  assert.deepEqual(result.changed, [225, 226]);
+  assert.deepEqual(result.page.slice(225, 227), Uint8Array.of(1, 5));
+});
+
+const advancedAssignmentWrites = [
+  (hid, keyIndex) => writeJ2w68DksOnOpenHidDevice(hid, { keyIndex, row: 4, column: 2, interval: 20 }),
+  (hid, keyIndex) => writeJ2w68DksOnOpenHidDevice(hid, { keyIndex }),
+  (hid, keyIndex) => writeJ2w68TypeOnOpenHidDevice(hid, { keyIndex }, 'fn'),
+  (hid, keyIndex) => writeJ2w68TypeOnOpenHidDevice(hid, { keyIndex, mediaType: 1, mediaIndex: 2 }, 'media'),
+];
+
+test('rejects advanced assignments to any slot other than record 5 before sending reports', async () => {
+  const hid = new Hid(true);
+  for (const write of advancedAssignmentWrites) await assert.rejects(write(hid, 6), /only supported for record 5/);
+  assert.deepEqual(hid.sends, []);
+});
+
+test('refuses to overwrite or clear a macro or unknown assignment type', async () => {
+  for (const type of [1, 5]) {
+    const hid = new Hid(true);
+    hid.page[220] = type;
+    for (const write of advancedAssignmentWrites) await assert.rejects(write(hid, 5), /macro or unknown assignment type/);
+    assert.deepEqual(settingsFrames(hid), []);
+    assert.equal(hid.page[220], type);
+    assert.equal(hid.listeners, 0);
+  }
+});
+
+test('does not send DKS when the baseline is too short for the interval', async () => {
+  const hid = new Hid(true, 20);
+  await assert.rejects(writeJ2w68DksOnOpenHidDevice(hid,
+    { keyIndex: 5, row: 4, column: 2, interval: 20 }), /too short to verify the assignment/);
+  assert.deepEqual(settingsFrames(hid), []);
+  assert.equal(hid.listeners, 0);
+});
+
 test('flags a DKS page change outside the command and interval bytes', () => {
   const before = new Uint8Array(320);
+  before[262] = 20;
   const after = before.slice();
   after[220] = 0x04;
   after[300] = 0x77;
@@ -199,6 +269,7 @@ test('accepts a DKS write that also updates the interval byte', () => {
 
 test('ignores the page token when judging a DKS write', () => {
   const before = new Uint8Array(320);
+  before[262] = 20;
   const after = before.slice();
   after.set([0xde, 0xad, 0xbe, 0xef], 0);
   after[220] = 0x04;
@@ -213,28 +284,31 @@ test('encodes the counter-strafe modes as one bare table-selector frame', () => 
   assert.deepEqual(frame('wasdDks'), [0x08, 0x03, 0x09, ...Array(17).fill(0)]);
 });
 
-test('turns SNAP on and confirms it from page 0x13', async () => {
+test('selects layer 3 and confirms the SNAP marker on page 0x13', async () => {
   const hid = new Hid(true, 112);
+  hid.selectedPage = 0x02;
   const result = await writeJ2w68ModeOnOpenHidDevice(hid, 'snap', undefined);
   assert.equal(result.applied, true);
   assert.equal(result.state, 'snap');
   assert.deepEqual(result.changed, [1328]);
+  assert.deepEqual(hid.sends[0].slice(0, 5), [0x08, 0x02, 0x05, 0x00, 0x02]);
+  assert.equal(hid.pages.get(0x02)[1328], 0);
   const records = hid.sends.filter(frame => frame[0] === 0x08 && frame[1] === 0x03);
   assert.equal(records.length, 1, 'a SNAP write is a single record frame');
   assert.equal(records[0][2], 0x0b);
 });
 
-test('turns SNAP off and confirms it from page 0x13', async () => {
-  const hid = new Hid(true, 112);
-  hid.page[1328] = 0x05;
+test('checks all three known markers after switching from WASD DKS to off', async () => {
+  const hid = new Hid(true, 120);
+  hid.page[732] = hid.page[1328] = hid.page[1372] = 0x04;
   const result = await writeJ2w68ModeOnOpenHidDevice(hid, 'off', undefined);
   assert.equal(result.applied, true);
   assert.equal(result.state, 'off');
-  assert.deepEqual(result.changed, [1328]);
+  assert.deepEqual(result.changed, [732, 1328, 1372]);
   assert.equal(hid.sends.filter(frame => frame[0] === 0x08 && frame[1] === 0x03)[0][2], 0x0a);
 });
 
-test('reports an unconfirmed mode write without claiming a state', async () => {
+test('reports an unconfirmed mode write and the marker it actually read', async () => {
   const hid = new Hid(false, 112);
   const result = await writeJ2w68ModeOnOpenHidDevice(hid, 'snap', undefined);
   assert.equal(result.applied, false);
@@ -249,7 +323,23 @@ test('confirms WASD DKS from the three bytes it sets', async () => {
   assert.equal(result.state, 'wasdDks');
 });
 
-test('reads the counter-strafe mode only from the live key table', () => {
+test('refuses to set a mode when the existing marker is unknown', async () => {
+  const hid = new Hid(true, 120);
+  hid.page[1328] = 0x07;
+  await assert.rejects(writeJ2w68ModeOnOpenHidDevice(hid, 'snap'), /unrecognized counter-strafe marker/);
+  assert.deepEqual(settingsFrames(hid), []);
+  assert.equal(hid.page[1328], 0x07);
+});
+
+test('does not send Off if the last known marker cannot be read', async () => {
+  const hid = new Hid(true, 112);
+  hid.page[1328] = 0x05;
+  await assert.rejects(writeJ2w68ModeOnOpenHidDevice(hid, 'off'), /too short to verify the requested mode/);
+  assert.deepEqual(settingsFrames(hid), []);
+  assert.equal(hid.page[1328], 0x05);
+});
+
+test('reads the counter-strafe marker only from layer 3', () => {
   const body = new Uint8Array(1400);
   body[1328] = 0x05;
   assert.equal(readCounterStrakeMode(0x13, body), 'snap');
@@ -273,12 +363,15 @@ test('encodes a media record with its two payload bytes', () => {
   assert.deepEqual(on, [0x08, 0x03, 0x01, 0, 0, 0, 0, 5, 0x02, 0x01, 0x02, ...Array(9).fill(0)]);
 });
 
-test('confirms an FN write from the type byte', async () => {
+test('selects layer 3 and confirms an FN write from its type byte', async () => {
   const hid = new Hid(true);
+  hid.selectedPage = 0x04;
   const result = await writeJ2w68TypeOnOpenHidDevice(hid, { keyIndex: 5 }, 'fn', undefined);
   assert.equal(result.applied, true);
   assert.deepEqual(result.changed, [220]);
   assert.equal(hid.page[220], 0x03);
+  assert.deepEqual(hid.sends[0].slice(0, 5), [0x08, 0x02, 0x05, 0x00, 0x02]);
+  assert.equal(hid.pages.get(0x04)[220], 0);
 });
 
 test('confirms a media write from the type and payload bytes', async () => {
@@ -328,28 +421,43 @@ test('selects the layer first and verifies the write on that layer page', async 
   assert.equal(result.applied, true);
   assert.deepEqual(Array.from(hid.layerSend.slice(0, 5)), [0x08, 0x02, 0x05, 0x00, 0x00]);
   const layerOne = hid.pages.get(0x02);
-  assert.equal(layerOne[225], 2, 'layer 1 holds the new target');
-  assert.equal(layerOne[226], 3);
+  assert.equal(layerOne[269], 2, 'layer 1 holds the new target');
+  assert.equal(layerOne[270], 3);
+  assert.deepEqual(result.changed, [269, 270]);
   assert.equal(hid.page[225], 1, 'layer 3 is untouched');
   assert.equal(hid.page[226], 5);
 });
 
-test('restores the previous binding on the selected layer only', async () => {
+test('reports a column-only mismatch on the selected layer without a second write', async () => {
   const hid = new Hid(true);
-  hid.offsetRow = 1;
+  hid.columnDrift = 1;
   const layerTwo = hid.pages.get(0x04);
-  layerTwo[225] = 1;
-  layerTwo[226] = 5;
-  hid.page[225] = 4;
-  hid.page[226] = 2;
-  const result = await remapJ2w68BindingOnOpenHidDevice(hid,
-    { keyIndex: 5, row: 3, column: 7, mode: 1 }, undefined, { layer: 2 });
-  assert.equal(result.applied, false);
-  assert.equal(result.restored, true);
-  assert.equal(layerTwo[225], 1);
-  assert.equal(layerTwo[226], 5);
-  assert.equal(hid.page[225], 4, 'layer 3 is untouched by the restore');
-  assert.deepEqual(Array.from(hid.layerSend.slice(0, 5)), [0x08, 0x02, 0x05, 0x00, 0x01]);
+  layerTwo.set([3, 5], 225);
+  hid.page.set([4, 2], 225);
+  await assert.rejects(remapJ2w68BindingOnOpenHidDevice(hid,
+    { keyIndex: 5, row: 3, column: 7, mode: 1 }, undefined, { layer: 2 }),
+  /page 0x4 changed unexpectedly\. The keyboard may have changed; no second write was sent\./);
+  assert.deepEqual(settingsFrames(hid).map(frame => frame[1]), [0xe1, 0x03, 0xe2]);
+  assert.deepEqual(layerTwo.slice(225, 227), Uint8Array.of(3, 8));
+  assert.deepEqual(hid.page.slice(225, 227), Uint8Array.of(4, 2), 'layer 3 is untouched');
+  assert.deepEqual(hid.layerSend.slice(0, 5), [0x08, 0x02, 0x05, 0x00, 0x01]);
+});
+
+test('rejects unmapped remap slots before sending any reports', async () => {
+  const hid = new Hid(true);
+  for (const [keyIndex, layer] of [[6, 2], [6, 3], [21, 3]]) {
+    await assert.rejects(remapJ2w68BindingOnOpenHidDevice(hid,
+      { keyIndex, row: 3, column: 7, mode: 1 }, undefined, { layer }), /not supported on layer/);
+  }
+  assert.deepEqual(hid.sends, []);
+});
+
+test('does not send a remap record when the baseline page lacks the target pair', async () => {
+  const hid = new Hid(true, 20);
+  await assert.rejects(remapJ2w68BindingOnOpenHidDevice(hid,
+    { keyIndex: 6, row: 3, column: 7, mode: 1 }, undefined, { layer: 1 }), /Remap page is too short/);
+  assert.deepEqual(settingsFrames(hid), []);
+  assert.equal(hid.listeners, 0);
 });
 
 test('carries the preset index the stock panel sent for each backlight tile', () => {
