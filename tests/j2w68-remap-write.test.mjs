@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { remapJ2w68BindingOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68ModeOnOpenHidDevice, writeJ2w68TypeOnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
-import { encodeJ2w68FnRecord, encodeJ2w68LayerFrame, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, layerPage, readCounterStrakeMode, readDksWrite } from '../tools/encode_j2w68_remap.ts';
+import { encodeJ2w68FnRecord, encodeJ2w68LayerFrame, lightEffect, lightEffects, readLightWrite, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, layerPage, readCounterStrakeMode, readDksWrite } from '../tools/encode_j2w68_remap.ts';
 
 
 const txMask = Buffer.from('8e96ce6af272994858612758e89a7f0195eeed2f', 'hex');
@@ -350,4 +350,32 @@ test('restores the previous binding on the selected layer only', async () => {
   assert.equal(layerTwo[226], 5);
   assert.equal(hid.page[225], 4, 'layer 3 is untouched by the restore');
   assert.deepEqual(Array.from(hid.layerSend.slice(0, 5)), [0x08, 0x02, 0x05, 0x00, 0x01]);
+});
+
+test('carries the preset index the stock panel sent for each backlight tile', () => {
+  assert.equal(lightEffects.length, 22);
+  assert.deepEqual(lightEffects.map(effect => effect.index).sort((a, b) => a - b),
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]);
+  assert.equal(lightEffect(8).label, 'Ripple');
+  assert.equal(lightEffect(2).label, 'Normal');
+  assert.throws(() => lightEffect(13), RangeError);
+  for (const effect of lightEffects) {
+    assert.equal(effect.frame.length, 20);
+    assert.deepEqual(effect.frame.slice(0, 3), [0x08, 0x05, effect.index]);
+    assert.equal(effect.frame[19], 0x00);
+  }
+});
+
+test('confirms a backlight preset only when page 0x06 holds the index', () => {
+  const before = Uint8Array.from([0x01, 0x0d, 0xff, 0xff, 0x58, 0x1b]);
+  const after = Uint8Array.from([0x08, 0x0d, 0xff, 0xff, 0x58, 0x1b]);
+  const applied = readLightWrite(before, after, 8);
+  assert.equal(applied.applied, true);
+  assert.equal(applied.before, 1);
+  assert.equal(applied.after, 8);
+  assert.deepEqual(applied.changed, [0]);
+  const wrong = readLightWrite(before, after, 2);
+  assert.equal(wrong.applied, false);
+  const unchanged = readLightWrite(before, before, 8);
+  assert.equal(unchanged.applied, false);
 });

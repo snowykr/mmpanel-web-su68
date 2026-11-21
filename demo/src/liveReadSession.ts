@@ -1,4 +1,4 @@
-import { readJ2w68M1OnOpenHidDevice, readJ2w68PageCrcOnOpenHidDevice, readJ2w68PageOnOpenHidDevice, readJ2w68VersionOnOpenHidDevice, remapJ2w68BindingOnOpenHidDevice, selectJ2w68LayerOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68ModeOnOpenHidDevice, writeJ2w68TypeOnOpenHidDevice } from '../../tools/read_j2w68_webhid.ts';
+import { readJ2w68M1OnOpenHidDevice, readJ2w68PageCrcOnOpenHidDevice, readJ2w68PageOnOpenHidDevice, readJ2w68VersionOnOpenHidDevice, remapJ2w68BindingOnOpenHidDevice, selectJ2w68LayerOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68LightOnOpenHidDevice, writeJ2w68ModeOnOpenHidDevice, writeJ2w68TypeOnOpenHidDevice } from '../../tools/read_j2w68_webhid.ts';
 import type { CounterStrakeMode, DksAssignment, DksClear, FnAssignment, J2w68Layer, MediaAssignment, RemapBinding } from '../../tools/encode_j2w68_remap.ts';
 import { j2w68PageCrcOpcodes } from '../../tools/decode_j2w68.ts';
 import type { J2w68Bank, J2w68Trace } from '../../tools/read_j2w68.ts';
@@ -237,6 +237,18 @@ export async function selectOwnedSu68Layer(
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
   return withOwnedSu68Device(hid, deadline, device, (opened, session) =>
     selectJ2w68LayerOnOpenHidDevice(opened, layer, session, { trace }));
+}
+
+// Applying a backlight preset is one bare frame and is judged on page 0x06.
+export async function setOwnedSu68Light(
+  hid: LiveHid, signal: AbortSignal, index: number, boundBaseline?: LiveSnapshot,
+  { trace }: { trace?: J2w68Trace } = {},
+) {
+  signal.throwIfAborted();
+  const device = boundBaseline === undefined ? await untilAborted(requestSu68Device(hid), signal) : boundDevice(boundBaseline);
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
+  return withOwnedSu68Device(hid, deadline, device, (opened, session) =>
+    writeJ2w68LightOnOpenHidDevice(opened, index, session, { trace }));
 }
 
 // A DKS assignment or clear is the same session with a command-type record, and is

@@ -1,6 +1,6 @@
 import { readJ2w68M1, readJ2w68Page, readJ2w68PageCrc, readJ2w68Version, type J2w68Trace, type J2w68Bank } from './read_j2w68.ts';
-import { bodyDiff, dksCommand, encodeJ2w68LayerFrame, layerPage, fnCommand, mediaCommand, encodeJ2w68DksClearRecord, encodeJ2w68DksRecord, encodeJ2w68DksSession, encodeJ2w68RemapSession, encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, previousRemapBinding, readDksWrite, readModeWrite, readRemapWrite, readAssignmentClear, readCounterStrakeMode, readTypeWrite, remapPageDiff, type DksAssignment, type DksClear, type CounterStrakeMode, type FnAssignment, type J2w68Layer, type MediaAssignment, type RemapBinding } from './encode_j2w68_remap.ts';
-import type { J2w68PageCrcOpcode } from './decode_j2w68.ts';
+import { bodyDiff, dksCommand, encodeJ2w68LayerFrame, layerPage, lightEffect, lightPageSelector, readLightWrite, fnCommand, mediaCommand, encodeJ2w68DksClearRecord, encodeJ2w68DksRecord, encodeJ2w68DksSession, encodeJ2w68RemapSession, encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, previousRemapBinding, readDksWrite, readModeWrite, readRemapWrite, readAssignmentClear, readCounterStrakeMode, readTypeWrite, remapPageDiff, type DksAssignment, type DksClear, type CounterStrakeMode, type FnAssignment, type J2w68Layer, type MediaAssignment, type RemapBinding } from './encode_j2w68_remap.ts';
+import { frameJ2w68Output, type J2w68PageCrcOpcode } from './decode_j2w68.ts';
 
 interface OpenHidDevice extends EventTarget {
   readonly opened: boolean;
@@ -116,6 +116,29 @@ export async function readJ2w68PageCrcOnOpenHidDevice(
 ) {
   return withReportChannel(device, signal, (transport, session) =>
     readJ2w68PageCrc(transport, opcode, { signal: session, trace }));
+}
+
+// A backlight preset is one bare frame that carries the preset index and that
+// preset's parameters, exactly as the stock client sends it. The write is judged
+// only by re-reading page 0x06 and checking its index byte, because every other
+// byte on that page belongs to parameters this client does not model yet.
+export async function writeJ2w68LightOnOpenHidDevice(
+  device: OpenHidDevice, index: number, signal?: AbortSignal, { trace }: SessionOptions = {},
+) {
+  const effect = lightEffect(index);
+  const frame = frameJ2w68Output(Uint8Array.from(effect.frame));
+  const randomTail = () => crypto.getRandomValues(new Uint8Array(19));
+  const readPage = () => withReportChannel(device, signal, (transport, session) =>
+    readJ2w68Page(transport, lightPageSelector, { signal: session, trace, randomTail }));
+  const before = await readPage();
+  await withReportChannel(device, signal, async (transport, session) => {
+    trace?.('tx', frame.data);
+    await transport.send(frame.reportId, frame.data, session, false);
+  }, { tolerateUnsolicited: true });
+  const after = await readPage();
+  const result = readLightWrite(before.bytes, after.bytes, index);
+  return { applied: result.applied, index, before: result.before, after: result.after,
+    page: after.bytes, changed: result.changed };
 }
 
 // Layer selection is one bare frame with no begin/end wrapper. The device answers

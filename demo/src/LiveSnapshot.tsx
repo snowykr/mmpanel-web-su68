@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import { su68Labels, su68Matrix } from './su68Matrix';
-import { layerPage } from '../../tools/encode_j2w68_remap';
+import { layerPage, lightEffects } from '../../tools/encode_j2w68_remap';
 
 const rawFields = [
   { key: 'rtFlag', label: 'RT flag', max: 1 },
@@ -37,6 +37,7 @@ type LiveSnapshotProps = {
   onReadPageCrcs: () => void;
   onReadPage: (selector: number) => void;
   onWriteRemap: (keyIndex: number, row: number, column: number, layer: 1 | 2 | 3) => void;
+  onWriteLight: (index: number) => void;
   onWriteDks: (keyIndex: number, row: number | null, column: number, interval: number) => void;
   onWriteMode: (mode: 'off' | 'wasdDks' | 'snap') => void;
   onWriteType: (keyIndex: number, kind: 'fn' | 'media', mediaType: number, mediaIndex: number) => void;
@@ -272,10 +273,11 @@ function LiveKeyEditor({ status, snapshot, recoveryBaseline, restorePosition, on
 
 export function LiveSnapshot({
   status, error, snapshot, recoveryBaseline, restorePosition, bank, setBank, firmware, pageCrcs, page, remap, trace,
-  onRead, onReadInfo, onReadPageCrcs, onReadPage, onWriteRemap, onWriteDks, onWriteMode, onWriteType, onDisconnect, onApply, onRestore, canRestore,
+  onRead, onReadInfo, onReadPageCrcs, onReadPage, onWriteRemap, onWriteLight, onWriteDks, onWriteMode, onWriteType, onDisconnect, onApply, onRestore, canRestore,
 }: LiveSnapshotProps) {
   const titleId = useId();
   const [remapLayer, setRemapLayer] = useState<1 | 2 | 3>(1);
+  const [lightIndex, setLightIndex] = useState(1);
   const [remapKey, setRemapKey] = useState(0);
   const [remapRow, setRemapRow] = useState(1);
   const [remapColumn, setRemapColumn] = useState(1);
@@ -348,6 +350,16 @@ export function LiveSnapshot({
           <button className="quiet" type="button" disabled={status === 'reading'}
             onClick={() => onWriteRemap(remapKey, remapRow, remapColumn, remapLayer)}>Write remap</button>{" "}
           (selects the layer, writes one record and verifies by reading that layer's page; a mismatch restores the previous binding. Column 0 targets a modifier slot — only row 4 has been observed, as left Shift)
+        </div>
+        <div className="muted">
+          <span>Backlight preset</span>{" "}
+          <select aria-label="Backlight preset" value={lightIndex} disabled={status === 'reading'}
+            onChange={event => setLightIndex(Number(event.target.value))}>
+            {lightEffects.map(effect => <option key={effect.index} value={effect.index}>{effect.label} ({effect.index})</option>)}
+          </select>{" "}
+          <button className="quiet" type="button" disabled={status === 'reading'}
+            onClick={() => onWriteLight(lightIndex)}>Apply preset</button>{" "}
+          (sends the preset frame the stock panel sent and confirms it on page 0x6; preset 13 is not used by any tile)
         </div>
         <div className="muted">
           <span>DKS record</span>{" "}

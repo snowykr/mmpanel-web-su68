@@ -282,6 +282,39 @@ Only the framing is established. The payload bytes of the `08 04` frames are not
 
 One limit matters for anyone reusing this capture: the operator recorded the macro with the panel's own on-screen keys rather than by pressing the physical keyboard. The step payloads are therefore whatever the panel generates for a UI click, and they do not prove how a recorded physical key is encoded. Repeating this capture from physical presses — and a second one with two different keys — is the cheapest way to separate key codes from the timing values, because the bytes left at `page[240..256)` after the reset increase by 16 and 32 between entries and look like per-step timings rather than key codes.
 
+### The backlight preset is one bare frame
+
+The `Back Light` view holds a brightness slider and a grid of 22 preset tiles. Two different things happen there, and only one of them reaches the device:
+
+- **Choosing a preset applies it.** Clicking a tile opens that preset's settings page, and leaving the page sends one bare frame of its own family, with no wrapper:
+
+```
+OUT 08 05 <preset index> 00 <preset parameters …>
+```
+
+  The device stores the index at page `0x06` byte 0. That byte is content, not a token: it is stable across reads and moves exactly when a preset is applied.
+
+- **Dragging the brightness slider does nothing at all.** A capture of a full session in that view contains page reads and no writes — not `08 11`, not `08 05`, nothing. The operator confirmed the keyboard did not change brightness. The same is true of every other control on the preset page (Sensitivity, Style, Direction, Grad Speed, EQ Mode, Gain): the panel never transmits them for this model, so they are inert in this version (1.5.7). Only the preset index was ever written.
+
+Walking the grid in order recovered the whole mapping. Each tile was clicked and its settings page left, and each departure produced one frame:
+
+| preset | index | preset | index | preset | index |
+| --- | --- | --- | --- | --- | --- |
+| EQ | 1 | Ripple | 8 | Bump | 15 |
+| Normal | 2 | Wind | 9 | Wave | 16 |
+| Breath | 3 | Seagull | 10 | Rotation | 17 |
+| Gradient | 4 | Ladder | 11 | Horse | 18 |
+| Stream | 5 | Rain | 12 | Donut | 19 |
+| Star | 6 | Cross | 14 | Love (爱心) | 20 |
+| Roll | 7 | Helix | 23 | MOBA | 21 |
+| | | | | FPS | 22 |
+
+Index 13 belongs to no tile on this firmware. Two presets were confirmed a second time, independently of the walk order — Ripple as 8 and Normal as 2 — which is what validates the alignment; a preset frame sent by hand with only the index changed also moved `page[0x06][0]` to 8 and back.
+
+The Studio now writes each preset by replaying the frame the panel itself sent for that preset, then reading page `0x06` and requiring its byte 0 to hold the index. The served page reported `Backlight preset 8 is applied (page 0x6 index 8).` and then `Backlight preset 22 is applied (page 0x6 index 22).`, and a final page read was byte-identical to the state before the test.
+
+A preset's parameters are not modelled yet, so a write applies the parameters that were captured with that frame rather than whatever the keyboard currently holds. No automatic rollback is attempted on a failed preset write, because restoring a page whose field layout is only partially known would be a blind write.
+
 ### The counter-strafe modes are bare selector frames
 
 The panel's top-left segment is an immediate global mode, not a per-key record: the stock client sends one record that carries only a table selector, with no `08 e1`/`08 e2` wrapper and an otherwise zero payload. The three selectors line up exactly with the stock command enum — `WASD_DKS_ON`, `WASD_DKS_SNAP_OFF`, `SNAP_TAB_ON` — and each was replayed on firmware 1.5.7 with a page diff:
@@ -305,15 +338,15 @@ Probing every selector from `0x00` to `0x2f` with the stock page request separat
 | selector | fragments | bytes | content |
 | --- | --- | --- | --- |
 | `0x00`, `0x01` | 1–2 | 4 | small status values |
-| `0x02` | 401 | 3208 | separate copy of the key table; one body byte differs from `0x13` and live edits do not reach it |
-| `0x04` | 401 | 3208 | large table, not part of the startup read set |
-| `0x06` | 19 | 38 | small table |
+| `0x02` | 401 | 3208 | key table for layer 1 |
+| `0x04` | 401 | 3208 | key table for layer 2 |
+| `0x06` | 19 | 38 | backlight settings; byte 0 is the preset index |
 | `0x07` | 63 | 378 | small table |
 | `0x08` | 51 | 612 | table, not part of the startup read set |
 | `0x09` | 9 | 90 | small table |
 | `0x0d` | 19 | 76 | small table |
 | `0x0f` | 1 | 5 | `04 09 cd 20 ab` |
-| `0x11` | 2 | 12 | light state, `ff ff ff 40 …` |
+| `0x11` | 2 | 12 | light zones and colours, `ff ff ff 40 …` |
 | `0x13` | 401 | 3208 | key table for layer 3 |
 | `0x18` | 38 | 228 | magnetic calibration |
 | `0x19`, `0x1a`, `0x1b` | 88 | 704 | M1, M2 and M3 settings banks |
