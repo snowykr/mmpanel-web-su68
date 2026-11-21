@@ -541,7 +541,7 @@ test('retains exact macro sequence requests and replies independently for all Pr
       { frame: i + 6, index: 1, total: 2, advertisedLength: 3, logicalHex: firstHex(selector) },
       { frame: i + 9, index: 2, total: 2, advertisedLength: 2, logicalHex: finalHex(selector) },
     ],
-    status: 'complete', candidateFullHex: '0102030405060708090a0b0ce1e2', layer1HostCandidate: null,
+    status: 'complete', candidateFullHex: '0102030405060708090a0b0ce1e2', hostLayoutCandidate: null,
   })));
   const names = selectors.map((_, i) => `KEY_M${i + 1}_SEQ_INIT`);
   assert.deepEqual(capture.reports.map(entry => entry.name), [...names, ...names, ...names]);
@@ -597,7 +597,7 @@ test('does not link a stale, incomplete, or contradicted macro descriptor', () =
   }
 });
 
-test('decodes field-wise layer-one macro data only from an exact write-free capture pair', () => {
+test('decodes field-wise macro data only from exact same-layer capture pairs', () => {
   const descriptor = (count, selector = 0x02) => {
     const candidate = Buffer.alloc(4808);
     candidate.writeUInt16LE(count, 4);
@@ -618,8 +618,7 @@ test('decodes field-wise layer-one macro data only from an exact write-free capt
   const request = pageRequest(0x03);
   const parts = reply(0x03, sequence);
   const base = descriptor(3);
-  const complete = read([...base, request, ...parts, outFrame(settingsShape)]);
-  assert.deepEqual(complete.layer1HostCandidate, [
+  const expected = [
     { recordIndex: 5, steps: [
       { interval: 0x1234, type: 1, keyColumn: 3, keyRow: 5, mouseButton: 7, status: 9 },
       { interval: 0xabcd, type: 2, keyColumn: 4, keyRow: 6, mouseButton: 8, status: 10 },
@@ -627,25 +626,36 @@ test('decodes field-wise layer-one macro data only from an exact write-free capt
     { recordIndex: 31, steps: [
       { interval: 0xbeef, type: 11, keyColumn: 12, keyRow: 13, mouseButton: 14, status: 15 },
     ] },
-  ]);
-  assert.equal(complete.candidateFullHex, sequence.toString('hex'));
+  ];
+  for (const [descriptorSelector, sequenceSelector, otherDescriptor] of [
+    [0x02, 0x03, 0x04], [0x04, 0x05, 0x13], [0x13, 0x14, 0x02],
+  ]) {
+    const complete = read([
+      ...descriptor(3, descriptorSelector), pageRequest(sequenceSelector), pageRequest(otherDescriptor),
+      ...reply(sequenceSelector, sequence), pageRequest(descriptorSelector), outFrame(settingsShape),
+    ]);
+    assert.deepEqual(complete.hostLayoutCandidate, expected);
+    assert.equal(complete.candidateFullHex, sequence.toString('hex'));
+  }
 
   for (const frames of [
     [request, ...parts],
+    [...descriptor(3, 0x13), request, ...parts],
     [...descriptor(0), request, ...parts],
     [...descriptor(4), request, ...parts],
     [...base, request, outFrame(settingsShape), ...parts],
     [...base, request, parts[0], outFrame(Buffer.of(0xff)), parts[1]],
+    [...base, request, parts[0], pageRequest(0x02), parts[1]],
     [...base, request, ...reply(0x03, sequence.subarray(0, -1))],
     [...base, request, ...reply(0x03, Buffer.concat([sequence, Buffer.of(0xff)]))],
-    [...descriptor(3, 0x04), pageRequest(0x05), ...reply(0x05, sequence)],
+    [...descriptor(3, 0x04), pageRequest(0x14), ...reply(0x14, sequence)],
   ]) {
     const result = read(frames);
     assert.equal(result.status, 'complete');
     assert.notEqual(result.candidateFullHex, null);
-    assert.equal(result.layer1HostCandidate, null);
+    assert.equal(result.hostLayoutCandidate, null);
   }
-  assert.equal(read([...base, request, parts[0]]).layer1HostCandidate, null);
+  assert.equal(read([...base, request, parts[0]]).hostLayoutCandidate, null);
 });
 
 test('distinguishes no macro sequence reply, missing indexes, and contradictory framing', () => {

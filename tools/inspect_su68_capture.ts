@@ -228,7 +228,7 @@ interface MacroDescriptorRecord {
   stepCount: number;
 }
 
-function layer1DescriptorRecords(candidate: Uint8Array, allStepCount: number): MacroDescriptorRecord[] | null {
+function macroDescriptorRecords(candidate: Uint8Array, allStepCount: number): MacroDescriptorRecord[] | null {
   const view = new DataView(candidate.buffer, candidate.byteOffset, candidate.byteLength);
   const records: MacroDescriptorRecord[] = [];
   let total = 0;
@@ -242,10 +242,10 @@ function layer1DescriptorRecords(candidate: Uint8Array, allStepCount: number): M
   return total === allStepCount ? records : null;
 }
 
-// Pinned HidRcvProc Layer-1 branch (0x0600623b). Each key consumes six
+// Pinned HidRcvProc (0x0600623b). Each macro key consumes six
 // consecutive field arrays. Preserve raw values; there is no positive device
 // fixture that verifies their meanings, coordinate numbering, or timing units.
-function decodeLayer1HostCandidate(sequenceHex: string, allStepCount: number, records: MacroDescriptorRecord[]) {
+function decodeMacroHostLayout(sequenceHex: string, allStepCount: number, records: MacroDescriptorRecord[]) {
   if (sequenceHex.length !== allStepCount * macroSequenceBytesPerStep * 2) return null;
   const byte = (offset: number) => Number.parseInt(sequenceHex.slice(offset * 2, offset * 2 + 2), 16);
   let base = 0;
@@ -590,7 +590,11 @@ export function inspectSu68Capture(bytes: Uint8Array) {
                 pendingSequence.invalid = true;
                 ignored.push({ frame: p.frame, reason: 'Invalid, duplicate, or out-of-order macro sequence fragment' });
               }
-              pendingSequence.interveningBarrier ||= lastDescriptorBarrier > pendingSequence.requestFrame;
+              // A second same-layer descriptor can replace the host context
+              // before decoding. Keep framing, but do not interpret the pair.
+              const currentDescriptor = pending.get(programmingPageSelectors[pendingSequence.layer - 1]);
+              pendingSequence.interveningBarrier ||= lastDescriptorBarrier > pendingSequence.requestFrame ||
+                (currentDescriptor !== undefined && currentDescriptor.requestFrame > pendingSequence.requestFrame);
               pendingSequence.fragments.push({ frame: p.frame, index, total, advertisedLength, logicalHex: hex(logical) });
             }
           }
@@ -610,7 +614,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
   const programmingExchanges = pageExchanges.filter(
     (exchange): exchange is PageExchange<ProgrammingPageSelector> => programmingPageSelector(exchange.selector) !== null,
   );
-  const layer1RecordsByRequest = new Map<number, MacroDescriptorRecord[]>();
+  const macroRecordsByRequest = new Map<number, MacroDescriptorRecord[]>();
   const programmingPages = programmingExchanges.map(({ selector, requestFrame, fragments, indexes, invalid, total, advertisedLength }) => {
     const status = invalid ? 'invalid'
       : total !== programmingPageFragmentCount ? 'unknown'
@@ -644,10 +648,10 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     // Stock HidRcvProc reads the LE16 descriptor count at logical reply bytes
     // 12–13 (candidate bytes 4–5). This does not establish an inbound step stream.
     const descriptorAllStepCount = candidate[4] | (candidate[5] << 8);
-    if (selector === 0x02 && descriptorAllStepCount > 0 &&
+    if (descriptorAllStepCount > 0 &&
         descriptorAllStepCount * macroSequenceBytesPerStep <= macroSequenceBufferBytes) {
-      const records = layer1DescriptorRecords(candidate, descriptorAllStepCount);
-      if (records) layer1RecordsByRequest.set(requestFrame, records);
+      const records = macroDescriptorRecords(candidate, descriptorAllStepCount);
+      if (records) macroRecordsByRequest.set(requestFrame, records);
     }
     return {
       selector, requestFrame, fragmentIndexes: [...indexes].sort((a, b) => a - b), status,
@@ -691,10 +695,10 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       const length = index === total ? advertisedLength : pageCandidateFragmentBytes;
       return logicalHex.slice(8 * 2, (8 + length) * 2);
     }).join('') : null;
-    const records = precedingDescriptor && layer1RecordsByRequest.get(precedingDescriptor.requestFrame);
-    const layer1HostCandidate = !interveningBarrier && candidateFullHex !== null && precedingDescriptor && records
-      ? decodeLayer1HostCandidate(candidateFullHex, precedingDescriptor.allStepCount, records) : null;
-    return { ...request, precedingDescriptor, fragments, status, candidateFullHex, layer1HostCandidate };
+    const records = precedingDescriptor && macroRecordsByRequest.get(precedingDescriptor.requestFrame);
+    const hostLayoutCandidate = !interveningBarrier && candidateFullHex !== null && precedingDescriptor && records
+      ? decodeMacroHostLayout(candidateFullHex, precedingDescriptor.allStepCount, records) : null;
+    return { ...request, precedingDescriptor, fragments, status, candidateFullHex, hostLayoutCandidate };
   });
   return { device, reports, banks, deviceConfigPages, settingsWrites, programmingPages, lightingPages, lightingWrites, comboPages, comboWrites, macroSequencePages, macros, ignored };
 }
