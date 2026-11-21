@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { remapJ2w68BindingOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68ModeOnOpenHidDevice, writeJ2w68TypeOnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
-import { encodeJ2w68FnRecord, encodeJ2w68LayerFrame, lightEffect, lightEffects, readLightWrite, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, layerPage, readCounterStrakeMode, readDksWrite } from '../tools/encode_j2w68_remap.ts';
+import { remapJ2w68BindingOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68BacklightBrightnessOnOpenHidDevice, writeJ2w68LightingZoneOnOpenHidDevice, writeJ2w68ModeOnOpenHidDevice, writeJ2w68TypeOnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
+import { encodeJ2w68FnRecord, encodeJ2w68LayerFrame, encodeJ2w68LightingZoneFrame, lightEffect, lightEffects, lightingZonePageSelector, lightingZones, readBacklightBrightness, readLightingZoneStates, readLightWrite, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, layerPage, readCounterStrakeMode, readDksWrite } from '../tools/encode_j2w68_remap.ts';
 
 
 const txMask = Buffer.from('8e96ce6af272994858612758e89a7f0195eeed2f', 'hex');
@@ -486,4 +486,416 @@ test('confirms a backlight preset only when page 0x06 holds the index', () => {
   assert.equal(wrong.applied, false);
   const unchanged = readLightWrite(before, before, 8);
   assert.equal(unchanged.applied, false);
+});
+
+// Only the four switch offsets differ across the sixteen stock page 0x11
+// payloads. Bytes 6–11 are omitted from the generic page projection, so a full
+// readback must retain twelve bytes from the first advertised six-byte fragment.
+const lightingAllOn = Uint8Array.from(Buffer.from('ffffffff000101010001400100010a070850', 'hex'));
+const lightingZoneOrder = ['back', 'under', 'enter', 'single'];
+const lightingStockPayload = mask => {
+  const bytes = Uint8Array.from(lightingAllOn);
+  [5, 9, 7, 6].forEach((offset, bit) => { bytes[offset] = (mask >> bit) & 1; });
+  return bytes;
+};
+const lightingSingleOff = zone => lightingStockPayload(0b1111 ^ (1 << lightingZoneOrder.indexOf(zone)));
+const lightingWire = payload => [0x08, lightingZonePageSelector, ...payload];
+
+class LightingZoneHid extends EventTarget {
+  opened = true;
+  listeners = 0;
+  sends = [];
+  requests = [];
+  writes = [];
+  reads = 0;
+  candidate;
+  constructor(candidate, { shapes = [], acceptWrite = true, collateral = null } = {}) {
+    super();
+    this.candidate = Uint8Array.from(candidate);
+    this.shapes = shapes;
+    this.acceptWrite = acceptWrite;
+    this.collateral = collateral;
+  }
+  addEventListener(type, callback) {
+    assert.equal(type, 'inputreport');
+    this.listeners++;
+    super.addEventListener(type, callback);
+  }
+  removeEventListener(type, callback) {
+    this.listeners--;
+    super.removeEventListener(type, callback);
+  }
+  get unexpectedFrames() {
+    return this.sends.filter(([head, command]) => head === 0x08 && command !== 0x00 && command !== lightingZonePageSelector);
+  }
+  emitNext() {
+    const index = ++this.index;
+    const advertised = index === 1 ? this.shape[0] : this.shape[1];
+    const payload = Buffer.alloc(20);
+    payload.set([0x08, 0, lightingZonePageSelector]);
+    payload.writeUInt16LE(this.total, 3);
+    payload.writeUInt16LE(index, 5);
+    payload[7] = advertised;
+    // The wire carries twelve bytes in the first fragment even though it
+    // advertises six; only the final advertised bytes belong to that fragment.
+    payload.set(this.candidate.subarray((index - 1) * 12, index * 12), 8);
+    const masked = payload.map((byte, offset) => byte ^ rxMask[offset]);
+    this.dispatchEvent(Object.assign(new Event('inputreport'), {
+      reportId: 4, data: new DataView(masked.buffer, masked.byteOffset, masked.byteLength),
+    }));
+  }
+  sendReport(_reportId, data) {
+    const logical = Array.from(data, (byte, offset) => byte ^ txMask[offset]);
+    this.sends.push(logical);
+    if (logical[0] === 0x08 && logical[1] === 0x00) {
+      assert.equal(logical[2], lightingZonePageSelector);
+      this.requests.push(logical);
+      const [first = 6, final = 6] = this.shapes[this.reads] ?? [];
+      this.reads++;
+      this.total = 2;
+      this.index = 0;
+      this.shape = [first, final];
+      this.emitNext();
+      return Promise.resolve();
+    }
+    if (logical[0] === 0x04) {
+      if (this.index > 0 && this.index < this.total) this.emitNext();
+      return Promise.resolve();
+    }
+    if (logical[0] === 0x08 && logical[1] === lightingZonePageSelector) {
+      this.writes.push(logical);
+      if (this.acceptWrite) this.candidate = Uint8Array.from(logical.slice(2, 20));
+      if (this.collateral) this.candidate[this.collateral[0]] = this.collateral[1];
+      return Promise.resolve();
+    }
+    throw new Error(`Unexpected lighting zone frame ${logical.slice(0, 3).join(',')}`);
+  }
+}
+
+const expectedLightingRead = [0x08, 0x00, lightingZonePageSelector, ...Array(17).fill(0)];
+
+test('maps every named lighting switch to its measured page 0x11 offset', () => {
+  assert.equal(lightingZonePageSelector, 0x11);
+  assert.deepEqual(Object.keys(lightingZones), ['back', 'under', 'enter', 'single']);
+  assert.deepEqual(lightingZones, {
+    back: { label: 'Back Light', offset: 5 },
+    under: { label: 'Under Light', offset: 9 },
+    enter: { label: 'Enter Light', offset: 7 },
+    single: { label: 'Single Light', offset: 6 },
+  });
+});
+
+test('recognizes all sixteen stock lighting payloads and encodes each single-switch edge exactly', () => {
+  for (let mask = 0; mask < 16; mask++) {
+    const before = lightingStockPayload(mask);
+    const states = Object.fromEntries(lightingZoneOrder.map((zone, bit) => [zone, Boolean(mask & (1 << bit))]));
+    assert.deepEqual(readLightingZoneStates(before), states, `mask ${mask}`);
+    for (const [bit, zone] of lightingZoneOrder.entries()) {
+      const target = lightingStockPayload(mask ^ (1 << bit));
+      const frame = encodeJ2w68LightingZoneFrame(before, zone, !states[zone]);
+      const wire = Array.from(frame.data, (byte, index) => byte ^ txMask[index]);
+      assert.deepEqual(wire, lightingWire(target), `mask ${mask}, ${zone}`);
+      assert.deepEqual(before, lightingStockPayload(mask), `mask ${mask}, ${zone}: preimage unchanged`);
+    }
+  }
+});
+
+test('rejects malformed lighting payloads and unknown switch identities', () => {
+  assert.equal(readLightingZoneStates(null), null);
+  const padded = new Uint8Array(19);
+  padded.set(lightingAllOn);
+  for (const invalid of [lightingAllOn.subarray(0, 17), padded]) {
+    assert.equal(readLightingZoneStates(invalid), null);
+    assert.throws(() => encodeJ2w68LightingZoneFrame(invalid, 'back', false),
+      /Page 0x11 is not a recognized lighting zone preimage/);
+  }
+  const mapped = Object.values(lightingZones).map(({ offset }) => offset);
+  for (let index = 0; index < lightingAllOn.length; index++) {
+    if (mapped.includes(index)) continue;
+    const mutated = Uint8Array.from(lightingAllOn);
+    mutated[index] ^= 0xff;
+    assert.equal(readLightingZoneStates(mutated), null, `byte ${index} must stay exact`);
+    assert.throws(() => encodeJ2w68LightingZoneFrame(mutated, 'back', false),
+      /Page 0x11 is not a recognized lighting zone preimage/);
+  }
+  for (const zone of lightingZoneOrder) {
+    const invalid = lightingStockPayload(0b1010);
+    invalid[lightingZones[zone].offset] = 0x02;
+    assert.equal(readLightingZoneStates(invalid), null, `${zone} must be literal 0 or 1`);
+    assert.throws(() => encodeJ2w68LightingZoneFrame(invalid, zone, false),
+      /Page 0x11 is not a recognized lighting zone preimage/);
+  }
+  for (const zone of ['nope', 'toString']) {
+    assert.throws(() => encodeJ2w68LightingZoneFrame(lightingAllOn, zone, true), /Unknown lighting zone/);
+  }
+});
+
+function assertLightingPage(result, expected, enabled, changed) {
+  assert.equal(result.enabled, enabled);
+  assert.equal(result.changed, changed);
+  assert.equal(result.page.selector, 0x11);
+  assert.equal(result.page.fragments, 2);
+  assert.deepEqual(result.page.candidateFullBytes, expected);
+  assert.deepEqual([...result.page.bytes], [...expected.slice(0, 6), ...expected.slice(12)]);
+}
+
+test('writes the exact bare frame for every switch and confirms the full page 0x11 readback', async () => {
+  for (const zone of lightingZoneOrder) {
+    const offBytes = lightingSingleOff(zone);
+    const offHid = new LightingZoneHid(lightingAllOn);
+    const offResult = await writeJ2w68LightingZoneOnOpenHidDevice(offHid, zone, false);
+    assertLightingPage(offResult, offBytes, false, true);
+    assert.equal(offHid.reads, 2, zone);
+    assert.deepEqual(offHid.requests, [expectedLightingRead, expectedLightingRead], zone);
+    assert.equal(offHid.sends.length, 7, `${zone}: two reads plus exactly one write, with no select or teardown frame`);
+    assert.deepEqual(offHid.writes, [lightingWire(offBytes)], zone);
+    assert.deepEqual([...offHid.candidate], [...offBytes], zone);
+    assert.deepEqual(offHid.unexpectedFrames, [], zone);
+    assert.equal(offHid.listeners, 0, zone);
+
+    const onHid = new LightingZoneHid(offBytes);
+    const onResult = await writeJ2w68LightingZoneOnOpenHidDevice(onHid, zone, true);
+    assertLightingPage(onResult, lightingAllOn, true, true);
+    assert.equal(onHid.reads, 2, zone);
+    assert.equal(onHid.sends.length, 7, `${zone}: two reads plus exactly one write, with no select or teardown frame`);
+    assert.deepEqual(onHid.writes, [lightingWire(lightingAllOn)], zone);
+    assert.deepEqual([...onHid.candidate], [...lightingAllOn], zone);
+    assert.deepEqual(onHid.unexpectedFrames, [], zone);
+    assert.equal(onHid.listeners, 0, zone);
+  }
+});
+
+test('does not write when the requested switch state already holds, returning the fresh preimage', async () => {
+  for (const zone of lightingZoneOrder) {
+    for (const [candidate, enabled] of [[lightingAllOn, true], [lightingSingleOff(zone), false]]) {
+      const hid = new LightingZoneHid(candidate);
+      const result = await writeJ2w68LightingZoneOnOpenHidDevice(hid, zone, enabled, undefined,
+        { expectedPreimage: candidate });
+      assertLightingPage(result, candidate, enabled, false);
+      assert.equal(hid.reads, 1, `${zone} ${enabled}`);
+      assert.deepEqual(hid.requests, [expectedLightingRead], `${zone} ${enabled}`);
+      assert.equal(hid.sends.length, 3, `${zone} ${enabled}: one read only`);
+      assert.deepEqual(hid.writes, [], `${zone} ${enabled}`);
+      assert.deepEqual([...hid.candidate], [...candidate], `${zone} ${enabled}`);
+      assert.equal(hid.listeners, 0, `${zone} ${enabled}`);
+    }
+  }
+});
+
+test('requires a byte-exact expected preimage before a no-op or any setting report', async () => {
+  const cases = [
+    ['a write would otherwise follow', lightingStockPayload(0b1010), lightingStockPayload(0b1110), 'under', false],
+    ['a no-op would otherwise follow', lightingAllOn, lightingSingleOff('enter'), 'enter', true],
+  ];
+  for (const [label, candidate, expectedPreimage, zone, enabled] of cases) {
+    const hid = new LightingZoneHid(candidate);
+    await assert.rejects(
+      writeJ2w68LightingZoneOnOpenHidDevice(hid, zone, enabled, undefined, { expectedPreimage }),
+      /Page 0x11 no longer matches the expected preimage; no write was sent/, label);
+    assert.equal(hid.reads, 1, label);
+    assert.equal(hid.sends.length, 3, label);
+    assert.deepEqual(hid.writes, [], label);
+    assert.deepEqual(hid.unexpectedFrames, [], label);
+    assert.equal(hid.listeners, 0, label);
+  }
+  const shortExpected = Uint8Array.from(lightingAllOn.subarray(0, 17));
+  const shortHid = new LightingZoneHid(lightingAllOn);
+  await assert.rejects(
+    writeJ2w68LightingZoneOnOpenHidDevice(shortHid, 'back', true, undefined, { expectedPreimage: shortExpected }),
+    /Page 0x11 no longer matches the expected preimage/);
+  assert.deepEqual(shortHid.writes, []);
+});
+
+test('rejects an unrecognized lighting zone preimage before sending a report', async () => {
+  const drifted = Uint8Array.from(lightingAllOn);
+  drifted[10] ^= 0xff; // omitted from the generic page projection
+  const invalidState = Uint8Array.from(lightingAllOn);
+  invalidState[7] = 0x02;
+  for (const candidate of [drifted, invalidState]) {
+    const hid = new LightingZoneHid(candidate);
+    await assert.rejects(writeJ2w68LightingZoneOnOpenHidDevice(hid, 'back', false),
+      /Page 0x11 does not hold a recognized lighting zone state; no write was sent/);
+    assert.equal(hid.reads, 1);
+    assert.equal(hid.sends.length, 3, 'one read and no write');
+    assert.deepEqual(hid.writes, []);
+    assert.deepEqual(hid.unexpectedFrames, []);
+    assert.equal(hid.listeners, 0);
+  }
+});
+
+test('writes one switch from a bound mixed preimage and returns the full readback', async () => {
+  const before = lightingStockPayload(0b1010);
+  const expected = lightingStockPayload(0b1000);
+  const hid = new LightingZoneHid(before);
+  const result = await writeJ2w68LightingZoneOnOpenHidDevice(hid, 'under', false, undefined,
+    { expectedPreimage: before });
+  assertLightingPage(result, expected, false, true);
+  assert.deepEqual(hid.requests, [expectedLightingRead, expectedLightingRead]);
+  assert.equal(hid.sends.length, 7, 'two reads plus exactly one write, with no select or teardown frame');
+  assert.deepEqual(hid.writes, [lightingWire(expected)]);
+  assert.deepEqual(hid.unexpectedFrames, []);
+  assert.equal(hid.listeners, 0);
+});
+
+test('rejects an inherited switch identity without reading or writing the device', async () => {
+  const hid = new LightingZoneHid(lightingAllOn);
+  await assert.rejects(writeJ2w68LightingZoneOnOpenHidDevice(hid, 'toString', false), /Unknown lighting zone/);
+  assert.deepEqual(hid.sends, []);
+  assert.equal(hid.listeners, 0);
+});
+
+test('rejects an incomplete or reshaped page 0x11 read before writing', async () => {
+  for (const shapes of [[[8, 6]], [[6, 8]]]) {
+    const hid = new LightingZoneHid(lightingAllOn, { shapes });
+    await assert.rejects(writeJ2w68LightingZoneOnOpenHidDevice(hid, 'back', false),
+      /Page 0x11 does not hold a recognized lighting zone state; no write was sent/);
+    assert.equal(hid.reads, 1);
+    assert.equal(hid.sends.length, 3, 'one read and no write');
+    assert.deepEqual(hid.writes, []);
+    assert.equal(hid.listeners, 0);
+  }
+});
+
+test('rejects an unconfirmed after-state without a second write, including collateral bytes', async () => {
+  const cases = [
+    ['write ignored', { acceptWrite: false }],
+    ['different stock combination with collateral switch change', { collateral: [7, 0x01] }],
+    ['state unchanged with collateral omitted byte', { acceptWrite: false, collateral: [10, 0x77] }],
+    ['state changed with collateral omitted byte', { acceptWrite: true, collateral: [10, 0x77] }],
+    ['state changed with collateral visible byte', { acceptWrite: true, collateral: [16, 0x77] }],
+  ];
+  for (const [label, options] of cases) {
+    const hid = new LightingZoneHid(lightingStockPayload(0b1010), options);
+    await assert.rejects(writeJ2w68LightingZoneOnOpenHidDevice(hid, 'back', true),
+      /Lighting zone write was not confirmed; the state may have changed, reread page 0x11 before trying again/, label);
+    assert.equal(hid.reads, 2, label);
+    assert.equal(hid.sends.length, 7, label);
+    assert.equal(hid.writes.length, 1, label);
+    assert.deepEqual(hid.unexpectedFrames, [], label);
+    assert.equal(hid.listeners, 0, label);
+  }
+});
+
+test('rejects an unshaped after-read without a retry', async () => {
+  const hid = new LightingZoneHid(lightingAllOn, { shapes: [[6, 6], [6, 8]] });
+  await assert.rejects(writeJ2w68LightingZoneOnOpenHidDevice(hid, 'back', false),
+    /Lighting zone write was not confirmed; the state may have changed, reread page 0x11 before trying again/);
+  assert.equal(hid.reads, 2);
+  assert.equal(hid.sends.length, 7, 'the failed after-read never triggers a second write');
+  assert.equal(hid.writes.length, 1);
+  assert.equal(hid.listeners, 0);
+});
+
+const brightness216Wire = Buffer.from('0811ffffffd8000101010001400100010a070850', 'hex');
+const brightness255Wire = Buffer.from('0811ffffffff000101010001400100010a070850', 'hex');
+const brightness216Page = Uint8Array.from(brightness216Wire.subarray(2));
+const brightness255Page = Uint8Array.from(brightness255Wire.subarray(2));
+
+test('recognizes only the two exact all-on Back Light brightness states', () => {
+  assert.equal(readBacklightBrightness(brightness216Page), 216);
+  assert.equal(readBacklightBrightness(brightness255Page), 255);
+  assert.equal(readLightingZoneStates(brightness216Page), null, 'dimmed brightness does not authorize zone writes');
+  for (const malformed of [null, brightness216Page.subarray(0, 17), Uint8Array.of(...brightness255Page, 0)]) {
+    assert.equal(readBacklightBrightness(malformed), null);
+  }
+  for (const brightness of [216, 255]) {
+    for (let mask = 0; mask < 0b1111; mask++) {
+      const mixed = lightingStockPayload(mask);
+      mixed[3] = brightness;
+      assert.equal(readBacklightBrightness(mixed), null, `brightness ${brightness}, mask ${mask}`);
+    }
+    for (let byte = 0; byte < brightness255Page.length; byte++) {
+      const drifted = Uint8Array.from(brightness255Page);
+      drifted[3] = brightness;
+      drifted[byte] ^= 0x01;
+      assert.equal(readBacklightBrightness(drifted), null, `brightness ${brightness}, byte ${byte}`);
+    }
+  }
+});
+
+function assertBrightnessPage({ brightness, changed, page }, target, expectedChanged) {
+  assert.equal(brightness, target[3]);
+  assert.equal(changed, expectedChanged);
+  assert.equal(page.selector, 0x11);
+  assert.equal(page.fragments, 2);
+  assert.deepEqual(page.candidateFullBytes, target);
+  assert.deepEqual(page.bytes, Uint8Array.of(...target.slice(0, 6), ...target.slice(12)));
+}
+
+test('writes the two exact stock bare brightness frames and restores the complete page', async () => {
+  const hid = new LightingZoneHid(brightness255Page);
+  const dimmed = await writeJ2w68BacklightBrightnessOnOpenHidDevice(hid, 216, undefined,
+    { expectedPreimage: brightness255Page });
+  assertBrightnessPage(dimmed, brightness216Page, true);
+  assert.deepEqual(hid.candidate, brightness216Page);
+  const restored = await writeJ2w68BacklightBrightnessOnOpenHidDevice(hid, 255, undefined,
+    { expectedPreimage: dimmed.page.candidateFullBytes });
+  assertBrightnessPage(restored, brightness255Page, true);
+  assert.deepEqual(dimmed.page.candidateFullBytes, brightness216Page);
+  assert.deepEqual(hid.candidate, brightness255Page);
+  assert.deepEqual(hid.requests, Array(4).fill(expectedLightingRead));
+  assert.deepEqual(hid.writes, [[...brightness216Wire], [...brightness255Wire]]);
+  assert.equal(hid.sends.length, 14, 'four reads plus two writes, with no other report');
+  assert.equal(hid.listeners, 0);
+});
+
+test('does not write an already-held brightness and checks the expected preimage even then', async () => {
+  for (const [candidate, other] of [[brightness216Page, brightness255Page], [brightness255Page, brightness216Page]]) {
+    const hid = new LightingZoneHid(candidate);
+    const result = await writeJ2w68BacklightBrightnessOnOpenHidDevice(hid, candidate[3], undefined,
+      { expectedPreimage: candidate });
+    assertBrightnessPage(result, candidate, false);
+    assert.deepEqual(hid.requests, [expectedLightingRead]);
+    assert.equal(hid.sends.length, 3);
+    assert.deepEqual(hid.writes, []);
+    for (const target of [candidate[3], other[3]]) {
+      const stale = new LightingZoneHid(candidate);
+      await assert.rejects(writeJ2w68BacklightBrightnessOnOpenHidDevice(stale, target, undefined,
+        { expectedPreimage: other }), /Page 0x11 no longer matches the expected preimage; no write was sent/);
+      assert.deepEqual(stale.requests, [expectedLightingRead]);
+      assert.equal(stale.sends.length, 3);
+      assert.deepEqual(stale.writes, []);
+      assert.equal(stale.listeners, 0);
+    }
+    assert.equal(hid.listeners, 0);
+  }
+});
+
+test('rejects mixed or unrecognized brightness preimages and unsupported requests', async () => {
+  const unknown = Uint8Array.from(brightness255Page);
+  unknown[3] = 217;
+  const dimmedMixed = Uint8Array.from(brightness216Page);
+  dimmedMixed[6] = 0;
+  for (const candidate of [lightingSingleOff('single'), dimmedMixed, unknown]) {
+    const hid = new LightingZoneHid(candidate);
+    await assert.rejects(writeJ2w68BacklightBrightnessOnOpenHidDevice(hid, 255),
+      /Page 0x11 does not hold a recognized Back Light brightness state; no write was sent/);
+    assert.deepEqual(hid.requests, [expectedLightingRead]);
+    assert.equal(hid.sends.length, 3);
+    assert.deepEqual(hid.writes, []);
+    assert.equal(hid.listeners, 0);
+  }
+  const unsupported = new LightingZoneHid(brightness255Page);
+  await assert.rejects(writeJ2w68BacklightBrightnessOnOpenHidDevice(unsupported, 217),
+    /Unknown Back Light brightness; no write was sent/);
+  assert.deepEqual(unsupported.sends, []);
+  assert.equal(unsupported.listeners, 0);
+});
+
+test('does not retry a brightness report after an inexact or incomplete readback', async () => {
+  for (const options of [
+    { acceptWrite: false },
+    { collateral: [6, 0x00] },
+    { collateral: [10, 0x77] },
+    { collateral: [16, 0x77] },
+    { shapes: [[6, 6], [6, 8]] },
+  ]) {
+    const hid = new LightingZoneHid(brightness255Page, options);
+    await assert.rejects(writeJ2w68BacklightBrightnessOnOpenHidDevice(hid, 216),
+      /Back Light brightness write was not confirmed; the state may have changed, reread page 0x11 before trying again/);
+    assert.deepEqual(hid.requests, [expectedLightingRead, expectedLightingRead]);
+    assert.deepEqual(hid.writes, [[...brightness216Wire]]);
+    assert.equal(hid.sends.length, 7);
+    assert.equal(hid.listeners, 0);
+  }
 });

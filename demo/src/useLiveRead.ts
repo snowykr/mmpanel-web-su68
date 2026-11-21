@@ -1,10 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { applyOwnedSu68Edit, isSu68SnapshotRestored, readOwnedSu68Info, readOwnedSu68Page, readOwnedSu68PageCrcs, readOwnedSu68Session, remapOwnedSu68Binding, setOwnedSu68Dks, setOwnedSu68Light, setOwnedSu68Mode, setOwnedSu68Type, Su68RecoveryRequiredError,
-  type LiveHid, type LiveSnapshot, type MagneticRecord } from './liveReadSession';
-import type { CounterStrakeMode } from '../../tools/encode_j2w68_remap';
+import { applyOwnedSu68Edit, applyOwnedSu68MagneticBatch, applyOwnedSu68M2SpaceHead, isBoundLightingDevice, isSu68SnapshotRestored, m2SpaceHeadTarget, readOwnedSu68Info, readOwnedSu68Page, readOwnedSu68PageCrcs, readOwnedSu68Session, remapOwnedSu68Binding, setOwnedSu68Dks, setOwnedSu68Light, setOwnedSu68Mode, setOwnedSu68Type, Su68BatchEditError, Su68RecoveryRequiredError, writeOwnedSu68BacklightBrightness, writeOwnedSu68LightingZone,
+  type LiveHid, type LivePage, type LiveSnapshot, type M2SpaceHeadTarget, type MagneticRecord, type Su68BatchChange } from './liveReadSession';
+import { lightingZonePageSelector, lightingZones, layerPage, readBacklightBrightness, readCounterStrakeMode, readLightingZoneStates, type BacklightBrightness, type CounterStrakeMode, type J2w68Layer, type LightingZone } from '../../tools/encode_j2w68_remap';
 import type { J2w68Bank } from '../../tools/read_j2w68';
-import { layerPage, readCounterStrakeMode } from '../../tools/encode_j2w68_remap';
-import type { J2w68Layer } from '../../tools/encode_j2w68_remap';
 
 const traceLimit = 120;
 function hex(wire: Uint8Array) {
@@ -18,14 +16,22 @@ export function useLiveRead() {
   const [bank, setBank] = useState<J2w68Bank>(1);
   const [firmware, setFirmware] = useState<string | null>(null);
   const [pageCrcs, setPageCrcs] = useState<readonly { opcode: number; crc: number }[] | null>(null);
-  const [page, setPage] = useState<{ selector: number; fragments: number; head: string; bytes: number; mode: CounterStrakeMode | 'unknown' | null } | null>(null);
+  const [page, setPage] = useState<{ selector: number; fragments: number; head: string; bytes: number; candidateBytes: number | null; mode: CounterStrakeMode | 'unknown' | null } | null>(null);
   const [remap, setRemap] = useState<string | null>(null);
+  const [lightingReadback, setLightingReadback] = useState<{ page: LivePage; note?: string } | null>(null);
+  const lightingBytes = lightingReadback?.page.candidateFullBytes ?? null;
+  const lightingStates = readLightingZoneStates(lightingBytes);
+  const brightness = readBacklightBrightness(lightingBytes);
+  const brightnessTarget: BacklightBrightness | null = brightness === null ? null : brightness === 255 ? 216 : 255;
+  const lighting = lightingReadback && { states: lightingStates, brightness, brightnessTarget, note: lightingReadback.note };
   const [trace, setTrace] = useState<readonly string[]>([]);
   function record(direction: 'tx' | 'rx', wire: Uint8Array) {
     const line = `${direction === 'tx' ? '→' : '←'} ${hex(wire)}`;
     if (mounted.current) setTrace(lines => [...lines.slice(-(traceLimit - 1)), line]);
   }
   const [previous, setPrevious] = useState<{ record: MagneticRecord; baseline: LiveSnapshot } | null>(null);
+  const [batch, setBatch] = useState<(Su68BatchChange & { applied: number; skipped: number; failure: string | null }) | null>(null);
+  const [m2SpaceHead, setM2SpaceHead] = useState<{ target: M2SpaceHeadTarget; note: string } | null>(null);
   const [recovery, setRecovery] = useState<Su68RecoveryRequiredError | null>(null);
   const recoveryRef = useRef<Su68RecoveryRequiredError | null>(null);
   const active = useRef<AbortController | null>(null);
@@ -37,6 +43,15 @@ export function useLiveRead() {
       active.current?.abort(new DOMException('Studio closed', 'AbortError'));
     };
   }, []);
+  useEffect(() => {
+    const hid = (navigator as Navigator & { hid?: LiveHid }).hid;
+    if (!hid) return;
+    const onDisconnect = (event: Event) => {
+      setLightingReadback(current => current && isBoundLightingDevice(current.page, event) ? null : current);
+    };
+    hid.addEventListener('disconnect', onDisconnect);
+    return () => hid.removeEventListener('disconnect', onDisconnect);
+  }, []);
 
   function requireRecovery(value: Su68RecoveryRequiredError | null) {
     recoveryRef.current = value;
@@ -46,10 +61,13 @@ export function useLiveRead() {
     active.current?.abort(new DOMException('Session disconnected', 'AbortError'));
     setSnapshot(null);
     setPrevious(null);
+    setBatch(null);
+    setM2SpaceHead(null);
     setFirmware(null);
     setPageCrcs(null);
     setPage(null);
     setRemap(null);
+    setLightingReadback(null);
     setTrace([]);
     if (!active.current) {
       setError(null);
@@ -65,6 +83,7 @@ export function useLiveRead() {
     setStatus('reading');
     setError(null);
     setSnapshot(null);
+    setM2SpaceHead(null);
     const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
     try {
       if (!hid) throw new Error('Use desktop Chromium on HTTPS or localhost.');
@@ -77,6 +96,7 @@ export function useLiveRead() {
         if (pendingRecovery) {
           if (isSu68SnapshotRestored(result, pendingRecovery.baseline)) requireRecovery(null);
           else {
+            setLightingReadback(null);
             setError('The original bank has not been restored. Settings writes remain blocked.');
             setStatus('error');
             return;
@@ -88,6 +108,7 @@ export function useLiveRead() {
       if (mounted.current) {
         if (failure instanceof Su68RecoveryRequiredError) requireRecovery(failure);
         setSnapshot(null);
+        setLightingReadback(null);
         setError(failure instanceof Error ? failure.message : String(failure));
         setStatus('error');
       }
@@ -115,9 +136,93 @@ export function useLiveRead() {
       if (mounted.current) {
         if (failure instanceof Su68RecoveryRequiredError) requireRecovery(failure);
         setSnapshot(null);
+        setLightingReadback(null);
         // A proven pre-send failure must not discard the bound undo record.
         // A subsequent read re-enables it only if its exact baseline still matches.
         setError(failure instanceof Error ? failure.message : String(failure));
+        setStatus('error');
+      }
+    } finally { active.current = null; }
+  }
+  async function applyMagneticBatch(positions: readonly { row: number; column: number }[], change: Su68BatchChange) {
+    if (active.current || !snapshot || recoveryRef.current) return;
+    if (snapshot.bank !== 1 || snapshot.activeMagneticLayer !== 0) return;
+    const { field, value } = change;
+    if (field === 'rtFlag' ? value !== 0 && value !== 1 : !Number.isInteger(value) || value < 0 || value > 65535) return;
+    const changed = positions.some(({ row, column }) => {
+      const record = snapshot.records.find(entry => entry.row === row && entry.column === column);
+      return record !== undefined && record[field] !== value;
+    });
+    if (!changed) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setStatus('reading');
+    setError(null);
+    setBatch(null);
+    // A multi-record write replaces the baseline for the single-key undo flow.
+    setPrevious(null);
+    const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
+    try {
+      if (!hid) throw new Error('Use desktop Chromium on HTTPS or localhost.');
+      const result = await applyOwnedSu68MagneticBatch(hid, snapshot, positions, change, controller.signal);
+      controller.signal.throwIfAborted();
+      if (mounted.current) {
+        setSnapshot(result.snapshot);
+        setPrevious(null);
+        setBatch({ ...change, applied: result.applied.length, skipped: result.skipped, failure: null });
+        setStatus('ready');
+      }
+    } catch (failure) {
+      if (mounted.current) {
+        setLightingReadback(null);
+        if (failure instanceof Su68BatchEditError) {
+          setBatch({ ...change, applied: failure.applied.length, skipped: failure.skipped, failure: failure.message });
+        }
+        const recoveryFailure = failure instanceof Su68BatchEditError && failure.cause instanceof Su68RecoveryRequiredError
+          ? failure.cause
+          : failure instanceof Su68RecoveryRequiredError ? failure : null;
+        if (recoveryFailure) requireRecovery(recoveryFailure);
+        setSnapshot(null);
+        setPrevious(null);
+        setError(failure instanceof Error ? failure.message : String(failure));
+        setStatus('error');
+      }
+    } finally { active.current = null; }
+  }
+  async function writeM2SpaceHead(target: M2SpaceHeadTarget) {
+    if (active.current || recoveryRef.current || !snapshot) return;
+    // The hook repeats the core precondition so no report is attempted for an
+    // inactive layer, another record, an unexpected constant, or a no-op.
+    if (m2SpaceHeadTarget(snapshot) !== target) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setStatus('reading');
+    setError(null);
+    setM2SpaceHead(null);
+    const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
+    try {
+      if (!hid) throw new Error('Use desktop Chromium on HTTPS or localhost.');
+      const result = await applyOwnedSu68M2SpaceHead(hid, snapshot, target, controller.signal);
+      controller.signal.throwIfAborted();
+      // A fresh M2 readback with rtHead=target must again expose the exact
+      // witnessed record, which makes the offered next value the opposite.
+      if (m2SpaceHeadTarget(result) !== (target === 149 ? 150 : 149)) {
+        throw new Error(`M2 readback did not confirm Space RT head ${target}.`);
+      }
+      if (mounted.current) {
+        setSnapshot(result);
+        setPrevious(null);
+        setM2SpaceHead({ target, note: `fresh M2 readback confirms Space (row 4, column 5) RT head ${target} with no other change in M2.` });
+        setStatus('ready');
+      }
+    } catch (failure) {
+      if (mounted.current) {
+        setSnapshot(null);
+        setPrevious(null);
+        setM2SpaceHead(null);
+        setLightingReadback(null);
+        const message = failure instanceof Error ? failure.message : String(failure);
+        setError(`M2 Space RT Head ${target} failed. Read a fresh M2 snapshot before trying again. ${message}`);
         setStatus('error');
       }
     } finally { active.current = null; }
@@ -139,6 +244,7 @@ export function useLiveRead() {
       }
     } catch (failure) {
       if (mounted.current) {
+        setLightingReadback(null);
         setError(failure instanceof Error ? failure.message : String(failure));
         setStatus(snapshot ? 'ready' : 'error');
       }
@@ -161,6 +267,7 @@ export function useLiveRead() {
       }
     } catch (failure) {
       if (mounted.current) {
+        setLightingReadback(null);
         setError(failure instanceof Error ? failure.message : String(failure));
         setStatus(snapshot ? 'ready' : 'error');
       }
@@ -179,16 +286,22 @@ export function useLiveRead() {
       controller.signal.throwIfAborted();
       if (mounted.current) {
         setPage({ selector: result.selector, fragments: result.fragments, bytes: result.bytes.length,
+          candidateBytes: result.candidateFullBytes?.length ?? null,
           head: Array.from(result.bytes.slice(0, 32), value => value.toString(16).padStart(2, '0')).join(' '),
           mode: readCounterStrakeMode(result.selector, result.bytes) });
+        if (result.selector === lightingZonePageSelector) setLightingReadback({ page: result });
         setStatus(snapshot ? 'ready' : 'idle');
       }
     } catch (failure) {
       if (mounted.current) {
+        setLightingReadback(null);
         setError(failure instanceof Error ? failure.message : String(failure));
         setStatus(snapshot ? 'ready' : 'error');
       }
     } finally { active.current = null; }
+  }
+  function readLightingZones() {
+    return readPage(lightingZonePageSelector);
   }
   async function writeRemap(keyIndex: number, row: number, column: number, layer: J2w68Layer) {
     if (active.current || recoveryRef.current) return;
@@ -212,6 +325,7 @@ export function useLiveRead() {
       }
     } catch (failure) {
       if (mounted.current) {
+        setLightingReadback(null);
         setError(failure instanceof Error ? failure.message : String(failure));
         setStatus(snapshot ? 'ready' : 'error');
       }
@@ -240,6 +354,7 @@ export function useLiveRead() {
       }
     } catch (failure) {
       if (mounted.current) {
+        setLightingReadback(null);
         setError(failure instanceof Error ? failure.message : String(failure));
         setStatus(snapshot ? 'ready' : 'error');
       }
@@ -267,6 +382,7 @@ export function useLiveRead() {
       }
     } catch (failure) {
       if (mounted.current) {
+        setLightingReadback(null);
         setError(failure instanceof Error ? failure.message : String(failure));
         setStatus(snapshot ? 'ready' : 'error');
       }
@@ -293,6 +409,7 @@ export function useLiveRead() {
       }
     } catch (failure) {
       if (mounted.current) {
+        setLightingReadback(null);
         setError(failure instanceof Error ? failure.message : String(failure));
         setStatus(snapshot ? 'ready' : 'error');
       }
@@ -305,6 +422,7 @@ export function useLiveRead() {
     setStatus('reading');
     setError(null);
     setRemap(null);
+    setLightingReadback(null);
     const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
     try {
       if (!hid) throw new Error('Use desktop Chromium on HTTPS or localhost.');
@@ -323,12 +441,62 @@ export function useLiveRead() {
       }
     } finally { active.current = null; }
   }
+  async function writeLighting(
+    write: (hid: LiveHid, signal: AbortSignal, page: LivePage) => Promise<{ page: LivePage; note: string }>,
+  ) {
+    if (active.current || recoveryRef.current || !lightingReadback) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setStatus('reading');
+    setError(null);
+    setRemap(null);
+    const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
+    try {
+      if (!hid) throw new Error('Use desktop Chromium on HTTPS or localhost.');
+      const result = await write(hid, controller.signal, lightingReadback.page);
+      controller.signal.throwIfAborted();
+      if (mounted.current) {
+        setLightingReadback(result);
+        setStatus(snapshot ? 'ready' : 'idle');
+      }
+    } catch (failure) {
+      if (mounted.current) {
+        setLightingReadback(null);
+        if (controller.signal.aborted) {
+          setStatus('idle');
+        } else {
+          const detail = failure instanceof Error ? failure.message : String(failure);
+          setError(`The lighting change was not confirmed. Use Read lighting zones before trying again. ${detail}`);
+          setStatus(snapshot ? 'ready' : 'error');
+        }
+      }
+    } finally { active.current = null; }
+  }
+  function writeLightingZone(zone: LightingZone, enabled: boolean) {
+    if (lightingStates === null || lightingStates[zone] === enabled) return;
+    return writeLighting(async (hid, signal, page) => {
+      const result = await writeOwnedSu68LightingZone(hid, signal, zone, enabled, page, { trace: record });
+      const label = lightingZones[zone].label;
+      const state = result.enabled ? 'ON' : 'OFF';
+      const note = result.changed
+        ? `${label} is ${state} (page 0x11 exact readback).`
+        : `Page 0x11 already held ${label} ${state}; no frame was sent.`;
+      return { page: result.page, note };
+    });
+  }
+  function writeBacklightBrightness(target: BacklightBrightness) {
+    if (target !== brightnessTarget) return;
+    return writeLighting(async (hid, signal, page) => {
+      const result = await writeOwnedSu68BacklightBrightness(hid, signal, target, page, { trace: record });
+      return { page: result.page, note: `Backlight brightness is ${target} (page 0x11 exact readback).` };
+    });
+  }
   function onApply(row: number, column: number, patch: Omit<MagneticRecord, 'row' | 'column'>) {
     void apply({ ...patch, row, column }, false);
   }
   const canRestore = previous !== null && snapshot !== null && !recovery && isSu68SnapshotRestored(snapshot, previous.baseline);
   function onRestore() { if (previous && canRestore) void apply(previous.record, true); }
-  return { status, error, snapshot, bank, setBank, firmware, pageCrcs, page, remap, trace, recoveryBaseline: recovery?.baseline ?? null,
+  return { status, error, snapshot, batch, m2SpaceHead, bank, setBank, firmware, pageCrcs, page, remap, lighting, trace, recoveryBaseline: recovery?.baseline ?? null,
     restorePosition: canRestore && previous ? { row: previous.record.row, column: previous.record.column } : null,
-    onRead: read, onReadInfo: readInfo, onReadPageCrcs: readPageCrcs, onReadPage: readPage, onWriteRemap: writeRemap, onWriteLight: writeLight, onWriteDks: writeDks, onWriteMode: writeMode, onWriteType: writeType, onDisconnect: disconnect, onApply, onRestore, canRestore };
+    onRead: read, onReadInfo: readInfo, onReadPageCrcs: readPageCrcs, onReadPage: readPage, onReadLightingZones: readLightingZones, onWriteRemap: writeRemap, onWriteLight: writeLight, onWriteLightingZone: writeLightingZone, onWriteBacklightBrightness: writeBacklightBrightness, onWriteDks: writeDks, onWriteMode: writeMode, onWriteType: writeType, onDisconnect: disconnect, onApply, onRestore, canRestore, onApplyMagneticBatch: applyMagneticBatch, onWriteM2SpaceHead: writeM2SpaceHead };
 }

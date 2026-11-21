@@ -2,14 +2,23 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import {
-  applyOwnedSu68Edit, isSu68SnapshotRestored, readOwnedSu68Session, Su68RecoveryRequiredError,
+  applyOwnedSu68Edit, applyOwnedSu68MagneticBatch, applyOwnedSu68M2SpaceHead, isSu68SnapshotRestored,
+  readOwnedSu68Session, Su68BatchEditError, Su68RecoveryRequiredError,
 } from '../demo/src/liveReadSession.ts';
 import { readJ2w68M1, readJ2w68Page, readJ2w68PageCrc } from '../tools/read_j2w68.ts';
 import { encodeJ2w68RemapSession, readAssignmentClear, readDksWrite, readLightWrite, readModeWrite, readRemapWrite, readTypeWrite, remapPageDiff } from '../tools/encode_j2w68_remap.ts';
 import { readJ2w68M1OnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
+import { writeJ2w68KeyOnOpenHidDevice } from '../tools/write_j2w68_webhid.ts';
 
 const rxMask = Buffer.from('6a6d64663f2ef0430a41ea8f2bfce0e7d5527ba5', 'hex');
 const txMask = Buffer.from('8e96ce6af272994858612758e89a7f0195eeed2f', 'hex');
+// Both exact logical key-edit receipts captured on firmware 1.5.7, in capture order.
+const keyEditAckHex = '00c900000000000000000000ff00000000000000';
+const capturedKeyEditAckHex = '00c900000000000000000000ff00000801001900';
+const ackRecord = {
+  row: 0, column: 0, rtFlag: 1, rtHead: 0x1234, rtPress: 0x5678, rtRelease: 0x9abc,
+  fixedPress: 0xdef0, fixedRelease: 0x1357, fixedDead: 0x2468,
+};
 
 function wire(bytes, mask) {
   const payload = Buffer.alloc(20);
@@ -53,9 +62,17 @@ function originalM1Bank() {
   return raw;
 }
 
-function m1Replies(raw = originalM1Bank()) {
+function bankReplies(selector, raw = originalM1Bank()) {
   return Array.from({ length: 88 }, (_, index) =>
-    packedReply(0x19, 88, index + 1, 8, raw.subarray(index * 12, (index + 1) * 12)));
+    packedReply(selector, 88, index + 1, 8, raw.subarray(index * 12, (index + 1) * 12)));
+}
+
+function m1Replies(raw = originalM1Bank()) {
+  return bankReplies(0x19, raw);
+}
+
+function bankCrcReply(selector) {
+  return input([8, 0, selector, 0, 0, 0, 0, 0, 0x78, 0x56, 0x34, 0xf2]);
 }
 
 const tail = turn => Uint8Array.from({ length: 19 }, (_, index) => (turn * 23 + index * 11) & 0xff);
@@ -130,8 +147,7 @@ class FakeHid extends EventTarget {
   }
 }
 
-function attachM1Transcript(hid) {
-  const expected = transcript([...prefix(), [0x19, m1Replies()]]);
+function attachTranscript(hid, expected) {
   hid.sendReport = async (id, payload) => {
     const [operation, expectedWire] = expected.shift();
     assert.equal(operation, 'send');
@@ -142,6 +158,20 @@ function attachM1Transcript(hid) {
     if (expected[0]?.[0] === 'receive') hid.input(expected.shift()[1]);
   };
   return expected;
+}
+
+function attachM1Transcript(hid) {
+  return attachTranscript(hid, transcript([...prefix(), [0x19, m1Replies()]]));
+}
+
+// Reading M2 walks M1 first, then repeats the 5x15 layout under 0xc8/0x1a.
+function attachM2Transcript(hid, m2Bank = originalM1Bank(), m1Bank = originalM1Bank()) {
+  return attachTranscript(hid, transcript([
+    ...prefix(),
+    [0x19, bankReplies(0x19, m1Bank)],
+    [0xc8, [bankCrcReply(0xc8)]],
+    [0x1a, bankReplies(0x1a, m2Bank)],
+  ]));
 }
 
 test('WebHID buffers replies arriving during send and removes its listener on success', async () => {
@@ -275,7 +305,7 @@ test('owned WebHID settles a fully read snapshot only after close', async t => {
 
 const editedFixedPress = 0xabcd;
 
-async function editFixture({ activeLayer = 0, alterReadback = () => {} } = {}) {
+async function editFixture({ activeLayer = 0, ackHex = keyEditAckHex, alterReadback = () => {} } = {}) {
   const bank = originalM1Bank();
   const settings = [];
   const reads = [];
@@ -301,7 +331,7 @@ async function editFixture({ activeLayer = 0, alterReadback = () => {} } = {}) {
       const offset = (payload[4] * 15 + payload[5]) * 14;
       bank[offset] = payload[6];
       payload.copy(bank, offset + 2, 7, 19); // Leave the record's padding byte untouched.
-      device.input(input(Buffer.from('00c900000000000000000000ff00000000000000', 'hex')));
+      device.input(input(Buffer.from(ackHex, 'hex')));
       return;
     }
     if (!expected) {
@@ -332,6 +362,14 @@ const editPayload = Buffer.from(restorePayload);
 editPayload.writeUInt16LE(editedFixedPress, 13);
 const editFrame = output(editPayload);
 
+function keyEditFrame(record) {
+  const payload = Buffer.alloc(20);
+  payload.set([8, 0x31, 1, 0, record.row, record.column, record.rtFlag]);
+  [record.rtHead, record.rtPress, record.rtRelease, record.fixedPress, record.fixedRelease, record.fixedDead]
+    .forEach((value, index) => payload.writeUInt16LE(value, 7 + index * 2));
+  return output(payload);
+}
+
 function corruptFirstReadback(raw, settingCount) {
   if (settingCount === 1) raw[1038] ^= 1; // rtHead of the last record, not the edited one.
 }
@@ -341,6 +379,60 @@ function assertEditHandles({ calls, device }, count) {
   assert.equal(device.opened, false);
   assert.equal(device.listeners, 0);
 }
+
+test('accepts both captured key-edit receipts in capture order', async () => {
+  for (const ackHex of [keyEditAckHex, capturedKeyEditAckHex]) {
+    const sends = [];
+    const hid = new FakeHid();
+    hid.sendReport = async (id, data) => {
+      sends.push([id, Buffer.from(data)]);
+      hid.input(input(Buffer.from(ackHex, 'hex')));
+    };
+    await writeJ2w68KeyOnOpenHidDevice(hid, ackRecord, new AbortController().signal);
+    assert.equal(sends.length, 1);
+    assert.equal(sends[0][0], 4);
+    assert.equal(sends[0][1].byteLength, 20);
+    assert.equal(hid.listeners, 0);
+  }
+});
+
+test('rejects every one-byte near miss of the second captured receipt without a wildcard', async () => {
+  const captured = Buffer.from(capturedKeyEditAckHex, 'hex');
+  assert.equal(captured.length, 20);
+  for (let index = 0; index < captured.length; index++) {
+    const nearMiss = Buffer.from(captured);
+    nearMiss[index] ^= 1;
+    const hid = new FakeHid();
+    hid.sendReport = async () => hid.input(input(nearMiss));
+    await assert.rejects(writeJ2w68KeyOnOpenHidDevice(hid, ackRecord, new AbortController().signal),
+      /Unexpected acknowledgement for SU68 key edit/);
+    assert.equal(hid.listeners, 0);
+  }
+});
+
+test('applies two exact keys in order when firmware answers each with the second captured receipt', async () => {
+  const fixture = await editFixture({ ackHex: capturedKeyEditAckHex });
+  const { hid, bank, settings, reads, baseline } = fixture;
+  const positions = [{ row: 0, column: 0 }, { row: 4, column: 14 }];
+  const { snapshot, applied, skipped } = await applyOwnedSu68MagneticBatch(
+    hid, baseline, positions, { field: 'fixedPress', value: editedFixedPress }, new AbortController().signal);
+  const afterFirst = originalM1Bank();
+  afterFirst.writeUInt16LE(editedFixedPress, 8);
+  const expected = Buffer.from(afterFirst);
+  expected.writeUInt16LE(editedFixedPress, 1036 + 8);
+
+  assert.deepEqual(settings, [
+    keyEditFrame({ ...baseline.records[0], fixedPress: editedFixedPress }),
+    keyEditFrame({ ...baseline.records[74], fixedPress: editedFixedPress }),
+  ]);
+  assert.deepEqual(reads, [originalM1Bank(), afterFirst, afterFirst, expected],
+    'each receipt must still be followed by a full bank readback');
+  assert.deepEqual(bank, expected);
+  assert.deepEqual(Buffer.from(snapshot.rawBank), expected);
+  assert.deepEqual(applied, positions);
+  assert.equal(skipped, 0);
+  assertEditHandles(fixture, 2);
+});
 
 test('applies one setting frame and verifies that only the edited field changed', async () => {
   const fixture = await editFixture();
@@ -395,6 +487,30 @@ test('binds ordinary and recovery reads, edits and manual restoration to the sam
   assertEditHandles(origin, 3);
   assertEditHandles(replacement, 0);
   await assert.rejects(applyOwnedSu68Edit(origin.hid, { ...origin.baseline }, origin.updated, signal), /not bound/);
+});
+
+test('requires M1 on both sides even when a later bank reads back identical bytes', async () => {
+  const signal = new AbortController().signal;
+  const { hid, device } = fakeOwnedHid();
+
+  attachM1Transcript(device);
+  const m1 = await readOwnedSu68Session(hid, signal);
+  attachM2Transcript(device);
+  const m2 = await readOwnedSu68Session(hid, signal, m1, { bank: 2 });
+  assert.equal(m2.bank, 2);
+  assert.equal(m2.activeMagneticLayer, 0);
+  assert.deepEqual(m2.rawBank, m1.rawBank, 'the mocked M2 bytes deliberately match M1');
+  assert.equal(isSu68SnapshotRestored(m2, m1), false);
+
+  attachM2Transcript(device);
+  const m2Baseline = await readOwnedSu68Session(hid, signal, undefined, { bank: 2 });
+  assert.equal(m2Baseline.bank, 2);
+  attachM1Transcript(device);
+  const m1FromM2 = await readOwnedSu68Session(hid, signal, m2Baseline);
+  assert.equal(m1FromM2.bank, 1);
+  assert.deepEqual(m1FromM2.rawBank, m2Baseline.rawBank);
+  assert.equal(isSu68SnapshotRestored(m1FromM2, m2Baseline), false);
+  assert.equal(isSu68SnapshotRestored(m1FromM2, m1), true);
 });
 
 test('rejects a stale raw bank before sending any setting frame', async () => {
@@ -487,6 +603,267 @@ test('reports both failures without another restoration when its readback differ
   corruptRestoration[1051] ^= 1;
   assert.deepEqual(reads[3], corruptRestoration);
   assertEditHandles(fixture, 2);
+});
+
+test('applies fixed press to two stock-visible records in order with exact final bytes', async () => {
+  const fixture = await editFixture();
+  const { hid, bank, settings, reads, baseline } = fixture;
+  const positions = [{ row: 0, column: 0 }, { row: 4, column: 14 }];
+  const { snapshot, applied, skipped } = await applyOwnedSu68MagneticBatch(
+    hid, baseline, positions, { field: 'fixedPress', value: editedFixedPress }, new AbortController().signal);
+
+  const afterFirst = originalM1Bank();
+  afterFirst.writeUInt16LE(editedFixedPress, 8);
+  const expected = Buffer.from(afterFirst);
+  expected.writeUInt16LE(editedFixedPress, 1036 + 8);
+  const frames = [
+    keyEditFrame({ ...baseline.records[0], fixedPress: editedFixedPress }),
+    keyEditFrame({ ...baseline.records[74], fixedPress: editedFixedPress }),
+  ];
+
+  assert.deepEqual(settings, frames);
+  assert.deepEqual(reads, [originalM1Bank(), afterFirst, afterFirst, expected]);
+  assert.deepEqual(bank, expected);
+  assert.deepEqual(Buffer.from(snapshot.rawBank), expected);
+  assert.deepEqual(applied, positions);
+  assert.equal(skipped, 0);
+  assert.equal(snapshot.records[0].fixedPress, editedFixedPress);
+  assert.equal(snapshot.records[74].fixedPress, editedFixedPress);
+  assert.equal(isSu68SnapshotRestored(snapshot, baseline), false);
+  assertEditHandles(fixture, 2);
+});
+
+test('returns the bound baseline and sends no report when every fixed press already matches', async () => {
+  const fixture = await editFixture();
+  const { hid, baseline } = fixture;
+  const result = await applyOwnedSu68MagneticBatch(
+    hid, baseline, [{ row: 0, column: 0 }], { field: 'fixedPress', value: baseline.records[0].fixedPress },
+    new AbortController().signal);
+
+  assert.equal(result.snapshot, baseline);
+  assert.equal(isSu68SnapshotRestored(result.snapshot, baseline), true);
+  assert.deepEqual(result.applied, []);
+  assert.equal(result.skipped, 1);
+  assert.deepEqual(fixture.settings, []);
+  assert.deepEqual(fixture.reads, []);
+  assertEditHandles(fixture, 0);
+});
+
+test('skips only the records already at the requested fixed press', async () => {
+  const fixture = await editFixture();
+  const { hid, bank, settings, baseline } = fixture;
+  const fixedPress = baseline.records[74].fixedPress;
+  const result = await applyOwnedSu68MagneticBatch(hid, baseline,
+    [{ row: 4, column: 14 }, { row: 0, column: 0 }], { field: 'fixedPress', value: fixedPress },
+    new AbortController().signal);
+  const expected = originalM1Bank();
+  expected.writeUInt16LE(fixedPress, 8);
+
+  assert.deepEqual(result.applied, [{ row: 0, column: 0 }]);
+  assert.equal(result.skipped, 1);
+  assert.deepEqual(settings, [keyEditFrame({ ...baseline.records[0], fixedPress })]);
+  assert.deepEqual(bank, expected);
+  assert.deepEqual(Buffer.from(result.snapshot.rawBank), expected);
+  assertEditHandles(fixture, 1);
+});
+
+test('applies only the RT flag to changed stock records and verifies each complete bank', async () => {
+  const fixture = await editFixture({ ackHex: capturedKeyEditAckHex });
+  const { hid, bank, settings, reads, baseline } = fixture;
+  const positions = [{ row: 4, column: 14 }, { row: 0, column: 0 }, { row: 0, column: 1 }];
+  const { snapshot, applied, skipped } = await applyOwnedSu68MagneticBatch(
+    hid, baseline, positions, { field: 'rtFlag', value: 1 }, new AbortController().signal);
+
+  const before = originalM1Bank();
+  const afterFirst = Buffer.from(before);
+  afterFirst[1036] = 1;
+  const expected = Buffer.from(afterFirst);
+  expected[14] = 1;
+
+  assert.deepEqual(applied, [positions[0], positions[2]]);
+  assert.equal(skipped, 1);
+  assert.deepEqual(settings, [
+    keyEditFrame({ ...baseline.records[74], rtFlag: 1 }),
+    keyEditFrame({ ...baseline.records[1], rtFlag: 1 }),
+  ]);
+  assert.deepEqual(reads, [before, afterFirst, afterFirst, expected]);
+  assert.deepEqual(bank, expected);
+  assert.deepEqual(Buffer.from(snapshot.rawBank), expected);
+  assertEditHandles(fixture, 2);
+});
+
+test('returns the bound baseline and sends no report when all selected RT flags are already off', async () => {
+  const fixture = await editFixture();
+  const { hid, baseline } = fixture;
+  const result = await applyOwnedSu68MagneticBatch(hid, baseline,
+    [{ row: 0, column: 1 }, { row: 4, column: 14 }], { field: 'rtFlag', value: 0 }, new AbortController().signal);
+
+  assert.equal(result.snapshot, baseline);
+  assert.deepEqual(result.applied, []);
+  assert.equal(result.skipped, 2);
+  assert.deepEqual(fixture.settings, []);
+  assert.deepEqual(fixture.reads, []);
+  assertEditHandles(fixture, 0);
+});
+
+test('validates the whole batch before the first report', async () => {
+  const signal = new AbortController().signal;
+  const cases = [
+    ['zero selection', [], /at least one/],
+    ['duplicate position', [{ row: 0, column: 0 }, { row: 0, column: 0 }], /Duplicate matrix position/],
+    ['non-stock position', [{ row: 0, column: 0 }, { row: 4, column: 3 }], /not in the stock layout/],
+    ['inactive M1 baseline', [{ row: 0, column: 0 }], /Only the active M1 bank/],
+  ];
+  for (const [name, positions, pattern] of cases) {
+    const fixture = await editFixture({ activeLayer: name === 'inactive M1 baseline' ? 1 : 0 });
+    await assert.rejects(applyOwnedSu68MagneticBatch(fixture.hid, fixture.baseline, positions,
+      { field: 'fixedPress', value: 1 }, signal),
+      error => {
+        assert.ok(!(error instanceof Su68BatchEditError), `${name} is a validation error, not a transaction error`);
+        assert.match(error.message, pattern);
+        return true;
+      }, name);
+    assert.deepEqual(fixture.settings, [], name);
+    assert.deepEqual(fixture.reads, [], name);
+    assertEditHandles(fixture, 0);
+  }
+});
+
+test('rejects unsupported batch fields and out-of-range values before any device I/O', async () => {
+  const signal = new AbortController().signal;
+  const cases = [
+    [{ field: 'rtHead', value: 1 }, /Invalid magnetic batch field/],
+    ...[Number.NaN, -1, 0x10000, 1.5].map(value => [{ field: 'fixedPress', value }, /Invalid fixed press/]),
+    ...[Number.NaN, -1, 2, 0.5].map(value => [{ field: 'rtFlag', value }, /Invalid RT flag value/]),
+  ];
+  for (const [change, pattern] of cases) {
+    const fixture = await editFixture();
+    await assert.rejects(applyOwnedSu68MagneticBatch(fixture.hid, fixture.baseline,
+      [{ row: 0, column: 0 }], change, signal), { name: 'RangeError', message: pattern });
+    assert.deepEqual(fixture.settings, []);
+    assert.deepEqual(fixture.reads, []);
+    assertEditHandles(fixture, 0);
+  }
+});
+
+test('rejects missing or unsupported records and unbound baselines before any device I/O', async () => {
+  const signal = new AbortController().signal;
+  const positions = [{ row: 0, column: 0 }, { row: 0, column: 4 }];
+  const change = { field: 'rtFlag', value: 0 };
+  const missing = await editFixture();
+  missing.baseline.records.splice(4, 1);
+  await assert.rejects(applyOwnedSu68MagneticBatch(missing.hid, missing.baseline,
+    positions, change, signal), /missing from the snapshot/);
+  assert.deepEqual(missing.settings, []);
+  assert.deepEqual(missing.reads, []);
+  assertEditHandles(missing, 0);
+
+  const flagged = await editFixture();
+  flagged.baseline.records[4].rtFlag = 2;
+  await assert.rejects(applyOwnedSu68MagneticBatch(flagged.hid, flagged.baseline,
+    positions, change, signal), /unsupported RT flag/);
+  assert.deepEqual(flagged.settings, []);
+  assert.deepEqual(flagged.reads, []);
+  assertEditHandles(flagged, 0);
+
+  const unbound = await editFixture();
+  await assert.rejects(applyOwnedSu68MagneticBatch(unbound.hid, { ...unbound.baseline },
+    [{ row: 0, column: 0 }], change, signal), /not bound/);
+  assert.deepEqual(unbound.settings, []);
+  assert.deepEqual(unbound.reads, []);
+  assertEditHandles(unbound, 0);
+});
+
+test('rejects a stale bank at the first hop without sending a setting frame', async () => {
+  const fixture = await editFixture();
+  const { hid, bank, settings, reads, baseline } = fixture;
+  bank[1051] ^= 1;
+
+  await assert.rejects(applyOwnedSu68MagneticBatch(hid, baseline,
+    [{ row: 0, column: 0 }, { row: 4, column: 14 }], { field: 'fixedPress', value: editedFixedPress },
+    new AbortController().signal), error => {
+    assert.ok(error instanceof Su68BatchEditError);
+    assert.deepEqual(error.applied, []);
+    assert.equal(error.skipped, 0);
+    assert.match(error.message, /after 0 completed and 0 skipped edit\(s\)/);
+    assert.match(String(error.cause), /Device state changed/);
+    return true;
+  });
+  assert.deepEqual(settings, []);
+  assert.deepEqual(reads, [bank]);
+  assertEditHandles(fixture, 1);
+});
+
+test('stops at the first failed hop and leaves the verified prefix without a later edit', async () => {
+  const fixture = await editFixture({ alterReadback(raw, settingCount) {
+    if (settingCount === 2) raw[1051] ^= 1;
+  } });
+  const { hid, bank, settings, reads, baseline } = fixture;
+  const positions = [{ row: 0, column: 0 }, { row: 0, column: 1 }, { row: 4, column: 14 }];
+
+  await assert.rejects(applyOwnedSu68MagneticBatch(hid, baseline, positions,
+    { field: 'fixedPress', value: editedFixedPress }, new AbortController().signal), error => {
+    assert.ok(error instanceof Su68BatchEditError);
+    assert.deepEqual(error.applied, [{ row: 0, column: 0 }]);
+    assert.equal(error.skipped, 0);
+    assert.match(error.message, /after 1 completed and 0 skipped edit\(s\)/);
+    assert.ok(error.cause instanceof Error);
+    assert.ok(!(error.cause instanceof Su68RecoveryRequiredError));
+    assert.match(error.cause.message, /original bank restored and verified/);
+    assert.match(error.cause.cause.message, /another record changed/);
+    return true;
+  });
+
+  const expected = originalM1Bank();
+  expected.writeUInt16LE(editedFixedPress, 8);
+  assert.deepEqual(settings, [
+    keyEditFrame({ ...baseline.records[0], fixedPress: editedFixedPress }),
+    keyEditFrame({ ...baseline.records[1], fixedPress: editedFixedPress }),
+    keyEditFrame(baseline.records[1]),
+  ]);
+  assert.ok(!settings.some(([, data]) => {
+    const logical = wire(data.subarray(1), txMask);
+    return logical[0] === 8 && logical[1] === 0x31 && logical[4] === 4 && logical[5] === 14;
+  }), 'the third selected record must never be sent');
+  assert.deepEqual(bank, expected);
+  assert.deepEqual(reads[1], expected);
+  assert.deepEqual(reads[2], expected);
+  assert.equal(reads.length, 6);
+  assertEditHandles(fixture, 3);
+});
+
+test('preserves a recovery-required failure as the batch cause', async () => {
+  const fixture = await editFixture({ alterReadback(raw, settingCount) {
+    if (settingCount >= 2) raw[1051] ^= 1;
+  } });
+  const { hid, bank, settings, baseline } = fixture;
+  const positions = [{ row: 0, column: 0 }, { row: 0, column: 1 }, { row: 4, column: 14 }];
+
+  await assert.rejects(applyOwnedSu68MagneticBatch(hid, baseline, positions,
+    { field: 'fixedPress', value: editedFixedPress }, new AbortController().signal), error => {
+    assert.ok(error instanceof Su68BatchEditError);
+    assert.deepEqual(error.applied, [{ row: 0, column: 0 }]);
+    assert.equal(error.skipped, 0);
+    assert.ok(error.cause instanceof Su68RecoveryRequiredError);
+    assert.match(error.message, /restoration is unverified/i);
+    assert.match(error.cause.errors[0].message, /another record changed/);
+    assert.match(error.cause.errors[1].message, /Restoration did not reproduce/);
+    return true;
+  });
+
+  const expected = originalM1Bank();
+  expected.writeUInt16LE(editedFixedPress, 8);
+  assert.deepEqual(settings, [
+    keyEditFrame({ ...baseline.records[0], fixedPress: editedFixedPress }),
+    keyEditFrame({ ...baseline.records[1], fixedPress: editedFixedPress }),
+    keyEditFrame(baseline.records[1]),
+  ]);
+  assert.ok(!settings.some(([, data]) => {
+    const logical = wire(data.subarray(1), txMask);
+    return logical[0] === 8 && logical[1] === 0x31 && logical[4] === 4 && logical[5] === 14;
+  }), 'the third selected record must never be sent');
+  assert.deepEqual(bank, expected);
+  assertEditHandles(fixture, 3);
 });
 
 test('cancellation in the deferred send window sends neither edit nor restoration', async () => {
@@ -770,6 +1147,93 @@ test('rejects a page fragment delivered out of order', async () => {
     { name: 'RangeError' });
 });
 
+test('reconstructs the witnessed 18-byte page 0x11 candidate from twelve bytes per fragment', async () => {
+  const first = Buffer.from('0102030405060708090a0b0c', 'hex');
+  const final = Buffer.from('1112131415161718191a1b1c', 'hex');
+  const replies = [packedReply(0x11, 2, 1, 6, first), packedReply(0x11, 2, 2, 6, final)];
+  const session = mockSession(transcript([[0x11, replies]]));
+  const page = await readJ2w68Page(session.transport, 0x11, { randomTail: session.randomTail });
+  assert.equal(page.fragments, 2);
+  assert.deepEqual([...page.bytes], [...first.subarray(0, 6), ...final.subarray(0, 6)]);
+  assert.equal(page.candidateFullBytes.length, 18);
+  assert.deepEqual([...page.candidateFullBytes], [...first, ...final.subarray(0, 6)]);
+});
+
+test('reconstructs the witnessed 218-byte page 0x06 candidate without changing the advertised projection', async () => {
+  const payloads = Array.from({ length: 19 }, (_, index) =>
+    Array.from({ length: 12 }, (_, offset) => index * 12 + offset + 1));
+  const replies = payloads.map((payload, index) => packedReply(0x06, 19, index + 1, 2, payload));
+  const session = mockSession(transcript([[0x06, replies]]));
+  const page = await readJ2w68Page(session.transport, 0x06, { randomTail: session.randomTail });
+  assert.equal(page.fragments, 19);
+  assert.equal(page.bytes.length, 38);
+  assert.deepEqual([...page.bytes], payloads.flatMap(payload => payload.slice(0, 2)));
+  assert.equal(page.candidateFullBytes.length, 218);
+  assert.deepEqual([...page.candidateFullBytes], [...payloads.slice(0, 18).flat(), ...payloads[18].slice(0, 2)]);
+});
+
+test('rejects page fragments whose advertised length is outside one to twelve bytes', async () => {
+  for (const length of [0, 13]) {
+    const session = mockSession([output([8, 0, 0x05]), ['receive', packedReply(0x05, 1, 1, length, [1, 2, 3])]]);
+    await assert.rejects(readJ2w68Page(session.transport, 0x05, { randomTail: session.randomTail }),
+      { name: 'RangeError' });
+  }
+});
+
+test('rejects a page stream whose later reply changes the advertised total', async () => {
+  const replies = [packedReply(0x05, 2, 1, 4, [1, 2, 3, 4]), packedReply(0x05, 3, 2, 4, [5, 6, 7, 8])];
+  const session = mockSession(transcript([[0x05, replies]]));
+  await assert.rejects(readJ2w68Page(session.transport, 0x05, { randomTail: session.randomTail }),
+    { name: 'RangeError' });
+});
+
+test('leaves the candidate unset for a generic page stream', async () => {
+  const replies = [
+    packedReply(0x05, 2, 1, 6, Buffer.from('0102030405060708090a0b0c', 'hex')),
+    packedReply(0x05, 2, 2, 6, Buffer.from('1112131415161718191a1b1c', 'hex')),
+  ];
+  const session = mockSession(transcript([[0x05, replies]]));
+  const page = await readJ2w68Page(session.transport, 0x05, { randomTail: session.randomTail });
+  assert.equal(page.bytes.length, 12);
+  assert.equal(page.candidateFullBytes, null);
+});
+
+test('leaves the candidate unset when a witnessed selector differs in shape', async () => {
+  const cases = [
+    [0x11, [packedReply(0x11, 2, 1, 8, Buffer.alloc(12, 1)), packedReply(0x11, 2, 2, 6, Buffer.alloc(12, 2))]],
+    [0x02, [packedReply(0x02, 2, 1, 8, Buffer.alloc(12, 3)), packedReply(0x02, 2, 2, 8, Buffer.alloc(12, 4))]],
+    [0x13, Array.from({ length: 401 }, (_, index) =>
+      packedReply(0x13, 401, index + 1, index === 400 ? 7 : 8, Buffer.alloc(12, index)))],
+    [0x06, [packedReply(0x06, 1, 1, 2, Buffer.alloc(12, 1))]],
+    [0x06, Array.from({ length: 19 }, (_, index) =>
+      packedReply(0x06, 19, index + 1, index === 18 ? 3 : 2, Buffer.alloc(12, index)))],
+  ];
+  for (const [selector, replies] of cases) {
+    const session = mockSession(transcript([[selector, replies]]));
+    const page = await readJ2w68Page(session.transport, selector, { randomTail: session.randomTail });
+    assert.equal(page.candidateFullBytes, null);
+  }
+});
+
+test('exposes the 401-fragment candidate while keeping the advertised projection', async () => {
+  const count = 401;
+  const replies = Array.from({ length: count }, (_, index) => {
+    const payload = Array.from({ length: 12 }, (_, offset) => (index * 12 + offset) & 0xff);
+    return packedReply(0x13, count, index + 1, 8, payload);
+  });
+  const session = mockSession(transcript([[0x13, replies]]));
+  const page = await readJ2w68Page(session.transport, 0x13, { randomTail: session.randomTail });
+  assert.equal(page.fragments, count);
+  assert.equal(page.bytes.length, count * 8);
+  assert.deepEqual([...page.bytes.subarray(0, 16)], [...Array(8).keys(), 12, 13, 14, 15, 16, 17, 18, 19]);
+  assert.equal(page.candidateFullBytes.length, (count - 1) * 12 + 8);
+  assert.deepEqual([...page.candidateFullBytes.subarray(0, 24)], Array.from({ length: 24 }, (_, index) => index));
+  const finalOffset = (count - 1) * 12;
+  const finalPayload = Array.from({ length: 8 }, (_, offset) => (finalOffset + offset) & 0xff);
+  assert.deepEqual([...page.candidateFullBytes.subarray(finalOffset)], finalPayload);
+  assert.deepEqual([...page.bytes.subarray((count - 1) * 8)], finalPayload);
+});
+
 test('encodes a remap session with the captured payload positions', async () => {
   const frames = encodeJ2w68RemapSession({ keyIndex: 5, row: 3, column: 7, mode: 1 });
   assert.equal(frames.length, 3);
@@ -839,4 +1303,276 @@ test('rejects remap records outside the captured ranges', async () => {
     { keyIndex: 5, row: 3, column: 7, mode: 2 }]) {
     assert.throws(() => encodeJ2w68RemapSession(bad), { name: 'RangeError' });
   }
+});
+
+const m2SpaceOffset = (4 * 15 + 5) * 14;
+const m2SpaceReceiptHex = '00ca00000000000000000000ff00000801001900';
+const m2SpaceRecord = {
+  row: 4, column: 5, rtFlag: 1, rtHead: 150, rtPress: 320, rtRelease: 260,
+  fixedPress: 180, fixedRelease: 30, fixedDead: 0,
+};
+
+function originalM2Bank(head = 149) {
+  const raw = Buffer.alloc(1052);
+  raw[m2SpaceOffset] = 1;
+  raw[m2SpaceOffset + 1] = 0x99;
+  [head, 320, 260, 180, 30, 0]
+    .forEach((value, index) => raw.writeUInt16LE(value, m2SpaceOffset + 2 + index * 2));
+  return raw;
+}
+
+function m2SpaceFrame(head) {
+  const payload = Buffer.alloc(20);
+  payload.set([8, 0x31, 1, 1, 4, 5, 1]);
+  [head, 320, 260, 180, 30, 0].forEach((value, index) => payload.writeUInt16LE(value, 7 + index * 2));
+  return output(payload);
+}
+
+// Baseline is a full active-M2 read: the startup prefix reports layer 1, then
+// the stock reader repeats M1 before the 0xc8/0x1a M2 transfer.
+async function m2HeadFixture({
+  head = 149, activeLayer = 1, receiptHex = m2SpaceReceiptHex,
+  alterReadback = () => {}, failRead = () => false,
+} = {}) {
+  const bank = originalM2Bank(head);
+  const settings = [];
+  const reads = [];
+  let expected;
+  const { hid, device, calls } = fakeOwnedHid({
+    open: async () => { expected = undefined; },
+    close: async () => { assert.equal(expected?.length ?? 0, 0, 'Incomplete stock read'); },
+  });
+  device.sendReport = async (id, data) => {
+    assert.equal(device.opened, true);
+    assert.equal(id, 4);
+    assert.equal(data.byteLength, 20);
+    const payload = wire(data, txMask);
+    const sent = ['send', Buffer.from([id, ...data])];
+    if (payload[0] === 8 && payload[1] === 0x31) {
+      settings.push(sent);
+      assert.equal(expected, undefined, 'The preflight transcript must finish before a setting report');
+      assert.deepEqual([...payload.subarray(2, 4)], [1, 1], 'the head edit must target layer 1');
+      assert.deepEqual([...payload.subarray(4, 6)], [4, 5]);
+      bank[m2SpaceOffset] = payload[6];
+      payload.copy(bank, m2SpaceOffset + 2, 7, 19);
+      device.input(input(Buffer.from(receiptHex, 'hex')));
+      return;
+    }
+    if (!expected) {
+      const readIndex = reads.length;
+      if (failRead(readIndex)) throw new Error(`read ${readIndex} failed`);
+      const replyBank = Buffer.from(bank);
+      alterReadback(replyBank, settings.length);
+      expected = transcript([
+        ...prefix(typeof activeLayer === 'function' ? activeLayer(settings.length, readIndex) : activeLayer),
+        [0x19, bankReplies(0x19, originalM1Bank())],
+        [0xc8, [bankCrcReply(0xc8)]],
+        [0x1a, bankReplies(0x1a, replyBank)],
+      ]);
+      reads.push(replyBank);
+    }
+    const next = expected.shift();
+    assert.equal(next?.[0], 'send');
+    if (next[1][1] === (4 ^ txMask[0])) assert.equal(payload[0], 4); // HAND tail is random.
+    else assert.deepEqual(sent, next);
+    if (expected[0]?.[0] === 'receive') device.input(expected.shift()[1]);
+    if (expected.length === 0) expected = undefined;
+  };
+  const baseline = await readOwnedSu68Session(hid, new AbortController().signal, undefined, { bank: 2 });
+  calls.length = 0;
+  reads.length = 0;
+  return { hid, device, calls, bank, settings, reads, baseline };
+}
+
+test('crosses each witnessed active-M2 SPACE state with the exact layer-1 frame and a full M2 readback', async () => {
+  for (const [head, target] of [[149, 150], [150, 149]]) {
+    const fixture = await m2HeadFixture({ head });
+    const { hid, bank, settings, reads, baseline } = fixture;
+    const snapshot = await applyOwnedSu68M2SpaceHead(hid, baseline, target, new AbortController().signal);
+
+    assert.deepEqual(settings, [m2SpaceFrame(target)]);
+    assert.deepEqual(reads, [originalM2Bank(head), originalM2Bank(target)]);
+    assert.deepEqual(bank, originalM2Bank(target));
+    assert.deepEqual(Buffer.from(snapshot.rawBank), originalM2Bank(target));
+    assert.equal(snapshot.bank, 2);
+    assert.equal(snapshot.activeMagneticLayer, 1);
+    assert.deepEqual(snapshot.records.find(r => r.row === 4 && r.column === 5), { ...m2SpaceRecord, rtHead: target });
+    assertEditHandles(fixture, 1);
+  }
+});
+
+test('keeps the second M2 head hop on the bound device without reselecting HID', async () => {
+  const fixture = await m2HeadFixture({ head: 149 });
+  const { hid, bank, settings, reads } = fixture;
+  const signal = new AbortController().signal;
+  const first = await applyOwnedSu68M2SpaceHead(hid, fixture.baseline, 150, signal);
+  fixture.calls.length = 0;
+  settings.length = 0;
+  reads.length = 0;
+  hid.getDevices = async () => assert.fail('The bound device must be reused');
+
+  const second = await applyOwnedSu68M2SpaceHead(hid, first, 149, signal);
+  assert.deepEqual(settings, [m2SpaceFrame(149)]);
+  assert.deepEqual(bank, originalM2Bank(149));
+  assert.deepEqual(Buffer.from(second.rawBank), originalM2Bank(149));
+  assertEditHandles(fixture, 1);
+});
+
+test('accepts the exact M2 receipt only on layer 1 and never mixes it with the M1 shapes', async () => {
+  const signal = new AbortController().signal;
+  const sends = [];
+  const hid = new FakeHid();
+  hid.sendReport = async (id, data) => {
+    sends.push([id, Buffer.from(data)]);
+    hid.input(input(Buffer.from(m2SpaceReceiptHex, 'hex')));
+  };
+  await writeJ2w68KeyOnOpenHidDevice(hid, m2SpaceRecord, signal, undefined, 1);
+  assert.deepEqual([sends[0][0], ...sends[0][1]], [4, ...m2SpaceFrame(150)[1].subarray(1)]);
+  assert.equal(sends[0][1].byteLength, 20);
+  assert.equal(hid.listeners, 0);
+
+  for (const ackHex of [keyEditAckHex, capturedKeyEditAckHex]) {
+    const wrong = new FakeHid();
+    wrong.sendReport = async () => wrong.input(input(Buffer.from(ackHex, 'hex')));
+    await assert.rejects(writeJ2w68KeyOnOpenHidDevice(wrong, m2SpaceRecord, signal, undefined, 1),
+      /Unexpected acknowledgement for SU68 key edit/);
+    assert.equal(wrong.listeners, 0);
+  }
+
+  const m1WithM2Receipt = new FakeHid();
+  m1WithM2Receipt.sendReport = async () => m1WithM2Receipt.input(input(Buffer.from(m2SpaceReceiptHex, 'hex')));
+  await assert.rejects(writeJ2w68KeyOnOpenHidDevice(m1WithM2Receipt, ackRecord, signal),
+    /Unexpected acknowledgement for SU68 key edit/);
+  assert.equal(m1WithM2Receipt.listeners, 0);
+});
+
+test('rejects every one-byte near miss of the M2 receipt on layer 1', async () => {
+  const captured = Buffer.from(m2SpaceReceiptHex, 'hex');
+  assert.equal(captured.length, 20);
+  for (let index = 0; index < captured.length; index++) {
+    const nearMiss = Buffer.from(captured);
+    nearMiss[index] ^= 1;
+    const hid = new FakeHid();
+    hid.sendReport = async () => hid.input(input(nearMiss));
+    await assert.rejects(writeJ2w68KeyOnOpenHidDevice(hid, m2SpaceRecord, new AbortController().signal, undefined, 1),
+      /Unexpected acknowledgement for SU68 key edit/);
+    assert.equal(hid.listeners, 0);
+  }
+});
+
+test('rejects an unrecognized or unchanged M2 SPACE record before any device I/O', async () => {
+  const signal = new AbortController().signal;
+  const cases = [
+    ['unrecognized head', baseline => { findM2Record(baseline).rtHead = 151; }, 150, /not one of the two witnessed states/],
+    ['unrecognized fixed press', baseline => { findM2Record(baseline).fixedPress = 181; }, 150, /not one of the two witnessed states/],
+    ['unchanged head', () => {}, 149, /already has the requested head/],
+  ];
+  for (const [name, mutate, target, pattern] of cases) {
+    const fixture = await m2HeadFixture({ head: 149 });
+    mutate(fixture.baseline);
+    fixture.hid.getDevices = async () => assert.fail('Validation must finish before device access');
+    await assert.rejects(applyOwnedSu68M2SpaceHead(fixture.hid, fixture.baseline, target, signal), pattern, name);
+    assert.deepEqual(fixture.settings, [], name);
+    assert.deepEqual(fixture.reads, [], name);
+    assertEditHandles(fixture, 0);
+  }
+});
+
+function findM2Record(snapshot) {
+  return snapshot.records.find(record => record.row === 4 && record.column === 5);
+}
+
+test('rejects an unbound M2 baseline before any device I/O', async () => {
+  const fixture = await m2HeadFixture({ head: 149 });
+  fixture.hid.getDevices = async () => assert.fail('The baseline must be bound to a device');
+  await assert.rejects(applyOwnedSu68M2SpaceHead(fixture.hid, { ...fixture.baseline }, 150,
+    new AbortController().signal), /not bound/);
+  assert.deepEqual(fixture.settings, []);
+  assert.deepEqual(fixture.reads, []);
+  assertEditHandles(fixture, 0);
+});
+
+test('rejects a baseline or fresh read that is not active M2 before the setting report', async () => {
+  const signal = new AbortController().signal;
+  const wrongBank = await m2HeadFixture({ head: 149, activeLayer: 0 });
+  wrongBank.hid.getDevices = async () => assert.fail('An inactive M2 baseline must be rejected before device selection');
+  await assert.rejects(applyOwnedSu68M2SpaceHead(wrongBank.hid, wrongBank.baseline, 150, signal),
+    /Only the active M2 bank/);
+  assert.deepEqual(wrongBank.settings, []);
+  assert.deepEqual(wrongBank.reads, []);
+  assertEditHandles(wrongBank, 0);
+
+  let activeLayer = 1;
+  const switched = await m2HeadFixture({ head: 149, activeLayer: () => activeLayer });
+  activeLayer = 0;
+  await assert.rejects(applyOwnedSu68M2SpaceHead(switched.hid, switched.baseline, 150, signal),
+    /Device state changed/);
+  assert.deepEqual(switched.settings, []);
+  assert.equal(switched.reads.length, 1);
+  assertEditHandles(switched, 1);
+});
+
+test('rejects a stale M2 raw bank before sending any setting frame', async () => {
+  const fixture = await m2HeadFixture({ head: 149 });
+  fixture.bank[1051] ^= 1; // A padding-only difference must still invalidate the draft.
+  await assert.rejects(applyOwnedSu68M2SpaceHead(fixture.hid, fixture.baseline, 150,
+    new AbortController().signal), /Device state changed/);
+  assert.deepEqual(fixture.settings, []);
+  assert.deepEqual(fixture.reads, [fixture.bank]);
+  assertEditHandles(fixture, 1);
+});
+
+test('reports a changed M2 state after collateral readback without retrying or restoring', async () => {
+  const fixture = await m2HeadFixture({ head: 149, alterReadback(raw, settingCount) {
+    if (settingCount === 1) raw[1051] ^= 1;
+  } });
+  await assert.rejects(applyOwnedSu68M2SpaceHead(fixture.hid, fixture.baseline, 150,
+    new AbortController().signal), error => {
+    assert.ok(!(error instanceof Su68RecoveryRequiredError));
+    assert.equal(error.message, 'M2 state may have changed; reread M2 before another attempt');
+    assert.match(error.cause.message, /did not read back exactly/);
+    return true;
+  });
+  assert.deepEqual(fixture.settings, [m2SpaceFrame(150)], 'no second setting report may be sent');
+  assert.equal(fixture.reads.length, 2);
+  assertEditHandles(fixture, 1);
+});
+
+test('reports a failed M2 post-read exactly once without a second setter', async () => {
+  const fixture = await m2HeadFixture({ head: 150, failRead: readIndex => readIndex === 1 });
+  await assert.rejects(applyOwnedSu68M2SpaceHead(fixture.hid, fixture.baseline, 149,
+    new AbortController().signal), error => {
+    assert.ok(!(error instanceof Su68RecoveryRequiredError));
+    assert.equal(error.message, 'M2 state may have changed; reread M2 before another attempt');
+    assert.match(error.cause.message, /read 1 failed/);
+    return true;
+  });
+  assert.deepEqual(fixture.settings, [m2SpaceFrame(149)]);
+  assert.equal(fixture.reads.length, 1);
+  assertEditHandles(fixture, 1);
+});
+
+test('wraps a rejected M2 receipt but never retries the report', async () => {
+  const fixture = await m2HeadFixture({ head: 149, receiptHex: capturedKeyEditAckHex });
+  await assert.rejects(applyOwnedSu68M2SpaceHead(fixture.hid, fixture.baseline, 150,
+    new AbortController().signal), error => {
+    assert.ok(!(error instanceof Su68RecoveryRequiredError));
+    assert.equal(error.message, 'M2 state may have changed; reread M2 before another attempt');
+    assert.match(error.cause.message, /Unexpected acknowledgement for SU68 key edit/);
+    return true;
+  });
+  assert.deepEqual(fixture.settings, [m2SpaceFrame(150)]);
+  assert.equal(fixture.reads.length, 1);
+  assertEditHandles(fixture, 1);
+});
+
+test('a pre-send abort opens no handle and sends no M2 report', async () => {
+  const fixture = await m2HeadFixture({ head: 149 });
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(applyOwnedSu68M2SpaceHead(fixture.hid, fixture.baseline, 150, controller.signal),
+    { name: 'AbortError' });
+  assert.deepEqual(fixture.settings, []);
+  assert.deepEqual(fixture.reads, []);
+  assertEditHandles(fixture, 0);
 });

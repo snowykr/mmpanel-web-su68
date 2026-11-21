@@ -275,9 +275,9 @@ export function encodeJ2w68LayerFrame(layer: number) {
 
 // The backlight preset is one bare frame of its own family: "08 05" followed by
 // the preset index and that preset's own parameters (speed, colour phases). The
-// stock client applies a preset when the settings view is left, and the device
-// stores only the index, at page 0x06 byte 0. Every frame below was captured from
-// the panel by walking the tile grid in order, so a write replays the parameters
+// captures bracket opening and leaving each stock settings view; departure
+// is not established as the producer. The preset index is verified at page
+// 0x06 byte 0. Each frame came from the stock tile grid, so a write replays the parameters
 // the panel itself applied rather than inventing them.
 //
 // Index 13 is unused by any tile on firmware 1.5.7; the tiles occupy 1..12 and
@@ -338,4 +338,85 @@ export function readLightWrite(before: Uint8Array, after: Uint8Array, index: num
   const changed = remapPageDiff(before, after);
   const applied = before.length === after.length && changed.length === 1 && changed[0] === 0 && readLightEffect(after) === index;
   return { applied, changed, before: readLightEffect(before), after: readLightEffect(after) };
+}
+
+// Page 0x11 returns 18 bytes and carries the four named lighting switches.
+// The stock capture covers all sixteen combinations of the four switches:
+// 0x01 is on and 0x00 is off. Every other byte must match the baseline.
+export const lightingZonePageSelector = 0x11;
+
+export const lightingZones = {
+  back: { label: 'Back Light', offset: 5 },
+  under: { label: 'Under Light', offset: 9 },
+  enter: { label: 'Enter Light', offset: 7 },
+  single: { label: 'Single Light', offset: 6 },
+} as const;
+
+export type LightingZone = keyof typeof lightingZones;
+export type BacklightBrightness = 216 | 255;
+
+const backlightBrightnessOffset = 3;
+const lightingBaseline = [
+  0xff, 0xff, 0xff, 0xff, 0x00, 0x01, 0x01, 0x01, 0x00,
+  0x01, 0x40, 0x01, 0x00, 0x01, 0x0a, 0x07, 0x08, 0x50,
+] as const;
+
+const lightingZoneOffsets: readonly number[] = Object.values(lightingZones).map(({ offset }) => offset);
+
+export function readLightingZoneStates(candidateFullBytes: Uint8Array | null): Record<LightingZone, boolean> | null {
+  if (candidateFullBytes === null || candidateFullBytes.byteLength !== lightingBaseline.length) return null;
+  for (let index = 0; index < lightingBaseline.length; index++) {
+    const value = candidateFullBytes[index];
+    if (lightingZoneOffsets.includes(index)) {
+      if (value !== 0x00 && value !== 0x01) return null;
+    } else if (value !== lightingBaseline[index]) {
+      return null;
+    }
+  }
+  return {
+    back: candidateFullBytes[lightingZones.back.offset] === 0x01,
+    under: candidateFullBytes[lightingZones.under.offset] === 0x01,
+    enter: candidateFullBytes[lightingZones.enter.offset] === 0x01,
+    single: candidateFullBytes[lightingZones.single.offset] === 0x01,
+  };
+}
+
+// The stock Back Light brightness slider was measured only with all four
+// switches on. The zone decoder still accepts only its sixteen 0xff states.
+export function readBacklightBrightness(candidateFullBytes: Uint8Array | null): BacklightBrightness | null {
+  if (candidateFullBytes === null || candidateFullBytes.byteLength !== lightingBaseline.length) return null;
+  const brightness = candidateFullBytes[backlightBrightnessOffset];
+  if (brightness !== 216 && brightness !== 255) return null;
+  for (let index = 0; index < lightingBaseline.length; index++) {
+    if (index !== backlightBrightnessOffset && candidateFullBytes[index] !== lightingBaseline[index]) return null;
+  }
+  return brightness;
+}
+
+function encodeLightingPayload(payload: Uint8Array) {
+  const frame = new Uint8Array(20);
+  frame.set([0x08, lightingZonePageSelector]);
+  frame.set(payload, 2);
+  return frameJ2w68Output(frame);
+}
+
+export function encodeJ2w68BacklightBrightnessFrame(brightness: BacklightBrightness) {
+  if (brightness !== 216 && brightness !== 255) {
+    throw new RangeError('Unknown Back Light brightness; no write was sent.');
+  }
+  const payload = Uint8Array.from(lightingBaseline);
+  payload[backlightBrightnessOffset] = brightness;
+  return { frame: encodeLightingPayload(payload), payload };
+}
+
+// Only a measured stock preimage is writable, and the frame changes only the
+// requested switch byte.
+export function encodeJ2w68LightingZoneFrame(before: Uint8Array, zone: LightingZone, enabled: boolean) {
+  if (!Object.hasOwn(lightingZones, zone)) throw new RangeError('Unknown lighting zone; no frame was sent.');
+  if (readLightingZoneStates(before) === null) {
+    throw new Error('Page 0x11 is not a recognized lighting zone preimage; no frame was sent.');
+  }
+  const payload = Uint8Array.from(before);
+  payload[lightingZones[zone].offset] = enabled ? 0x01 : 0x00;
+  return encodeLightingPayload(payload);
 }

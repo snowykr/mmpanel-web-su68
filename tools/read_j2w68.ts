@@ -46,6 +46,18 @@ export async function readJ2w68PageCrc(
   return decodeJ2w68PageCrc(decodeJ2w68Input(frame.reportId, frame.data), opcode);
 }
 
+// Captured transfers whose 20-byte reply payload holds more than the advertised
+// fragment length. This is a read projection only; it does not authorize writes.
+// Each profile retains all 12 payload bytes of a nonfinal fragment and the
+// advertised bytes of the final one.
+const programmingPageProfile = { fragments: 401, advertised: 8 };
+const candidateProfiles = new Map([
+  [0x02, programmingPageProfile], [0x04, programmingPageProfile], [0x13, programmingPageProfile],
+  [0x06, { fragments: 19, advertised: 2 }],
+  [0x11, { fragments: 2, advertised: 6 }],
+]);
+const candidateFragmentBytes = 12;
+
 // Read one whole configuration page. The fragment count is only known from the
 // first reply, so pacing uses HAND frames exactly like the bank reader.
 export async function readJ2w68Page(
@@ -57,6 +69,8 @@ export async function readJ2w68Page(
   trace?.('tx', request.data);
   await transport.send(request.reportId, request.data, deadline, true);
   const body: number[] = [];
+  const profile = candidateProfiles.get(selector);
+  let candidateFullBytes: Uint8Array | null = null;
   let total = 0;
   for (let index = 1; index <= Math.max(total, 1); index++) {
     deadline.throwIfAborted();
@@ -67,18 +81,34 @@ export async function readJ2w68Page(
     if (logical[0] !== 0x08 || logical[1] !== 0 || logical[2] !== selector) {
       throw new RangeError(`Unexpected reply to page 0x${selector.toString(16)}`);
     }
+    const receivedTotal = logical[3] | (logical[4] << 8);
     if (index === 1) {
-      total = logical[3] | (logical[4] << 8);
+      total = receivedTotal;
       if (total < 1) throw new RangeError('Empty page reply');
+      if (total === profile?.fragments) {
+        candidateFullBytes = new Uint8Array((total - 1) * candidateFragmentBytes + profile.advertised);
+      }
+    } else if (receivedTotal !== total) {
+      throw new RangeError(`Unexpected page fragment count ${receivedTotal}; expected ${total}`);
     }
     const receivedIndex = logical[5] | (logical[6] << 8);
     if (receivedIndex !== index) throw new RangeError(`Unexpected page fragment ${receivedIndex}/${total}`);
     const length = logical[7];
+    if (length < 1 || length > candidateFragmentBytes) {
+      throw new RangeError(`Invalid page fragment length ${length}`);
+    }
     for (let offset = 0; offset < length; offset++) body.push(logical[8 + offset]);
+    if (candidateFullBytes) {
+      if (length !== profile?.advertised) candidateFullBytes = null;
+      else {
+        const retained = index === total ? length : candidateFragmentBytes;
+        candidateFullBytes.set(logical.subarray(8, 8 + retained), (index - 1) * candidateFragmentBytes);
+      }
+    }
     const hand = encodeJ2w68Hand(randomTail());
     await transport.send(hand.reportId, hand.data, deadline, index < total);
   }
-  return { selector, fragments: total, bytes: Uint8Array.from(body) };
+  return { selector, fragments: total, bytes: Uint8Array.from(body), candidateFullBytes };
 }
 
 // Observed prefix on firmware 1.5.7, ending after the first magnetic bank.

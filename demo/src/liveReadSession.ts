@@ -1,10 +1,11 @@
-import { readJ2w68M1OnOpenHidDevice, readJ2w68PageCrcOnOpenHidDevice, readJ2w68PageOnOpenHidDevice, readJ2w68VersionOnOpenHidDevice, remapJ2w68BindingOnOpenHidDevice, selectJ2w68LayerOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68LightOnOpenHidDevice, writeJ2w68ModeOnOpenHidDevice, writeJ2w68TypeOnOpenHidDevice } from '../../tools/read_j2w68_webhid.ts';
-import type { CounterStrakeMode, DksAssignment, DksClear, FnAssignment, J2w68Layer, MediaAssignment, RemapBinding } from '../../tools/encode_j2w68_remap.ts';
+import { readJ2w68M1OnOpenHidDevice, readJ2w68PageCrcOnOpenHidDevice, readJ2w68PageOnOpenHidDevice, readJ2w68VersionOnOpenHidDevice, remapJ2w68BindingOnOpenHidDevice, selectJ2w68LayerOnOpenHidDevice, writeJ2w68BacklightBrightnessOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68LightingZoneOnOpenHidDevice, writeJ2w68LightOnOpenHidDevice, writeJ2w68ModeOnOpenHidDevice, writeJ2w68TypeOnOpenHidDevice } from '../../tools/read_j2w68_webhid.ts';
+import { lightingZonePageSelector, type BacklightBrightness, type CounterStrakeMode, type LightingZone, type DksAssignment, type DksClear, type FnAssignment, type J2w68Layer, type MediaAssignment, type RemapBinding } from '../../tools/encode_j2w68_remap.ts';
 import { j2w68PageCrcOpcodes } from '../../tools/decode_j2w68.ts';
 import type { J2w68Bank, J2w68Trace } from '../../tools/read_j2w68.ts';
 import { encodeJ2w68KeyEdit } from '../../tools/encode_j2w68_edit.ts';
 import { writeJ2w68KeyOnOpenHidDevice } from '../../tools/write_j2w68_webhid.ts';
 import { requestSu68Device, type HidChooser, type HidDeviceMetadata } from './hidIdentity.ts';
+import { su68Matrix } from './su68Matrix.ts';
 
 export type LiveHidDevice = HidDeviceMetadata & EventTarget & {
   readonly opened: boolean;
@@ -18,6 +19,8 @@ export type MagneticRecord = LiveSnapshot['records'][number];
 
 type OpenDevice = Parameters<typeof readJ2w68M1OnOpenHidDevice>[0];
 const snapshotDevices = new WeakMap<LiveSnapshot, LiveHidDevice>();
+export type LivePage = Awaited<ReturnType<typeof readJ2w68PageOnOpenHidDevice>>;
+const lightingZoneDevices = new WeakMap<LivePage, LiveHidDevice>();
 const ownedDevices = new WeakSet<LiveHidDevice>();
 
 export class Su68RecoveryRequiredError extends AggregateError {
@@ -27,6 +30,20 @@ export class Su68RecoveryRequiredError extends AggregateError {
       `Edit failed and restoration is unverified. Do not apply another edit. Edit: ${String(failure)} Restoration: ${String(recoveryFailure)}`);
     this.baseline = baseline;
     this.name = 'Su68RecoveryRequiredError';
+  }
+}
+
+export type Su68BatchPosition = { row: number; column: number };
+export type Su68BatchChange = { field: 'fixedPress'; value: number } | { field: 'rtFlag'; value: 0 | 1 };
+
+export class Su68BatchEditError extends Error {
+  readonly applied: readonly Su68BatchPosition[];
+  readonly skipped: number;
+  constructor(applied: readonly Su68BatchPosition[], skipped: number, cause: unknown) {
+    super(`SU68 batch edit failed after ${applied.length} completed and ${skipped} skipped edit(s). ${String(cause)}`, { cause });
+    this.applied = applied;
+    this.skipped = skipped;
+    this.name = 'Su68BatchEditError';
   }
 }
 
@@ -204,8 +221,10 @@ export async function readOwnedSu68Page(
   const device = boundBaseline === undefined ? await untilAborted(requestSu68Device(hid), signal) : boundDevice(boundBaseline);
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
   try {
-    return await withOwnedSu68Device(hid, deadline, device, (opened, session) =>
+    const page = await withOwnedSu68Device(hid, deadline, device, (opened, session) =>
       readJ2w68PageOnOpenHidDevice(opened, selector, session, { trace }));
+    if (selector === lightingZonePageSelector) lightingZoneDevices.set(page, device);
+    return page;
   } catch (failure) {
     if (signal.aborted) throw failure;
     throw new Error(`Page 0x${selector.toString(16)} did not answer within 60 s; this device may not expose it.`);
@@ -249,6 +268,45 @@ export async function setOwnedSu68Light(
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
   return withOwnedSu68Device(hid, deadline, device, (opened, session) =>
     writeJ2w68LightOnOpenHidDevice(opened, index, session, { trace }));
+}
+
+export function isBoundLightingDevice(page: LivePage, event: Event) {
+  const device = lightingZoneDevices.get(page);
+  return device !== undefined && device === (event as Event & { device?: LiveHidDevice }).device;
+}
+
+// Both page 0x11 writes require the actual same-device page, not the UI's
+// projection. Transport compares its exact bytes again before sending a frame.
+async function writeBoundLightingPage<T extends { page: LivePage }>(
+  hid: LiveHid, signal: AbortSignal, page: LivePage,
+  write: (device: OpenDevice, session: AbortSignal, expectedPreimage: Uint8Array) => Promise<T>,
+) {
+  signal.throwIfAborted();
+  const device = lightingZoneDevices.get(page);
+  if (!device) throw new Error('Read lighting zones on the target device first. No write was sent.');
+  const preimage = page.candidateFullBytes;
+  if (!preimage) throw new Error('The bound lighting page has no exact preimage; reread lighting zones. No write was sent.');
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
+  const result = await withOwnedSu68Device(hid, deadline, device, (opened, session) =>
+    write(opened, session, preimage));
+  lightingZoneDevices.set(result.page, device);
+  return result;
+}
+
+export function writeOwnedSu68LightingZone(
+  hid: LiveHid, signal: AbortSignal, zone: LightingZone, enabled: boolean, page: LivePage,
+  { trace }: { trace?: J2w68Trace } = {},
+) {
+  return writeBoundLightingPage(hid, signal, page, (opened, session, expectedPreimage) =>
+    writeJ2w68LightingZoneOnOpenHidDevice(opened, zone, enabled, session, { trace, expectedPreimage }));
+}
+
+export function writeOwnedSu68BacklightBrightness(
+  hid: LiveHid, signal: AbortSignal, brightness: BacklightBrightness, page: LivePage,
+  { trace }: { trace?: J2w68Trace } = {},
+) {
+  return writeBoundLightingPage(hid, signal, page, (opened, session, expectedPreimage) =>
+    writeJ2w68BacklightBrightnessOnOpenHidDevice(opened, brightness, session, { trace, expectedPreimage }));
 }
 
 // A DKS assignment or clear is the same session with a command-type record, and is
@@ -302,6 +360,7 @@ function sameRecords(a: MagneticRecord[], b: MagneticRecord[]) {
 export function isSu68SnapshotRestored(snapshot: LiveSnapshot, baseline: LiveSnapshot) {
   const device = snapshotDevices.get(baseline);
   return device !== undefined && snapshotDevices.get(snapshot) === device
+    && baseline.bank === 1 && snapshot.bank === 1
     && baseline.activeMagneticLayer === 0 && snapshot.activeMagneticLayer === 0
     && sameBytes(snapshot.rawBank, baseline.rawBank);
 }
@@ -371,4 +430,143 @@ export async function applyOwnedSu68Edit(
     }
     throw new Error(`Edit failed; original bank restored and verified. ${String(failure)}`, { cause: failure });
   }
+}
+
+const m2SpaceHeadFields = {
+  rtFlag: 1, rtPress: 320, rtRelease: 260,
+  fixedPress: 180, fixedRelease: 30, fixedDead: 0,
+} as const;
+
+// The stock-observed active-M2 SPACE (4,5) record differs between its two
+// witnessed states only in rtHead. Every other field is fixed.
+function isM2SpaceHeadRecord(record: MagneticRecord) {
+  return (Object.keys(m2SpaceHeadFields) as (keyof typeof m2SpaceHeadFields)[])
+    .every(key => record[key] === m2SpaceHeadFields[key])
+    && (record.rtHead === 149 || record.rtHead === 150);
+}
+
+export type M2SpaceHeadTarget = 149 | 150;
+type M2SpaceSnapshot = Pick<LiveSnapshot, 'bank' | 'activeMagneticLayer'> & { records: readonly MagneticRecord[] };
+
+export function m2SpaceHeadTarget(snapshot: M2SpaceSnapshot | null): M2SpaceHeadTarget | null {
+  if (!snapshot || snapshot.bank !== 2 || snapshot.activeMagneticLayer !== 1) return null;
+  const record = snapshot.records.find(({ row, column }) => row === 4 && column === 5);
+  if (!record || !isM2SpaceHeadRecord(record)) return null;
+  return record.rtHead === 149 ? 150 : 149;
+}
+
+// Cross exactly the two witnessed active-M2 SPACE (4,5) records. The baseline
+// must be the other state, the fresh bank must match it byte for byte, and one
+// direct layer-1 report is judged by a full M2 readback. There is no selector
+// frame, no M3 path, and no restoration attempt: a post-send failure only tells
+// the caller to reread M2 before trying again.
+export async function applyOwnedSu68M2SpaceHead(
+  hid: LiveHid, baseline: LiveSnapshot, target: M2SpaceHeadTarget, signal: AbortSignal,
+): Promise<LiveSnapshot> {
+  signal.throwIfAborted();
+  if (target !== 149 && target !== 150) throw new RangeError('Invalid M2 SPACE head');
+  if (baseline.bank !== 2 || baseline.activeMagneticLayer !== 1) {
+    throw new Error('Only the active M2 bank is supported.');
+  }
+  const original = baseline.records.find(r => r.row === 4 && r.column === 5);
+  if (!original || !isM2SpaceHeadRecord(original)) {
+    throw new Error('The M2 SPACE (4,5) record is not one of the two witnessed states; no report was sent.');
+  }
+  if (original.rtHead === target) {
+    throw new Error('The M2 SPACE (4,5) record already has the requested head; no report was sent.');
+  }
+  const record: MagneticRecord = { ...original, rtHead: target };
+  encodeJ2w68KeyEdit(1, record); // Validate the exact layer-1 preimage before any device access.
+  const device = boundDevice(baseline);
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(25_000)]);
+  let attempted = false;
+
+  try {
+    const snapshot = await withOwnedSu68Device(hid, deadline, device, async (opened, session) => {
+      const fresh = await readJ2w68M1OnOpenHidDevice(opened, session, { bank: 2 });
+      // The raw bank is authoritative; the opaque CRC is allowed to differ.
+      if (m2SpaceHeadTarget(fresh) !== target || !sameBytes(fresh.rawBank, baseline.rawBank)) {
+        throw new Error('Device state changed. Read a fresh snapshot before applying.');
+      }
+      const expectedBytes = fresh.rawBank.slice();
+      const at = (4 * 15 + 5) * 14;
+      new DataView(expectedBytes.buffer).setUint16(at + 2, target, true);
+      await writeJ2w68KeyOnOpenHidDevice(opened, record, session, () => { attempted = true; }, 1);
+      const verified = await readJ2w68M1OnOpenHidDevice(opened, session, { bank: 2 });
+      if (verified.activeMagneticLayer !== 1 || !sameBytes(verified.rawBank, expectedBytes)) {
+        throw new Error('The M2 SPACE record did not read back exactly, or another record changed.');
+      }
+      return verified;
+    });
+    snapshotDevices.set(snapshot, device);
+    return snapshot;
+  } catch (failure) {
+    if (!attempted) throw failure;
+    throw new Error('M2 state may have changed; reread M2 before another attempt', { cause: failure });
+  }
+}
+
+const stockMatrixPositions = new Set(su68Matrix.map(({ row, column }) => `${row},${column}`));
+
+// Apply one magnetic field to several verified stock matrix records. Every
+// selected record keeps its other fields, the whole selection is checked before
+// the first report, and each hop is the existing single-key transaction against
+// the prior verified snapshot on the same tracked device.
+export async function applyOwnedSu68MagneticBatch(
+  hid: LiveHid, baseline: LiveSnapshot, positions: readonly Su68BatchPosition[],
+  change: Su68BatchChange, signal: AbortSignal,
+): Promise<{ snapshot: LiveSnapshot; applied: readonly Su68BatchPosition[]; skipped: number }> {
+  signal.throwIfAborted();
+  if (positions.length === 0) throw new Error('Select at least one stock matrix position.');
+  const { field, value } = change;
+  switch (field) {
+    case 'fixedPress':
+      if (!Number.isInteger(value) || value < 0 || value > 0xffff) throw new RangeError('Invalid fixed press value');
+      break;
+    case 'rtFlag':
+      if (value !== 0 && value !== 1) throw new RangeError('Invalid RT flag value');
+      break;
+    default:
+      throw new RangeError('Invalid magnetic batch field');
+  }
+  boundDevice(baseline);
+  if (baseline.bank !== 1 || baseline.activeMagneticLayer !== 0) {
+    throw new Error('Only the active M1 bank is supported.');
+  }
+
+  const seen = new Set<string>();
+  for (const { row, column } of positions) {
+    const position = `${row},${column}`;
+    if (seen.has(position)) throw new Error(`Duplicate matrix position ${position}.`);
+    seen.add(position);
+    if (!stockMatrixPositions.has(position)) throw new Error(`Matrix position ${position} is not in the stock layout.`);
+  }
+
+  const work: Su68BatchPosition[] = [];
+  for (const { row, column } of positions) {
+    const record = baseline.records.find(r => r.row === row && r.column === column);
+    if (!record) throw new Error(`Matrix position ${row},${column} is missing from the snapshot.`);
+    if (record.rtFlag !== 0 && record.rtFlag !== 1) {
+      throw new Error(`Matrix position ${row},${column} has an unsupported RT flag.`);
+    }
+    encodeJ2w68KeyEdit(0, record); // Validate the preimage needed for restoration.
+    if (record[field] !== value) work.push({ row, column });
+  }
+  const skipped = positions.length - work.length;
+  if (work.length === 0) return { snapshot: baseline, applied: [], skipped };
+
+  let current: LiveSnapshot = baseline;
+  const applied: Su68BatchPosition[] = [];
+  for (const position of work) {
+    try {
+      const record = current.records.find(r => r.row === position.row && r.column === position.column);
+      if (!record) throw new Error(`Matrix position ${position.row},${position.column} is missing from the verified snapshot.`);
+      const result = await applyOwnedSu68Edit(hid, current, { ...record, [field]: value }, signal);
+      current = result.snapshot;
+      applied.push(position);
+    } catch (failure) {
+      throw new Su68BatchEditError(applied, skipped, failure);
+    }
+  }
+  return { snapshot: current, applied, skipped };
 }

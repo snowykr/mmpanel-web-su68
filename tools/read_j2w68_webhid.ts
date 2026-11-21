@@ -1,5 +1,5 @@
 import { readJ2w68M1, readJ2w68Page, readJ2w68PageCrc, readJ2w68Version, type J2w68Trace, type J2w68Bank } from './read_j2w68.ts';
-import { dksCommand, encodeJ2w68LayerFrame, layerPage, lightEffect, lightPageSelector, readLightWrite, fnCommand, mediaCommand, encodeJ2w68DksClearRecord, encodeJ2w68DksRecord, encodeJ2w68DksSession, encodeJ2w68RemapSession, encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, key5TypeOffset, modeOffset, remapPairOffset, readDksWrite, readModeWrite, readRemapWrite, readAssignmentClear, readCounterStrakeMode, readTypeWrite, type DksAssignment, type DksClear, type CounterStrakeMode, type FnAssignment, type J2w68Layer, type MediaAssignment, type RemapBinding } from './encode_j2w68_remap.ts';
+import { dksCommand, encodeJ2w68BacklightBrightnessFrame, encodeJ2w68LayerFrame, encodeJ2w68LightingZoneFrame, layerPage, lightEffect, lightPageSelector, lightingZonePageSelector, lightingZones, readBacklightBrightness, readLightingZoneStates, readLightWrite, fnCommand, mediaCommand, encodeJ2w68DksClearRecord, encodeJ2w68DksRecord, encodeJ2w68DksSession, encodeJ2w68RemapSession, encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, key5TypeOffset, modeOffset, remapPairOffset, readDksWrite, readModeWrite, readRemapWrite, readAssignmentClear, readCounterStrakeMode, readTypeWrite, type BacklightBrightness, type DksAssignment, type DksClear, type CounterStrakeMode, type FnAssignment, type J2w68Layer, type LightingZone, type MediaAssignment, type RemapBinding } from './encode_j2w68_remap.ts';
 import { frameJ2w68Output, type J2w68PageCrcOpcode } from './decode_j2w68.ts';
 
 interface OpenHidDevice extends EventTarget {
@@ -153,6 +153,85 @@ export async function writeJ2w68LightOnOpenHidDevice(
   const result = readLightWrite(before.bytes, after.bytes, index);
   return { applied: result.applied, index, before: result.before, after: result.after,
     page: after.bytes, changed: result.changed };
+}
+
+function sameBytes(first: Uint8Array, second: Uint8Array) {
+  if (first.byteLength !== second.byteLength) return false;
+  for (let index = 0; index < first.byteLength; index++) if (first[index] !== second[index]) return false;
+  return true;
+}
+
+async function sendLightingFrameAndReadBack(
+  device: OpenHidDevice, frame: ReturnType<typeof frameJ2w68Output>, requested: Uint8Array,
+  signal: AbortSignal | undefined, trace: J2w68Trace | undefined,
+) {
+  await withReportChannel(device, signal, async (transport, session) => {
+    trace?.('tx', frame.data);
+    await transport.send(frame.reportId, frame.data, session, false);
+  }, { tolerateUnsolicited: true });
+  const page = await readJ2w68PageOnOpenHidDevice(device, lightingZonePageSelector, signal, { trace });
+  if (page.candidateFullBytes === null || !sameBytes(page.candidateFullBytes, requested)) {
+    throw new Error('Page 0x11 did not match the exact requested 18-byte payload.');
+  }
+  return page;
+}
+
+// One named lighting switch is one bare `08 11` frame with no layer select and
+// no teardown report. Only the sixteen exact stock page 0x11 payloads are
+// admitted. An already-correct state returns the fresh page without a write.
+// An optional expectedPreimage binds the write to the page the caller read
+// before reopening the device. After a write attempt the complete page is reread
+// and compared to the exact requested bytes. An unconfirmed result never triggers
+// a retry because the first write may already have landed.
+export async function writeJ2w68LightingZoneOnOpenHidDevice(
+  device: OpenHidDevice, zone: LightingZone, enabled: boolean, signal?: AbortSignal,
+  { trace, expectedPreimage }: SessionOptions & { expectedPreimage?: Uint8Array } = {},
+) {
+  if (!Object.hasOwn(lightingZones, zone)) throw new RangeError('Unknown lighting zone; no write was sent.');
+  const before = await readJ2w68PageOnOpenHidDevice(device, lightingZonePageSelector, signal, { trace });
+  const preimage = before.candidateFullBytes;
+  const states = readLightingZoneStates(preimage);
+  if (preimage === null || states === null) {
+    throw new Error('Page 0x11 does not hold a recognized lighting zone state; no write was sent.');
+  }
+  if (expectedPreimage !== undefined && !sameBytes(preimage, expectedPreimage)) {
+    throw new Error('Page 0x11 no longer matches the expected preimage; no write was sent.');
+  }
+  if (states[zone] === enabled) return { enabled, changed: false, page: before };
+  const requested = Uint8Array.from(preimage);
+  requested[lightingZones[zone].offset] = enabled ? 0x01 : 0x00;
+  const frame = encodeJ2w68LightingZoneFrame(preimage, zone, enabled);
+  try {
+    const page = await sendLightingFrameAndReadBack(device, frame, requested, signal, trace);
+    return { enabled, changed: true, page };
+  } catch (cause) {
+    throw new Error('Lighting zone write was not confirmed; the state may have changed, reread page 0x11 before trying again.', { cause });
+  }
+}
+
+// Brightness has only two measured all-on states. Neither preimage nor
+// confirmation depends on the separate backlight preset page 0x06.
+export async function writeJ2w68BacklightBrightnessOnOpenHidDevice(
+  device: OpenHidDevice, brightness: BacklightBrightness, signal?: AbortSignal,
+  { trace, expectedPreimage }: SessionOptions & { expectedPreimage?: Uint8Array } = {},
+) {
+  const { frame, payload } = encodeJ2w68BacklightBrightnessFrame(brightness);
+  const before = await readJ2w68PageOnOpenHidDevice(device, lightingZonePageSelector, signal, { trace });
+  const preimage = before.candidateFullBytes;
+  const current = readBacklightBrightness(preimage);
+  if (preimage === null || current === null) {
+    throw new Error('Page 0x11 does not hold a recognized Back Light brightness state; no write was sent.');
+  }
+  if (expectedPreimage !== undefined && !sameBytes(preimage, expectedPreimage)) {
+    throw new Error('Page 0x11 no longer matches the expected preimage; no write was sent.');
+  }
+  if (current === brightness) return { brightness, changed: false, page: before };
+  try {
+    const page = await sendLightingFrameAndReadBack(device, frame, payload, signal, trace);
+    return { brightness, changed: true, page };
+  } catch (cause) {
+    throw new Error('Back Light brightness write was not confirmed; the state may have changed, reread page 0x11 before trying again.', { cause });
+  }
 }
 
 // Layer selection is one bare frame with no begin/end wrapper. The device answers

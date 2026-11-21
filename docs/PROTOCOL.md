@@ -68,12 +68,52 @@ An earlier trial with `fixedPress=800` but `rtFlag=1` still registered a `KeyA` 
 
 Limits: only `(2,1)` was checked against a physical key; the other 67 labels remain the stock BAML mapping rather than individually observed keys. The test proves actuation on/off, not press depth, so it establishes no millimeter scale or firmware limit. `S` served as a neighboring control and its own coordinate was not asserted.
 
-The raw field limits are serialization limits, not verified firmware travel limits. RT head, fixed release, and fixed dead remain read-only in the live editor and are preserved during writes.
+The raw field limits are serialization limits, not verified firmware travel limits. The live M1 editor now exposes RT head, fixed release, and fixed dead as raw fields; allowing a value in the editor does not establish its physical meaning or range.
+
+A later Studio trial on the same firmware observed a second exact type-1 acknowledgement: `00 c9 00 00 00 00 00 00 00 00 00 00 ff 00 00 08 01 00 19 00`. In `m1-batch-first-attempt.pcap` (SHA-256 prefix `ca70ecd3147ea3ab`), frames 1101/1651 followed the apply and single-record restoration reports at 1099/1649. The original matcher rejected both and stopped the batch. A complete read between the two reports confirmed that only M1 offset 484 changed from `b4` to `be`. The subsequent read-only capture `m1-batch-first-recovery.pcap` (`dadd768bdc3a073f`) verified the original active layer and all three complete banks; no additional setting report was needed. The writer accepts only these two exact acknowledgement shapes. Neither receipt is interpreted as a record address or substitutes for full readback.
+
+### Multi-key magnetic edits without restart
+
+Stock **Key Range** permits ordinary clicks on multiple tiles before **RT → Save**. This is distinct from **Apply to all, and restart.**. Two selected M1 records, `F` and `G`, shared the exact preimage `(rtFlag=0, rtHead=50, rtPress=30, rtRelease=30, fixedPress=180, fixedRelease=30, fixedDead=0)`. Saving without moving sliders sent separate type-1 writes at 7/13 in `m1-rt-stock-multi.pcap` (`a1c8ea99d0ff1b6a`); receipts were 9/15. The subsequent full read changed only M1 offsets 476 and 490 (`0→1`) relative to `m1-rt-stock-preflight.pcap` (`a202e71ea4977704`). Two existing Studio per-key RT edits at 1125/2221 reversed those changes; intermediate and final full reads confirmed exact M1 restoration, with M2/M3 still matching the last three-bank baseline. No type-7 report or device restart was used.
+
+The [stock host](MMPanel_STATIC_ANALYSIS.md#magnetic-rt-open-save-and-reset) copies the working record for the last newly selected tile onto all checked tiles. In this trial their starting thresholds were identical; the capture does not show stock merging a changed field into heterogeneous records.
+
+Studio's **Live M1 multi-key magnetic edit** applies one raw `fixedPress` value or one `rtFlag` value (`0` or `1`) to explicitly selected eligible positions, or to all stock-labelled positions with RT flag `0` or `1`. It skips unchanged records and uses a separate type-1 `08 31 01` transaction per record. Each transaction rereads active M1, writes one record, and checks the whole bank against the expected bytes. All other fields are preserved. The operation is not atomic: it stops on the first failure and does not automatically undo previously verified records. It does not send a type-7 aggregate report or restart the keyboard.
+
+At 1280 × 720 CSS pixels, Studio used a real SU68 on firmware 1.5.7 to change the stock-labelled `F` and `G` records `(2,4)` and `(2,5)` from `180` to `190`, then restore both to `180`. The apply capture `m1-batch-apply.pcap` (`745a5efccc82806a`) and restore capture `m1-batch-restored.pcap` (`e1432d3320d73062`) each show exactly two `08 31 01` reports at frames 1099/2195. Intermediate readback proves that the first report changed only its intended record. Separate full reads after the two writes prove M2/M3 unchanged and, after restoration, all three banks equal to the original 1,052-byte preimages. The RT-flag batch was separately verified on the same two positions in Windows Chrome at 1280 × 720. In `m1-rt-studio-roundtrip.pcap` (`e6fec2191bcc35df`) frames 1099/2195 set the flags, then 3291/4387 restored them; each was independently followed by a complete active-M1 read within the session. The decoded changes were confined to offsets 476 and 490. Subsequent full reads showed M2/M3 unchanged and all three banks back at their original bytes.
+
+These are two-record hardware trials, not physical key behavior tests or full-matrix hardware writes. The vendor's restart-dependent aggregate RT path and batch threshold editing are not exposed.
+
+A read-only smoke check of the final Studio bundle (`index-DmpvTGcQ.js`) in Windows Chrome at 1280 × 720 showed 75 M1 records, active layer 0, restored F/G thresholds and flags, all four lighting switches on, and raw brightness 255. The target trace `studio-final-readonly.pcap` (`e194ac49d255195f7`) includes the M1 request at 199 and the explicit `0x11` request at 553 with replies 555/559. It contains no settings write; the earlier captures remain the write and restoration evidence.
 
 
 ### Bank reading and device information
 
-The live client now walks the banks in the same order as the stock capture (`c7/19 → c8/1a → c9/1b`) instead of jumping to a later selector, and it queries device information with the single `0x10` request. A real Windows Ego session on firmware 1.5.7 read all three banks and reported firmware `1.5.7`. M1 still matched the restored baseline byte-for-byte with CRC `0x8a008659`; M2 returned 75 records with CRC `0xba07ffaf` and both `0` and `1` RT flags; M3 returned 75 records with CRC `0xafaa72de` and only `0` RT flags. M2 and M3 differ from M1, which is consistent with per-layer storage and not yet proof of layer semantics. No settings report was sent in this round: the bank read is read-only, and editing stays restricted to M1 on active magnetic layer 0.
+The live client now walks the banks in the same order as the stock capture (`c7/19 → c8/1a → c9/1b`) instead of jumping to a later selector, and it queries device information with the single `0x10` request. A real Windows Ego session on firmware 1.5.7 read all three banks and reported firmware `1.5.7`. M1 still matched the restored baseline byte-for-byte with CRC `0x8a008659`; M2 returned 75 records with CRC `0xba07ffaf` and both `0` and `1` RT flags; M3 returned 75 records with CRC `0xafaa72de` and only `0` RT flags. M2 and M3 differ from M1, which is consistent with per-layer storage and not yet proof of layer semantics. No settings report was sent in this read-only round. The later scoped M2 write is documented below.
+
+In a later stock MMPanel 4.64 session, the operator opened **Key Range** and selected its second, third, then first layer icon. Capture `stock-key-range.pcap` (SHA-256 prefix `ef34ec3b826508f7`) contains target SU68 startup traffic, but no action-bracketing transactions and no independently sampled active-layer values between clicks. That first capture was inconclusive. Controlled follow-ups established that the second and third icons change the device-reported active magnetic layer to `1` and `2`, respectively, and that the first icon restores `0` after each test. The selected layer survived app exit and the independent reader's startup. No AP/RT settings were saved.
+
+| Capture | SHA-256 prefix | Selected state and reports |
+| --- | --- | --- |
+| `magnetic-browser-baseline.pcap` | `7c933bbdb54310f7` | No stock app running. `DEV_INIT` reply 21 has active magnetic layer `0`. |
+| `magnetic-stock-m2.pcap` | `52ae5a8941a97a4e` | Stock `DEV_INIT` reply 33 starts at `0`. The second icon sends `08 02 05 00 00 01 01 00 01 0a 01 37 00 01 01 00 00 00 00 00` (701), then an `08 11` write of the existing zone payload (703). After app exit, independent `DEV_INIT` reply 727 reports `1`. |
+| `magnetic-stock-m1-restored.pcap` | `cfca748862de61d1` | Stock `DEV_INIT` reply 33 starts at `1`. First-icon frames 701/703 have the same shapes; logical byte 13 of `08 02` is now `00`, and the zone payload is unchanged. Independent reply 727 reports `0`. |
+| `magnetic-stock-m3.pcap` | `c8689615a2d5213b` | Stock reply 33 starts at `0`. Third-icon frames 701/703 use the same shapes, with logical byte 13 of `08 02` equal to `02`. Independent reply 727 reports `2`. |
+| `magnetic-stock-m1-after-m3.pcap` | `0b387800202ffdcf` | Stock reply 33 starts at `2`. First-icon frames 701/703 change byte 13 back to `00` and repeat the same lighting payload. Independent reply 727 reports `0`. |
+
+The M1 bank's 1,052 bytes were identical across all five independent reads (SHA-256 prefix `8f7d5fc72856705f`). Logical byte 13 of the `08 02` report is distinct from the [Programming layer](#the-three-layers-are-three-pages) field at logical byte 4. These selector observations do not isolate the necessity of the companion lighting report or verify other configuration preimages.
+
+### Stock M2 rapid-trigger write and restoration
+
+With the stock **Key Range** second icon active, the on-screen Space record `(4,5)` already had RT enabled. The **RT** editor's single-record **Save** changed only Head `0.750 → 0.745` (raw `150 → 149`) and subsequently restored it. `m2-space-head-apply.pcap` (`3fe1b0a7c7c4aad6`) captured frame 705 `08 31 01 01 04 05 01 95 00 40 01 04 01 b4 00 1e 00 00 00 00`; `m2-space-head-restored.pcap` (`a23439fe4eb6dc63`) captured frame 1417 with byte 7 changed back to `96`. Frames 707/1419 carried exact receipt `00 ca 00 00 00 00 00 00 00 00 00 00 ff 00 00 08 01 00 19 00`.
+
+Independent full reads after closing MMPanel showed only M2 byte 912 changed on apply, with M1 and M3 unchanged. After restoration all three 1,052-byte banks were byte-for-byte identical to their original preimages and the device reported active M1 (`0`). M2's separately reported CRC did not return to its original value (`0xba07ffaf → 0x3b80de74`); it is not a substitute for the raw comparison. This proves a scoped stock RT-head round trip, not a general M2 AP path, an M3 edit, or physical actuator behavior.
+
+Studio exposes only the opposite value (149 or 150) for the exact active-M2 Space record: RT flag 1, RT press 320, RT release 260, fixed press 180, fixed release 30, fixed dead 0. It does not select a bank. It compares the whole M2 preimage on the same device, checks the observed acknowledgement, and verifies the complete expected M2 bank afterward. Unconfirmed writes invalidate the UI snapshot and are not retried automatically.
+
+The real Windows Chrome check at 1280 × 720 (`m2-space-head-studio.pcap`, SHA-256 prefix `8153efd97f07f518`) produced only two browser settings reports, frames 3791/7779, with matching M2 receipts 3793/7781. Earlier stock traffic in that file includes the M2 select and the unchanged lighting payload. Full reads before, between and after the two browser writes proved only M2 byte 912 changed and all three banks were restored exactly. The follow-up `m2-space-head-studio-return-m1.pcap` (`e89404b5f653542e`) confirmed the return from active M2 to M1 and the same three raw banks after the stock panel exited, with no magnetic edit report.
+
+In stock M3, Space opens the RT editor and displays Head `0.250`, Trig `0.150`, Release `0.150`. The corresponding raw record was `(4,5, rtFlag=0, rtHead=50, rtPress=30, rtRelease=30, fixedPress=180, fixedRelease=30, fixedDead=0)`. The RT view offered Save and the separate restart action but no explicit RT-off switch. The trial exited without saving and returned to M1. `m3-space-rt-navigation.pcap` (`fc3bcfd5c39d055b`) has the select/return at 701/705, no `08 31` report, and post-exit reads matching all three banks. Reopening the editor is not evidence of a write. The [stock RT and Reset paths](MMPanel_STATIC_ANALYSIS.md#magnetic-rt-open-save-and-reset) do not offer a verified restoration of that original RT-off record. A later full M3 read in `m1-rt-stock-multi.pcap` found no record with RT flag `1`, so it did not reveal another M3 target that stock RT Save could edit without changing the flag on the way back.
 
 ## Observed remap write (Programming tab)
 
@@ -131,7 +171,7 @@ For this key the writes left the other bytes unchanged, including `page[238] = 0
 
 The key-5 offsets do not establish a fixed stride. On key 21, the `mode = 1` record changed `page[910]` (`0x06 → 0x03`) and `page[913]` (`0x00 → 0x01`), and also changed `page[937]` from `0x02` to `0x01` and `page[938]` from `0x06` to `0x15` (decimal 21). Subsequent `mode = 0` writes did not reverse the latter pair. A stock save later returned it to `(2, 6)`, the stock row and column for key 21. The pair's meaning is unverified. Key 21 is outside the supported writer scope.
 
-The Studio action **Write remap** uses `encodeJ2w68RemapSession` and `remapJ2w68BindingOnOpenHidDevice`. Its verification scope is key 5 on layers 1/2/3 (`0x02`/`0x04`/`0x13`, offsets `[225,226]`) and key 6 on layer 1 (`0x02`, `[269,270]`). It checks the requested pair at those offsets, not at arbitrary changed bytes. A change outside the expected pair and the page token is not success. An unexpected diff is reported as an unconfirmed write that may have changed the keyboard; no guessed restoration is sent. This is separate from the M1 magnetic editor's layer-checked restoration.
+The Studio action **Write remap** uses `encodeJ2w68RemapSession` and `remapJ2w68BindingOnOpenHidDevice`. Its verification scope is key 5 on layers 1/2/3 (`0x02`/`0x04`/`0x13`, offsets `[225,226]`) and key 6 on layer 1 (`0x02`, `[269,270]`). It checks the requested pair at those offsets, not at arbitrary changed bytes. A change outside the expected pair and the page token in the returned projection is not success. This verifier does not compare bytes omitted by the generic page reader; see [fragment projections](#fragment-projections-and-candidate-record-layout). An unexpected diff is reported as an unconfirmed write that may have changed the keyboard; no guessed restoration is sent. This is separate from the M1 magnetic editor's layer-checked restoration.
 
 ### A DKS record on the same page family
 
@@ -157,7 +197,7 @@ page[220]  saved = 0x04   reset = 0x00
 
 `page[220]` sits five bytes before key 5's binding pair at `page[225]`/`page[226]`, so a record is laid out `[type][…][row][column]`. The reset clears only that type byte: the binding pair was untouched by both operations. The target key is **applied by the firmware even though no page records it.** With key 5 assigned a DKS whose trigger was `Z`, every release of `5` injected `z` into the focused window after a 0.4 ms delay and held it for 18.7–21.1 ms, repeated on three presses, and the pulse length matches the interval value the panel sends. So the panel's trigger field is real, and the trigger key is stored somewhere the page reads do not expose.
 
-Every readable selector was then swept to make sure nothing was missed: `0x00`, `0x01`, `0x02`, `0x04`, `0x06`, `0x07`, `0x08`, `0x09`, `0x0d`, `0x0f`, `0x11`, `0x13`, `0x18` and the bank pages `0x19`/`0x1a`/`0x1b` (704 bytes each) all answer, and selectors with no page echo the previous page header instead. Reading all of them with the DKS saved and again after the reset showed the only content difference anywhere is `page[220]` on page `0x13`. The trigger key is therefore not in the page space the client can read, and the earlier statement that the device ignores it is wrong.
+Every readable selector was then swept to make sure nothing was missed: `0x00`, `0x01`, `0x02`, `0x04`, `0x06`, `0x07`, `0x08`, `0x09`, `0x0d`, `0x0f`, `0x11`, `0x13`, `0x18` and the bank pages `0x19`/`0x1a`/`0x1b` (704 bytes each) all answer, and selectors with no page echo the previous page header instead. Reading all of them with the DKS saved and again after the reset showed the only content difference anywhere is `page[220]` on page `0x13`. The trigger key was not identified in the bytes returned by that sweep. The physical test rules out the earlier claim that the device ignores it; the sweep's projection does not rule out storage in omitted bytes.
 
 The trigger survives a power cycle. The SU68 was unplugged and reconnected, and the next three presses of `5` again injected `z` after 0.4 ms for about 19 ms each. So the trigger key and the interval are held in device flash, not in panel memory and not in RAM alone.
 
@@ -193,7 +233,7 @@ Writing interval `0x32` changed `page[262]` from `0x14` to `0x32`; writing `0x14
 
 The behaviour matches the fields exactly. With key 5 assigned trigger `Z` the device injected `z` 0.4 ms after every release of `5` and held it for 18.7–21.1 ms, which tracks the interval; after assigning trigger `X` from this client the injection became `x` for 18.1–19.0 ms; after the clear, releasing `5` injected nothing at all. The assignment also survived an unplug and reconnect, so it is stored in device flash.
 
-The one hard limit is readback. Every answerable selector was swept — `0x00`, `0x01`, `0x02`, `0x04`, `0x06`, `0x07`, `0x08`, `0x09`, `0x0d`, `0x0f`, `0x11`, `0x13`, `0x18` and the bank pages `0x19`/`0x1a`/`0x1b` of 704 bytes each; selectors with no page echo the previous page header instead — and the only bytes a DKS save moves anywhere are `page[220]` and `page[262]` on page `0x13`. The trigger key is simply not part of the serialised page, so a client can write an assignment but can never display, back up, or restore one; clearing is the only recovery it can perform on its own. The stock panel avoids this by keeping the assignment in its own cache file.
+The one hard limit is readback. Every answerable selector was swept — `0x00`, `0x01`, `0x02`, `0x04`, `0x06`, `0x07`, `0x08`, `0x09`, `0x0d`, `0x0f`, `0x11`, `0x13`, `0x18` and the bank pages `0x19`/`0x1a`/`0x1b` of 704 bytes each; selectors with no page echo the previous page header instead — and the only bytes a DKS save moves anywhere are `page[220]` and `page[262]` on page `0x13`. No trigger field was identified in the sampled bytes. The client cannot currently display, back up, or restore the trigger; clearing an assignment is not restoration. The sweep used the advertised bytes only, not the [full fragment payload prefix](#fragment-projections-and-candidate-record-layout). The stock panel avoids this by keeping the assignment in its own cache file.
 
 A first attempt at this write failed because it sent `d[5] = 0` with zeroed row and column, which the device accepted as a different record and which damaged `page[262]`. A stock save plus Reset repaired it, and the lesson is recorded here: never send a command record with a zero type; use the table-`0x02` clear frame instead.
 
@@ -288,6 +328,8 @@ A second stock capture (`macro2-e37.pcap`) recorded `A`, `B` and `C` from the ph
 08 04 01 06 00 05 00 01 05 00 06 00 7c 00 00 00 00 03 04 00
 ```
 
+The offline capture inspector recognizes the observed outbound record and adjacent step shapes, reporting their assignment index, counts, step order, coordinates, delays, and press/release edges. It keeps record bytes 11–14 opaque. An `observed` group accounts for all declared step frames in order, not an acknowledgement, a page readback or a verified device write. Missing steps remain `partial`; malformed or conflicting steps are not silently joined to another transfer.
+
 The panel listed the six steps as `1`, `94 A`, `2345 B`, `156 B`, `2597 C` and `124 C`. At zero-based offsets in the 20-byte logical `08 04` frame (excluding the HID report ID):
 
 | Offsets | Observed encoding |
@@ -313,6 +355,10 @@ An early independent replay of the record and steps produced no reply and no pag
 
 After the stock assignment, the operator pressed physical `5` and saw repeating `abc`. In a separate trial after the independent client's replay, the operator observed many `x` characters and explicitly reported that the repetition was not endless. These are playback observations, not a controlled tap-versus-hold comparison or evidence of the default repeat mode. They do not verify the `0x1f` assignment to physical `A`.
 
+After the earlier key-7 clear, a later read-only check found `0x02[304] = 0` with the previous nonzero block still present at `[324..340)`. With MMPanel closed, one operator tap of number-row `7` in a focused Windows Ego Browser logger produced one `Digit7` down/up pair about 99 ms apart, both with `repeat=false`, and no other recorded event. This confirms ordinary input for that tap in the cleared state, not playback of the saved repeat-off macro, firmware rollback, or harmlessness of every residual byte.
+
+A later read-only Windows Chromium acquisition (`prog-current-baseline.pcap`, SHA-256 prefix `db25d07cb860cea1`) brackets future comparisons with four complete page reads and no setting report. Page `0x02` starts at request 7 and replies 9–1609, page `0x08` at request 1613 and replies 1615–1815, page `0x04` at request 1819 and replies 1821–3421, and page `0x13` at request 3425 and replies 3427–5027. The Programming pages each retain 4,808 candidate bytes. Page `0x08` has 51 fragments advertising 12 bytes each (612 bytes, 307 nonzero). The old cleared-key block is still `b0 37 00 20 d0 37 00 20 e0 37 00 20 00 38 00 20` at projected `0x02[324..340)`, with the assignment byte `[304]` still zero. The full candidate additionally retains the other two words: candidate `0x02[484..508)` contains `b0370020 c0370020 d0370020 e0370020 f0370020 00380020`. They align with six opaque fields in the [stock descriptor layout](MMPanel_STATIC_ANALYSIS.md#macro-descriptors-sequence-reads-and-import), not proven dereferenceable pointers. The candidate header bytes 4–7 were zero on all three descriptor pages, and none of the candidate mode offsets held command type `0x01`. Stock uses separate sequence selectors `0x03`/`0x05`/`0x14` when it sees a positive descriptor step count, not `0x08` (MixEnter lighting). Earlier bare sequence reads were unanswered. A descriptor-matched scan of `macro1-e36.pcap`, `macro2-e37.pcap`, `reset-e43.pcap`, `repof-e54.pcap`, `prog-e23.pcap` and `full-e24.pcap` found no request or reply for those sequence selectors. The Programming descriptor exchanges in the last two captures also show zero header bytes 4–7. Those captures therefore cannot verify stock sequence retrieval with a positive count. This fresh baseline is not chronological post-save readback or a way to restore the opaque words. The current captures also reproduce the [layer-2 coordinate exception](#fragment-projections-and-candidate-record-layout), so the record layout is not a general write map.
+
 In `tog-e53.pcap` (SHA-256 prefix `8a0d4c5e108612ea`), an offline scan found 183 data-bearing OUT submissions to endpoint `0x03` of the descriptor-matched SU68 (`2233:0061`): 3 in the first 2 s, 179 in the 2–4 s interval and 1 at close. There was no macro record header. Four `press hold`/`press repeat` clicks without saving produced no observed immediate OUT report; the last gap was 25.94 s before `08 e2 ff` on close at about 28 s. This does not rule out a setting sent on save.
 
 The same OUT filter was used to compare full 20-byte logical macro record headers from three saves. They differed exactly at zero-based offsets 4, 7 and 9:
@@ -323,13 +369,13 @@ The same OUT filter was used to compare full 20-byte logical macro record header
 | `reset-e43.pcap` | `bb1cd57a0f88c61f` | `02` | `08` | `02` | `01 1e` |
 | `repof-e54.pcap` (repeat off) | `02a80c9709cd7f6f` | `04` | `07` | `04` | `01 1e` |
 
-Matching bytes 12–13 do not isolate a repeat setting: the assigned key and steps differed, and `press hold` was not controlled. Playback on the repeat-off save and a controlled tap-versus-hold comparison were not tested. Repeat defaults and any protocol fields for the two toggles remain unknown.
+Matching bytes 12–13 do not isolate a repeat setting: the assigned key and steps differed, and `press hold` was not controlled. Playback on the repeat-off save and a controlled tap-versus-hold comparison were not tested. The [stock serializer trace](MMPanel_STATIC_ANALYSIS.md#macro-toggle-serialization) identifies candidate header bytes 11–14 for the two flags and repeat delay, but the captures do not establish the values for each UI state or their playback effect.
 
 ### The backlight preset is one bare frame
 
-The `Back Light` view holds a brightness slider and a grid of 22 preset tiles. Two different things happen there, and only one of them reaches the device:
+The `Back Light` view holds a global brightness slider and a grid of 22 preset tiles. Choosing a preset and changing brightness use separate report families:
 
-- **Choosing a preset applies it.** Clicking a tile opens that preset's settings page, and leaving the page sends one bare frame of its own family, with no wrapper:
+- **Choosing a preset applies it.** The observed tile-open/leave intervals include one bare preset report, with no wrapper:
 
 ```
 OUT 08 05 <preset index> 00 <preset parameters …>
@@ -337,9 +383,9 @@ OUT 08 05 <preset index> 00 <preset parameters …>
 
   The device stores the index at page `0x06` byte 0. That byte is content, not a token: it is stable across reads and moves exactly when a preset is applied.
 
-- **Dragging the brightness slider does nothing at all.** A capture of a full session in that view contains page reads and no writes — not `08 11`, not `08 05`, nothing. The operator confirmed the keyboard did not change brightness. The same is true of every other control on the preset page (Sensitivity, Style, Direction, Grad Speed, EQ Mode, Gain): the panel never transmits them for this model, so they are inert in this version (1.5.7). Only the preset index was ever written.
+- **Earlier parameter trial.** That slider session had no `08 11` or `08 05` write, and the operator did not see a brightness change. A later isolated drag did verify [global brightness](#global-back-light-brightness). The captured sessions do not associate Sensitivity, Style, Direction, Grad Speed, EQ Mode or Gain with a verified write. This is not evidence that those controls can never send a value. Historical page `0x06` snapshots `e0-06.bin` and `e8-06.bin` from a preset probe differ at `[0]` (`01→08`), `[12]` (`00→46`) and `[13]` (`ff→00`); the last two changes have no isolated control attribution or exact rollback evidence.
 
-Walking the grid in order recovered the whole mapping. Each tile was clicked and its settings page left, and each departure produced one frame:
+Walking the grid in order recovered the whole mapping. Each tile was opened and left. These intervals each contain one settings frame; the [stock worker trace](MMPanel_STATIC_ANALYSIS.md#lighting-parameter-queues-and-readback) does not identify departure as the producer:
 
 | preset | index | preset | index | preset | index |
 | --- | --- | --- | --- | --- | --- |
@@ -354,9 +400,62 @@ Walking the grid in order recovered the whole mapping. Each tile was clicked and
 
 Index 13 belongs to no tile on this firmware. Two presets were confirmed a second time, independently of the walk order — Ripple as 8 and Normal as 2 — which is what validates the alignment; a preset frame sent by hand with only the index changed also moved `page[0x06][0]` to 8 and back.
 
-The Studio writes each preset by replaying the captured frame and reading page `0x06`. The readback check requires byte 0 to hold the requested index and rejects unrelated changes. The served page reported `Backlight preset 8 is applied (page 0x6 index 8).` and then `Backlight preset 22 is applied (page 0x6 index 22).`, and a final page read was byte-identical to the state before the test.
+Studio writes each preset by replaying the captured frame. Its check requires byte 0 to hold the requested index and rejects other changes in the 38 advertised bytes of page `0x06`. The browser confirmed presets 8 and 22, and the final 38-byte projection matched the pre-test projection. That result does not prove that the other 180 candidate bytes were unchanged.
+
+A later scan of the available USBPcap archive found no single `08 05` report bracketed by two complete 218-byte page reads in the same capture. Comparing complete page reads across the historical sessions did identify precisely what the smaller projection missed: `light5-e29.pcap` (last reply 11857) and the later `zone-e30.pcap` (last reply 14229) both show preset 1, but their full bytes 70–75 differ from `00 ff 00 ff b8 0b` to `02 05 46 00 f4 01`. Only full bytes 72–73 were visible in the 38-byte projection. Those six bytes align with the [stock Ripple fields](MMPanel_STATIC_ANALYSIS.md#lighting-parameter-queues-and-readback), but the cross-session comparison does not assign the change to a particular command or control. Independent `light-param-baseline.pcap` retains the later six-byte value with preset 22. A second Windows-native read (`preset-parameter-preflight.pcap`, SHA-256 prefix `394a6a6fa75090bf`, request 7 and replies 9–81) matched all 218 bytes. In both reads the FPS record at `[198..208)` was `00 00 01 ff ff ff 10 27 00 00`, consistent with the captured FPS payload. This establishes a baseline for an isolated parameter trial, not an additional write or reversal.
 
 A preset's parameters are not modelled yet, so a write applies the parameters that were captured with that frame rather than whatever the keyboard currently holds. No automatic rollback is attempted on a failed preset write, because restoring a page whose field layout is only partially known would be a blind write.
+
+### Lighting zone state in omitted fragment bytes
+
+The stock zone control sends `08 11` followed by 18 payload bytes, distinct from the `08 05` preset command. The page `0x11` response has two fragments advertising 6 bytes each. Keeping the first 12 payload bytes of fragment 1 and the first 6 of fragment 2 yields an 18-byte sequence. The generic 12-byte projection skipped six bytes of fragment 1, including bytes that changed in the zone captures.
+
+| Capture | Target frame(s) | Observation |
+| --- | --- | --- |
+| `zone-e30.pcap` (`6d2cdeee7b26`) | OUT 15853, 17235 | Payload byte 6 toggled `0→1`; the final 18 bytes were `ffffffff000101000001400100010a070850`. |
+| `zone2-e31.pcap` (`982950425eb4`) | IN 14417, 14421 | The reconstructed startup page exactly matched that prior final payload. |
+| `zone2-e31.pcap` | OUT 17327, 17335, 18019, 18675, 18689 | Individual frame comparisons isolate byte 9 (`0→1`), byte 7 (`0→1`), and byte 6 (`1→0→1`). The final payload was `ffffffff000101010001400100010a070850`. |
+| `lightw-e35.pcap` (`01526191365b`) | IN 37, 41 | The reconstructed startup page exactly matched the prior final payload again. |
+
+The matches demonstrate readable zone state across these panel sessions, not restoration of the pre-experiment state or retention across power loss. With MMPanel closed, two independent Windows page reads returned the same 18-byte baseline as the final row. One receipt is `light-baseline.pcap` (SHA-256 `04b7fd0c581175ed6ce0290052581d8798e7c55790737b756ddb9c7a8db6d4c3`, request frame 7 and reply frames 9/13). A subsequent navigation capture showed no lighting write, so it does not verify a switch reversal. They do not by themselves isolate every visible switch name. Before exposing a zone write, verify one stock switch and its reversal against an exact 18-byte baseline and independent page `0x11` readbacks. Keep other zone bytes unchanged and do not apply a preset during the same test. The named `Enter Light` trial below met the baseline-and-readback requirement for one switch; the other switch names remain open.
+
+### Named `Enter Light` stock round trip
+
+A separate trial on MMPanel 4.64 / SU68 1.5.7 operated only the visible `Enter Light` switch. It recorded the baseline, the switch off, and the switch back on, then read page `0x11` again with the panel closed. The payload frames differ only at zero-based offset 7 (`01 ⇄ 00`).
+
+| Receipt | SHA-256 prefix | Frames | Observation |
+| --- | --- | --- | --- |
+| `enter-light-prelaunch.pcap` | `84544c239ae1cd14` | request 7, replies 9/13 | Standalone page read. Baseline 18 bytes: `ffffffff000101010001400100010a070850` (offset 7 `01`). |
+| `enter-light-off.pcap` | `9d640e03244c5472` | 7, 9, 11; 19/21/25 | Frame 7 selects Programming layer 1 with `08 02 05 00 00 01 01 00 01 0a 01 37 00 00 01 00 00 00 00 00`. Frame 9 writes `08 11 ff ff ff ff 00 01 01 00 00 01 40 01 00 01 0a 07 08 50` 2.6 ms later, changing offset 7 `01 → 00`. Frame 11 is the `08 e2 ff` exit 51 s later. After MMPanel quit, independent request 19 with replies 21/25 read page `0x11`. |
+| `enter-light-restored.pcap` | `089ca558c53458a8` | 701, 703, 705; 713/715/719 | Frames 701/703 repeat the same select-then-write sequence with the baseline payload, changing offset 7 `00 → 01`. Frame 705 is the `08 e2 ff` exit 25 s later. Independent request 713 with replies 715/719 returned exactly all 18 baseline bytes. |
+
+The OFF and ON exchanges independently confirm the mapping and exact page `0x11` restoration for this one named switch. The stock layer-select report immediately precedes the write; the `08 e2 ff` report occurred at teardown, long after the write.
+
+A separate native round trip with MMPanel closed captured exactly two non-read setting reports, the bare `08 11` OFF and ON reports at frames 107 and 285 in `enter-light-bare.pcap` (SHA-256 prefix `e4960194cc6ed303`). Each had a fresh exact 18-byte preimage and a fresh full readback; only offset 7 changed, and the final 18 bytes matched the original baseline. The advertised 38-byte projection of preset page `0x06` matched before and after each write. No layer-select, begin, or commit report was required. Neither trial establishes what other switch names map to, what other page shapes are writable, physical LED output, or retention across power loss.
+
+The first Windows Chrome trial used the Enter-only control. Capture `enter-light-studio.pcap` (SHA-256 prefix `f06023a92f550fd9`) contains only the two bare setting reports at frames 37 and 59; separate native replies 73/77 confirm all 18 original bytes were restored.
+
+### Four named lighting zones
+
+Stock MMPanel 4.64 on SU68 1.5.7 names these zero-based offsets in the `08 11` payload: **Back Light** 5, **Under Light** 9, **Enter Light** 7, **Single Light** 6. On is `01`; off is `00`. These are offsets after the two command bytes.
+
+| Receipt | SHA-256 prefix | What it verifies |
+| --- | --- | --- |
+| `zones-stock-baseline.pcap` | `afac36064c38d7dd` | Independent replies 9/13 reconstruct all-on `ffffffff000101010001400100010a070850`. |
+| `zones-stock-off.pcap` | `8352c263d2ffee17` | Frames 1419/1423/1427 switched Back, Under and Single off in order. Each frame changed only that switch. Independent replies 1439/1443 reconstructed `ffffffff000000010000400100010a070850`. |
+| `zones-stock-restored.pcap` | `2a5a83cf9a814d4f` | Frames 703/707/711 restored Single, Under and Back in reverse order. Independent replies 723/727 matched the all-on baseline. |
+| `zones-stock-single-off.pcap` | `3370eac6c829ae5c` | Frames 703/707/711/715 captured independent Under and Single OFF→ON cycles; replies 727/731 matched the all-on baseline. |
+| `zones-studio.pcap` | `ae6edc695f559c45` | Real Windows Chrome at 1280 × 720 CSS pixels. Bare reports 27/49, 71/93, 115/137 and 159/181 turned each switch off and back on in Back, Under, Enter, Single order. Each report had a fresh full preimage and exact 18-byte readback; no other setting reports occurred. Independent native replies 195/199 matched all baseline bytes. |
+| `zones-stock-matrix.pcap` | `5be2d76598a55ce8` | Frames 703–763 (stride 4) traverse all 16 binary switch combinations one switch at a time and end at all-on. Replies 775/779 independently confirmed the restored 18-byte baseline. |
+| `zones-studio-matrix.pcap` | `3b5152332b98915e` | Windows Chrome at 1280 × 720 sent the same 16 payloads as bare writes at frames 27–357 (stride 22), with exact reads immediately before and after each write and no other settings reports. Independent native replies 371/375 matched all 18 baseline bytes. |
+
+**Read lighting zones** binds the page to the selected HID device. Studio permits all 16 measured combinations of the four `00`/`01` bytes; all other bytes must match the captured baseline. It rereads and compares the bound preimage before a write, sends one bare report changing one switch, and compares all 18 bytes afterwards. Unexpected readback invalidates the bound page; no retry is sent. The hardware trial visited every combination; the codec tests cover every directed single-switch edge. Physical LED output and power-loss retention are not verified.
+
+### Global Back Light brightness
+
+The Back Light grid's top slider is separate from preset details. The controlled MMPanel 4.64 trial dragged the thumb from maximum to a lower position and reopened the panel before returning it to maximum. `brightness-stock-adjust.pcap` (`c74a63fef9204267`) frame 703 carries `08 11` with body `ffffffd8000101010001400100010a070850`; independent replies 791/795 match it. `brightness-stock-restored.pcap` (`7572abbde8512205`) frame 703 carries `08 11` with the original body `ffffffff000101010001400100010a070850`; independent replies 789/793 match it. Thus only payload offset 3 changed (`255 → 216 → 255`) with all four switches on. The complete 218-byte preset page `0x06` matched before, between and after these changes. This supersedes the earlier no-write observation for the slider, but does not establish other brightness values, custom preset parameters, physical luminance or persistence across power loss.
+
+Studio exposes only the opposite raw value for these two exact all-zones-on states. While the page holds `216`, only the brightness restoration is supported; zone writes still require their measured `255` states. On real Windows Chrome at 1280 × 720, `brightness-studio-roundtrip.pcap` (`df2be5573f6fd5de`) has just the two bare settings reports at 105/127, each bracketed by exact 18-byte preimage/readback. Independent replies 295/299 match the original page. Complete `0x06` exchanges at 9–81, 141–213 and 219–291 also match the original 218-byte candidate byte-for-byte. A mismatch invalidates the bound page rather than retrying.
 
 ### Key Range writes per-key rapid-trigger thresholds to page `0x19`
 
@@ -365,7 +464,7 @@ The sidebar's `Key Range` view is the panel's rapid-trigger editor, not a bulk r
 Saving that panel sends one bare frame:
 
 ```
-08 31 01 00 <key> 01 01 <head> <trig> <release> b4 00 1e 00 00 00 00
+08 31 01 00 02 01 01 <head:LE16> <trig:LE16> <release:LE16> b4 00 1e 00 00 00 00
 ```
 
 with every threshold in units of 1/200 mm, so `0.050` is `0x0a` and `0.100` is `0x14`. Two saves of key `A` prove it:
@@ -378,7 +477,7 @@ with every threshold in units of 1/200 mm, so `0.050` is `0x0a` and `0.100` is `
 
 An independent replay changed the page as shown in the last row. The device answered each write with an `08 c9` status record; the page diff confirms where the value landed.
 
-The slot model is only partly decoded, and two probes show why it cannot be guessed. Writing with the fifth byte set to `2` changed `page 0x19[300]` and `[302]`, while writing with it set to `1` changed `[290]` and `[292]` no matter whether the sixth byte held `1`, `3` or `5`:
+The historical diffs used only eight advertised bytes per fragment. These projected offsets looked like variable-width slots:
 
 | frame bytes 4–6 | head | page `0x19` |
 | --- | --- | --- |
@@ -388,9 +487,16 @@ The slot model is only partly decoded, and two probes show why it cannot be gues
 | `02 02 02` | `0x0b` | `[300]` `0x00`→`0x02`, `[302]` `0x32`→`0x0b` |
 | `02 02 00` | `0x32` | `[300]` `0x02`→`0x00`, `[302]` `0x0b`→`0x32` |
 
-So byte 4 selects the field group, byte 5 selects a ten-byte slot (`0x19[290 + 10 × (slot − 1)]`), byte 6 is stored in the slot's first word, and bytes 7–8 are the head in 1/200 mm. Slots 4 and up do not follow that shape — `0x19[320)`, `[330)` and `[340)` begin `1e 00 1e 00 b4 00`, which is the `0.150` press threshold the panel shows on most keys — so the section is not a uniform key-indexed array and the panel's key numbering has not been tied to a slot.
+The captures support the existing type-1 magnetic layout instead of a field-group/slot model. In the full capture projection described below, `[290,292]` become `[434,436]` (key `(2,1)` flag/head) and `[300,302]` become `[448,450]` (key `(2,2)` flag/head). Bytes 4–6 of the captured A save (`02 01 01`) are consistent with row 2, column 1 and RT flag 1, matching the stock serializer. The final 704-byte projection matched the earlier 704-byte projection; the historical probe did not check every byte of the 1,052-byte bank. Studio already exposes type-1 settings through its complete-bank-verified M1 editor, not through a separate slot writer. This does not establish an M2/M3 edit or bulk write.
 
-Every probe above was restored, and the final read of page `0x19` is byte-identical to the read taken before the experiment, key 2's untouched header word included. A writer would therefore have to read the page first, change one head, and prove the change landed where it predicted; shipping a knob that guesses the slot would be a blind write, so the Studio exposes nothing for this family.
+### Fragment projections and candidate record layout
+
+The `bytes` field of the generic page reader and the historical Windows probe copy the advertised fragment length. For this firmware that omits bytes carried in some replies. `readJ2w68Page` now also yields `candidateFullBytes` only for the observed 401 × 8 shapes on `0x02`/`0x04`/`0x13`, the 19 × 2 shape on `0x06`, and the 2 × 6 shape on `0x11`. It rejects inconsistent total counts, indexes and lengths outside 1–12; a valid stream of a different shape retains only the advertised projection. Programming and preset write verifiers use `bytes`; zone writes explicitly compare `candidateFullBytes`. Replay of the Programming and zone hardware captures through the reader verified both projection lengths without sending new reports to the device. For a captured transfer in which each record advertises 8, projected offset `p` maps to candidate full offset `12 × floor(p / 8) + (p mod 8)`. Use this only for those validated transfers; it is not a rule for all pages.
+
+- **Backlight:** `light-param-baseline.pcap` (SHA-256 prefix `53694e7723f6b791`, frames 9–81) has 19 replies advertising two bytes each. Assembling 18 × 12 + 2 yields a 218-byte candidate alongside the 38 advertised bytes, consistent with the [stock receiver](MMPanel_STATIC_ANALYSIS.md#lighting-parameter-queues-and-readback). The capture reported current preset 22 and no settings reports. This new read-only projection does not authorize a parameter write.
+- **Magnetic:** `lightw-e35.pcap` (SHA-256 prefix `01526191365bb2a0`) contains all 88 indexed M1 replies, all advertising 8. Taking the first 8 of each produces 704 bytes identical to `rt-19.bin` and `rt5-19.bin`; `rt2-19.bin` differs only at `[292]` (`0a→14`). The canonical M1 reader uses all 12 nonfinal payload bytes and 8 final bytes (1,052 total), so the old 704-byte comparison cannot establish full restoration. The `08 31 01` reports in `keyrange-e39.pcap` and `rt2-e40.pcap` differ only at that A head value.
+- **Programming:** In both `full-e24.pcap` (`d859d509e617c2dd`) and `fam-e21.pcap` (`032f94cee136ed66`), pages `0x02` and `0x13` have 401 indexed replies each, all advertising 8. The advertised projection is 3,208 bytes; taking 12 nonfinal bytes and 8 final bytes yields a 4,808-byte candidate. All 75 coordinate pairs match `(row + 1, column)` at candidate offset `64 × keyIndex + 17` in each of the four exchanges. This supports fixed 64-byte spacing of these coordinate fields, not a complete schema. A separate read-only Windows preflight (`captures/readback-preflight/pages.pcap`, SHA-256 `0885980ea5c35ba6ad2387a4fbde81f40ec5fbd7121b140310d85f66f0209477`) captured 401 replies per page `0x02`, `0x04`, and `0x13`, with matching native projections. Coordinate matches were 75/75, 74/75, and 75/75 respectively. Record 14 in `0x04` holds `(0,4)` at these coordinates instead of `(1,14)`; the read alone does not explain the difference. No setting was written. The capture inspector reports these checks as `programmingPages`, not as validation of arbitrary record writes.
+- **Implication for previous diffs:** Projected binding pairs `[225,226]`, `[269,270]`, and `[909,910]` map to the same relative candidate offsets `[17,18]` for records 5, 6, and 21. Projected SNAP markers `[732]`, `[1328]`, `[1372]` map to relative offset 8 of records 17, 31, and 32. The macro `0x1f` and SNAP observations therefore fit the same record position for record 31 rather than bytes shifting across records. This strengthens the layout hypothesis, not the claim that a particular physical behavior is preserved. The prior probes did not verify the omitted bytes or prove that the residual blocks are harmless.
 
 ### The counter-strafe modes are bare selector frames
 
@@ -423,10 +529,10 @@ Probing every selector from `0x00` to `0x2f` with the stock page request separat
 | `0x09` | 9 | 90 | small table |
 | `0x0d` | 19 | 76 | small table |
 | `0x0f` | 1 | 5 | `04 09 cd 20 ab` |
-| `0x11` | 2 | 12 | light zones and colours, `ff ff ff 40 …` |
+| `0x11` | 2 | 12 projected; 18 by matching the captured zone payload | [Lighting zone state](#lighting-zone-state-in-omitted-fragment-bytes) |
 | `0x13` | 401 | 3208 | key table for layer 3 |
 | `0x18` | 38 | 228 | magnetic calibration |
-| `0x19`, `0x1a`, `0x1b` | 88 | 704 | M1, M2 and M3 settings banks |
+| `0x19`, `0x1a`, `0x1b` | 88 | 704 projected; 1,052 with the magnetic bank reader | M1, M2 and M3 settings banks |
 
 These are the pages identified in the selector sweep. Pages `0x02`, `0x04` and `0x13` are separate key tables, not copies. Which page a record write reaches depends on the [Programming layer selected first](#the-three-layers-are-three-pages).
 
