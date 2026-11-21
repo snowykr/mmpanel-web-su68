@@ -17,3 +17,16 @@ In the pinned 4.64 build, `MainWindowViewModel.kfCRUikccj` (`0x06000528`) routes
 Keep `.pcapng` files and screenshots in local `captures/`. Avoid using other HID devices during capture. Root-hub captures can include unrelated traffic, keystrokes, and serial numbers; remove these before sharing. A Wireshark display filter does not remove packets from the original file. Record the capture hash, frame numbers, OS/app/device versions, user action, and whether the original settings were verified.
 
 Limit any later first write test to a verified change and restoration of one key's actuation point (AP). Provide the exact command and rollback steps and obtain explicit approval before writing. Read the current value, get approval, write, read back, verify persistence if needed, restore, and read back again. Independent M1 readback is verified by the [native Windows trial](PROTOCOL.md#independent-m1-reader); real browser AP/RT readback and exact original-bank restoration are verified in the [integrated editor trial](PROTOCOL.md#edit-acknowledgement-and-integrated-ui-verification). Reboot persistence and recovery from physical interruption remain unverified. Firmware, bootloader, calibration, and factory-reset operations are out of scope.
+
+### Capturing one stock-panel action today
+
+Four conditions decide whether a HID-action capture contains anything. All four were hit while recovering the SNAP mode, and each failure looked like an empty capture rather than an error:
+
+1. **Right root hub.** The SU68's root hub index changes across replugs. Confirm it by reading any page while capturing, then checking the result for the masked page request instead of trusting the descriptor list. `USBPcapCMD --inject-descriptors` records descriptors for devices attached when the capture starts, so a descriptor alone does not prove the transfers are being hooked.
+2. **Correct device.** Identify the device from its descriptor, not from capture size. A multi-megabyte capture can contain only a mouse and an audio interface on a neighbouring root hub.
+3. **Interactive session.** `USBPcapCMD` started from an elevated SSH session does not see reports opened by the panel in the interactive session. Start it through a scheduled task whose principal is the logged-on user with `-LogonType Interactive -RunLevel Limited`.
+4. **Open order.** The panel must open the device *after* the capture is armed. Keep the panel closed, start the capture, verify the process is running, and only then launch it. A handle opened before the capture began is invisible for that whole run.
+
+Verify with our own traffic first: read one page through the probe while capturing and look for the masked request bytes. If they are absent, fix the four conditions before asking the operator to repeat a manual step; repeating the same user action against a broken capture produces nothing and costs an operator round.
+
+`tools/inspect_su68_capture.mjs` reports frames for a capture with exactly one SU68 descriptor. For a capture whose descriptors were injected before the device attached, decode the frames directly: the 20-byte payload after report ID `0x04` is XOR-masked, `0x08`-headed frames with the transmit mask and status frames with the receive mask.
