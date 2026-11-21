@@ -157,7 +157,7 @@ Two page reads bound what the device actually keeps. With the assignment saved, 
 page[220]  saved = 0x04   reset = 0x00
 ```
 
-`page[220]` sits five bytes before key 5's binding pair at `page[225]`/`page[226]`, so a record is laid out `[type][…][row][column]`. The reset clears only that type byte: the binding pair was untouched by both operations. The DKS target key did not appear anywhere in the page diff, so either the target lives outside page `0x13` or the device keeps it only for the panel. Pages `0x06`, `0x07`, `0x09`, `0x0d` and `0x18` were byte-identical across the save, the reset and the earlier baseline.
+`page[220]` sits five bytes before key 5's binding pair at `page[225]`/`page[226]`, so a record is laid out `[type][…][row][column]`. The reset clears only that type byte: the binding pair was untouched by both operations. The DKS target key did not appear anywhere in the page diff. A second save on the same key with a different target (`X` instead of `Z`) made page `0x13` byte-identical to the `Z` save, and page `0x02` was unchanged as well, so the device does not record the chosen target in either page we can read; only the type byte distinguishes a DKS assignment. Pages `0x06`, `0x07`, `0x09`, `0x0d` and `0x18` were byte-identical across the save, the reset and the earlier baseline.
 
 Page `0x02` was read as well and is a near-copy of page `0x13` (eight body bytes differ: `page[17]`, `page[609]`, `page[610]` and `page[616]`), which is consistent with the same table stored per layer. That also means a client must not assume one page holds all layers.
 
