@@ -311,15 +311,20 @@ test('reports a complete 401×8 programming page from the full candidate prefix'
   candidate.set([0, 0, 0xab, 0xcd], 4);
   for (const [selector, count] of [[0x02, 0x1234], [0x04, 0], [0x13, 0x5678]]) {
     candidate.writeUInt16LE(count, 4);
+    const fragments = pageFragments(selector, candidate);
+    if (selector === 0x13) fragments.reverse();
     const capture = inspectSu68Capture(pcap([
-      ...identity(), pageRequest(selector), ...pageFragments(selector, candidate),
+      ...identity(), pageRequest(selector), ...fragments,
     ]));
     const [page] = capture.programmingPages;
     assert.equal(page.selector, selector);
     assert.equal(page.requestFrame, 3);
+    assert.equal(page.lastFragmentFrame, 404);
     assert.equal(page.status, 'complete');
     assert.equal(page.projectedBytes, 3208);
+    assert.equal(page.projectedHex, Buffer.from(candidate.filter((_, i) => i % 12 < 8)).toString('hex'));
     assert.equal(page.candidateFullPrefixBytes, 4808);
+    assert.equal(page.candidateFullPrefixHex, candidate.toString('hex'));
     assert.equal(page.coordinateMatches, 75);
     assert.equal(page.descriptorAllStepCount, count);
     assert.equal(page.fragmentIndexes.length, 401);
@@ -377,6 +382,12 @@ test('rejects unattributed page fragments and marks repeat, partial, and non-401
   assert.equal(otherSize.status, 'unknown');
   assert.equal(otherSize.coordinateMatches, null);
   assert.equal(otherSize.descriptorAllStepCount, null);
+  assert.equal(wrongAddress.lastFragmentFrame, null);
+  assert.equal(partial.lastFragmentFrame, 403);
+  for (const page of [wrongAddress, repeated, partial, missingLast, otherCount, otherSize]) {
+    assert.equal(page.projectedHex, null);
+    assert.equal(page.candidateFullPrefixHex, null);
+  }
 });
 
 test('reconstructs exact lighting pages, including nonfinal tails but not final padding', () => {

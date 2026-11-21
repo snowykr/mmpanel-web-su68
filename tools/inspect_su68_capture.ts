@@ -670,15 +670,16 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     (exchange): exchange is PageExchange<ProgrammingPageSelector> => programmingPageSelector(exchange.selector) !== null,
   );
   const macroRecordsByRequest = new Map<number, MacroDescriptorRecord[]>();
-  const programmingPages = programmingExchanges.map(({ selector, requestFrame, fragments, indexes, invalid, total, advertisedLength }) => {
+  const programmingPages = programmingExchanges.map(({ selector, requestFrame, lastFragmentFrame, fragments, indexes, invalid, total, advertisedLength }) => {
     const status = invalid ? 'invalid'
       : total !== programmingPageFragmentCount ? 'unknown'
         : fragments.length !== programmingPageFragmentCount ? 'partial'
           : advertisedLength !== programmingPageAdvertisedBytes ? 'unknown'
             : 'complete';
+    const provenance = { selector, requestFrame, lastFragmentFrame, fragmentIndexes: [...indexes].sort((a, b) => a - b), status };
     if (status !== 'complete') {
-      return { selector, requestFrame, fragmentIndexes: [...indexes].sort((a, b) => a - b),
-        status, projectedBytes: null, candidateFullPrefixBytes: null, coordinateMatches: null, descriptorAllStepCount: null };
+      return { ...provenance, projectedBytes: null, projectedHex: null, candidateFullPrefixBytes: null,
+        candidateFullPrefixHex: null, coordinateMatches: null, descriptorAllStepCount: null };
     }
     // A page advertises eight bytes per fragment but each nonfinal report still
     // carries the bank-sized twelve-byte payload. The projected page is the
@@ -686,9 +687,11 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     const candidate = new Uint8Array(
       (programmingPageFragmentCount - 1) * pageCandidateFragmentBytes + programmingPageFinalBytes,
     );
+    const projected = new Uint8Array(programmingPageFragmentCount * programmingPageAdvertisedBytes);
     for (const payload of fragments) {
       const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
       const index = view.getUint16(5, true);
+      projected.set(payload.subarray(8, 8 + programmingPageAdvertisedBytes), (index - 1) * programmingPageAdvertisedBytes);
       const length = index === programmingPageFragmentCount
         ? programmingPageFinalBytes : pageCandidateFragmentBytes;
       candidate.set(payload.subarray(8, 8 + length), (index - 1) * pageCandidateFragmentBytes);
@@ -709,9 +712,8 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       if (records) macroRecordsByRequest.set(requestFrame, records);
     }
     return {
-      selector, requestFrame, fragmentIndexes: [...indexes].sort((a, b) => a - b), status,
-      projectedBytes: fragments.reduce((sum, payload) => sum + payload[7], 0),
-      candidateFullPrefixBytes: candidate.length, coordinateMatches, descriptorAllStepCount,
+      ...provenance, projectedBytes: projected.length, projectedHex: hex(projected),
+      candidateFullPrefixBytes: candidate.length, candidateFullPrefixHex: hex(candidate), coordinateMatches, descriptorAllStepCount,
     };
   });
   const deviceConfigPages = pageExchanges.filter(
