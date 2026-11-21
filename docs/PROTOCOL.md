@@ -217,6 +217,8 @@ Both were captured from the stock panel (SNAP clicked, then OFF) and then replay
 
 The selector is the value: because the 17 payload bytes are all zero, the state lives entirely in `d[2]`. That makes SNAP the only mode where a client can verify its own write by readback and report the resulting state instead of inferring it.
 
+The stock code names the same family independently: `MMPanel.Keyboard.J2W68.full_key_prog_page_cmd` declares `WASD_DKS_ON`, `WASD_DKS_SNAP_OFF` and `SNAP_TAB_ON` as their own commands rather than as sub-fields of the DKS record, which matches a selector-only frame with no payload.
+
 Two facts about the stock UI matter for operators. SNAP applies immediately with no save step, so a client that only models saved records will miss it, and the panel's top-left segment indicator stays on DKS while SNAP is active, so the indicator is not state evidence — `page[1328]` is.
 
 The interval and most advanced-key families remain out of reach: a page byte only appears when a family has a serialised field on `0x13`. DKS has one command byte but no trigger; SNAP has its whole state. Nothing else has been observed yet, so tapping a family without its own capture would be guessing.

@@ -197,6 +197,10 @@ export async function writeJ2w68SnapOnOpenHidDevice(
     const frame = encodeJ2w68SnapFrame(on);
     trace?.('tx', frame.data);
     await transport.send(frame.reportId, frame.data, session, false);
+    // The device answers this frame with a status report. Closing the channel
+    // immediately would hand that report to the verification read, which would
+    // reject it as a malformed page reply, so stay open long enough to absorb it.
+    await new Promise(resolve => setTimeout(resolve, 300));
   }, { tolerateUnsolicited: true });
 
   const before = await readPage();
