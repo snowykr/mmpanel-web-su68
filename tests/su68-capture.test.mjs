@@ -1023,7 +1023,35 @@ test('pairs only unambiguous macro header and step USB completions without claim
     { frame: 7, status: 1 }, null, null,
     ...fixture.stepBytes.slice(3).map(() => null),
   ]);
+  assert.deepEqual(capture.programmingWrites, [
+    { frame: macro.requestFrame, command: 3, logicalHex: macro.recordLogicalHex, outputCompletion: macro.outputCompletion },
+    ...macro.steps.map(({ frame, logicalHex, outputCompletion }) => ({ frame, command: 4, logicalHex, outputCompletion })),
+  ]);
   assert.deepEqual(capture.ignored, [{ frame: 7, reason: 'Output completion failed' }]);
+});
+
+test('retains exact Programming submissions outside measured macro framing', () => {
+  const clear = Buffer.from('0803020000000005000000000000000000000000', 'hex');
+  const otherRecord = Buffer.from('0803010000000005100000000000000000000000', 'hex');
+  const unknownStep = changed(macroFixtures[0].stepBytes[0], 19, 2);
+  const out = (bytes, irp, options = {}) => packet({
+    endpoint: 0x03, complete: false, irp, data: report(bytes, txMask), ...options,
+  });
+  const capture = inspectSu68Capture(pcap([
+    ...identity(), out(clear, 3n), out(otherRecord, 4n), inFrame(clear),
+    out(clear, 5n, { endpoint: 0x04 }), out(otherRecord, 5n, { address: 9 }),
+    packet({ endpoint: 0x03, irp: 4n, status: 1 }),
+    out(unknownStep, 5n), packet({ endpoint: 0x03, irp: 3n }),
+    packet({ endpoint: 0x03, irp: 5n, address: 9 }),
+  ]));
+  assert.deepEqual(capture.programmingWrites, [
+    { frame: 3, command: 3, logicalHex: clear.toString('hex'), outputCompletion: { frame: 10, status: 0 } },
+    { frame: 4, command: 3, logicalHex: otherRecord.toString('hex'), outputCompletion: { frame: 8, status: 1 } },
+    { frame: 9, command: 4, logicalHex: unknownStep.toString('hex'), outputCompletion: null },
+  ]);
+  assert.deepEqual(capture.macros, []);
+  assert.deepEqual(capture.programmingPages, []);
+  assert.deepEqual(capture.macroSequencePages, []);
 });
 
 test('rejects macro lookalikes, malformed shapes, and non-target directions', () => {

@@ -153,6 +153,12 @@ interface LightingWriteObservation extends OutputSubmission {
   logicalHex: string;
 }
 
+interface ProgrammingWriteObservation extends OutputSubmission {
+  frame: number;
+  command: 0x03 | 0x04;
+  logicalHex: string;
+}
+
 interface MacroSequenceFragment {
   frame: number;
   index: number;
@@ -190,18 +196,18 @@ interface MacroStepFacts {
   edge: 'press' | 'release';
 }
 
-type CapturedMacroStep = MacroStepFacts & OutputSubmission & { frame: number; logicalHex: string };
+type CapturedMacroStep = MacroStepFacts & { submission: ProgrammingWriteObservation };
 
 interface MacroObservation extends MacroRecordFacts, OutputSubmission {
   requestFrame: number;
   stepIndexes: number[];
-  steps: Array<Omit<CapturedMacroStep, 'assignIndex' | 'stepCount'>>;
+  steps: Array<Omit<MacroStepFacts, 'assignIndex' | 'stepCount'> & Omit<ProgrammingWriteObservation, 'command'>>;
   status: 'observed' | 'partial' | 'invalid';
 }
 
-interface MacroAccumulator extends OutputSubmission {
+interface MacroAccumulator {
   record: MacroRecordFacts;
-  requestFrame: number;
+  submission: ProgrammingWriteObservation;
   steps: CapturedMacroStep[];
   invalid: boolean;
 }
@@ -313,7 +319,7 @@ function settingsLayerIndexes(logical: Uint8Array) {
 // examples. Report it as a variant, not as a verified toggle encoding.
 const macroRecordOpaqueBytes = Uint8Array.of(0x00, 0x01, 0x1e, 0x00);
 
-function macroRecordFacts(logical: Uint8Array): MacroRecordFacts | null {
+function macroRecordFacts(logical: Uint8Array, recordLogicalHex: string): MacroRecordFacts | null {
   if (logical.length !== 20 ||
       logical[0] !== 0x08 || logical[1] !== 0x03 || logical[2] !== 0x01) return null;
   const stepCount = logical[4];
@@ -324,7 +330,7 @@ function macroRecordFacts(logical: Uint8Array): MacroRecordFacts | null {
       assignIndex >= keyRows * keyColumns ||
       logical.subarray(15).some(byte => byte !== 0)) return null;
   const headerShape = opaqueBytes.every((byte, i) => byte === macroRecordOpaqueBytes[i]) ? 'measured' : 'variant';
-  return { assignIndex, stepCount, opaqueBytes, headerShape, recordLogicalHex: hex(logical) };
+  return { assignIndex, stepCount, opaqueBytes, headerShape, recordLogicalHex };
 }
 
 // Captured stock macro step: `08 04 01` with the count repeated at logical
@@ -370,6 +376,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
   const pageExchanges: PageExchange<ProgrammingPageSelector | FixedPageSelector>[] = [];
   const settingsWrites: Array<{ frame: number; logicalHex: string }> = [];
   const lightingWrites: LightingWriteObservation[] = [];
+  const programmingWrites: ProgrammingWriteObservation[] = [];
   const comboWrites: Array<{ frame: number; logicalHex: string }> = [];
   const macroSequenceExchanges: MacroSequenceExchange[] = [];
   const pendingMacroSequences = new Map<MacroSequenceSelector, MacroSequenceExchange>();
@@ -550,33 +557,39 @@ export function inspectSu68Capture(bytes: Uint8Array) {
         }
       }
       if (logical[1] === 0xdd) entry.name = 'IAP_MODE';
-      if (direction === 'out' && logical[1] === 0x03 && logical[2] === 0x01) {
-        const record = macroRecordFacts(logical);
-        if (record) {
-          entry.macroRecord = record;
-          openMacro = { record, requestFrame: p.frame, outputCompletion: null, steps: [], invalid: false };
-          macroAccumulators.push(openMacro);
-          if (uniqueOutput) pendingOutputs.set(p.irp, openMacro);
-        }
-      }
-      if (direction === 'out' && logical[1] === 0x04 && logical[2] === 0x01) {
-        const step = macroStepFacts(logical);
-        if (step) {
-          entry.macroStep = step;
-          if (openMacro) {
-            const { record } = openMacro;
-            if (step.assignIndex !== record.assignIndex || step.stepCount !== record.stepCount ||
-                step.index !== openMacro.steps.length) {
-              openMacro.invalid = true;
-            } else {
-              const captured = { ...step, frame: p.frame, logicalHex: hex(logical), outputCompletion: null };
-              openMacro.steps.push(captured);
-              if (uniqueOutput) pendingOutputs.set(p.irp, captured);
-            }
+      if (direction === 'out' && (logical[1] === 0x03 || logical[1] === 0x04)) {
+        // Keep the underlying submissions even when their byte layout does
+        // not match a known macro, and use the same USB evidence for both views.
+        const submission: ProgrammingWriteObservation = {
+          frame: p.frame, command: logical[1], logicalHex: hex(logical), outputCompletion: null,
+        };
+        programmingWrites.push(submission);
+        if (uniqueOutput) pendingOutputs.set(p.irp, submission);
+
+        if (submission.command === 0x03) {
+          const record = macroRecordFacts(logical, submission.logicalHex);
+          if (record) {
+            entry.macroRecord = record;
+            openMacro = { record, submission, steps: [], invalid: false };
+            macroAccumulators.push(openMacro);
           }
-        } else if (openMacro) {
-          openMacro.invalid = true;
-          openMacro = null;
+        } else if (logical[2] === 0x01) {
+          const step = macroStepFacts(logical);
+          if (step) {
+            entry.macroStep = step;
+            if (openMacro) {
+              const { record } = openMacro;
+              if (step.assignIndex !== record.assignIndex || step.stepCount !== record.stepCount ||
+                  step.index !== openMacro.steps.length) {
+                openMacro.invalid = true;
+              } else {
+                openMacro.steps.push({ ...step, submission });
+              }
+            }
+          } else if (openMacro) {
+            openMacro.invalid = true;
+            openMacro = null;
+          }
         }
       }
       if (logical[1] === 0x02 && direction === 'out') {
@@ -761,12 +774,12 @@ export function inspectSu68Capture(bytes: Uint8Array) {
   const comboPages = pageExchanges.filter(
     (exchange): exchange is PageExchange<0x0d> => exchange.selector === 0x0d,
   ).map(summarizeFixedPage);
-  const macros: MacroObservation[] = macroAccumulators.map(({ record, requestFrame, outputCompletion, steps, invalid }) => ({
-    requestFrame,
+  const macros: MacroObservation[] = macroAccumulators.map(({ record, submission, steps, invalid }) => ({
+    requestFrame: submission.frame,
     ...record,
-    outputCompletion,
+    outputCompletion: submission.outputCompletion,
     stepIndexes: steps.map(step => step.index),
-    steps: steps.map(({ frame, logicalHex, index, delayMs, column, row, edge, outputCompletion }) =>
+    steps: steps.map(({ index, delayMs, column, row, edge, submission: { frame, logicalHex, outputCompletion } }) =>
       ({ frame, logicalHex, index, delayMs, column, row, edge, outputCompletion })),
     status: invalid ? 'invalid' : steps.length !== record.stepCount ? 'partial' : 'observed',
   }));
@@ -793,5 +806,5 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       ? decodeMacroHostLayout(candidateFullHex, precedingDescriptor.allStepCount, records) : null;
     return { ...request, precedingDescriptor, fragments, status, candidateFullHex, hostLayoutCandidate };
   });
-  return { device, reports, banks, magneticWrites, deviceConfigPages, settingsWrites, programmingPages, lightingPages, lightingWrites, comboPages, comboWrites, macroSequencePages, macros, ignored };
+  return { device, reports, banks, magneticWrites, deviceConfigPages, settingsWrites, programmingPages, programmingWrites, lightingPages, lightingWrites, comboPages, comboWrites, macroSequencePages, macros, ignored };
 }
