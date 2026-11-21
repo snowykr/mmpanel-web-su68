@@ -167,7 +167,7 @@ What follows is that the page read is a partial view. Every answerable selector 
 
 The DKS target key did not appear anywhere in the page diff. A second save on the same key with a different target (`X` instead of `Z`) made page `0x13` byte-identical to the `Z` save, and page `0x02` was unchanged as well, so the device does not record the chosen target in either page we can read; only the type byte distinguishes a DKS assignment. Pages `0x06`, `0x07`, `0x09`, `0x0d` and `0x18` were byte-identical across the save, the reset and the earlier baseline.
 
-Page `0x02` was read as well and is a near-copy of page `0x13` (eight body bytes differ: `page[17]`, `page[609]`, `page[610]` and `page[616]`), which is consistent with the same table stored per layer. That also means a client must not assume one page holds all layers.
+A later replay corrected the first reading of page `0x02`: writing a verified binding to key 5 changed `page[225]` and `page[226]` on `0x13` and left `0x02` byte-identical, and the clear restored `0x13` without touching `0x02`. The two bodies now differ only at the token and `page[17]`, so `0x02` is a stored copy, not a live layer, and no per-layer reading of it is supported.
 
 Three side effects noticed while reading: the earlier key-21 experiment's stray entry at `page[937..938]` was normalised by the stock client's own save from `(1, 21)` to `(2, 6)` — the row and column of key 21 — so that pair records the last edited key rather than a per-key field. `page[737]`/`page[738]` moved from `00 00` to `02 02`, and `page[13]`/`page[17]` from `00 00` to `01 ff`, during the first save; those four bytes were not reverted by the reset.
 
