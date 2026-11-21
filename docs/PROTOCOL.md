@@ -351,9 +351,19 @@ with every threshold in units of 1/200 mm, so `0.050` is `0x0a` and `0.100` is `
 
 That last row is the important one: unlike the macro family, this client can send the frame and the device applies it. The device answered each write with a `08 c9` status record, and the page readback is a real verification.
 
-The per-key fields are not fully mapped yet. Probing with `[4] = 0x03` and distinct thresholds moved `page 0x19[432]` and `[434]` instead of `[292]`, which means the byte at offset 4 selects a field group as well as a key, and per-key defaults differ (`0.150`/`0.900` on most keys, `0.050` on `A`, `0.250` on `SPACE`). Both offsets were restored to `0x1e` by resending the old values, and the final read of page `0x19` was byte-identical to the read taken before the experiment.
+The slot model is only partly decoded, and two probes show why it cannot be guessed. Writing with the fifth byte set to `2` changed `page 0x19[300]` and `[302]`, while writing with it set to `1` changed `[290]` and `[292]` no matter whether the sixth byte held `1`, `3` or `5`:
 
-So the transaction shape and its verification are established, but a writer must read page `0x19` first, change one field, and prove the change landed at the offset it expected. Shipping a knob that guesses the offset would be a blind write, so the Studio exposes nothing for this family yet.
+| frame bytes 4–6 | head | page `0x19` |
+| --- | --- | --- |
+| `02 01 01` (the panel's own A save) | `0x0a` | `[292]` |
+| `02 01 03` | `0x0b` | `[290]` `0x01`→`0x03`, `[292]` `0x0a`→`0x0b` |
+| `02 01 05` | `0x0c` | `[290]` `0x03`→`0x05`, `[292]` `0x0b`→`0x0c` |
+| `02 02 02` | `0x0b` | `[300]` `0x00`→`0x02`, `[302]` `0x32`→`0x0b` |
+| `02 02 00` | `0x32` | `[300]` `0x02`→`0x00`, `[302]` `0x0b`→`0x32` |
+
+So byte 4 selects the field group, byte 5 selects a ten-byte slot (`0x19[290 + 10 × (slot − 1)]`), byte 6 is stored in the slot's first word, and bytes 7–8 are the head in 1/200 mm. Slots 4 and up do not follow that shape — `0x19[320)`, `[330)` and `[340)` begin `1e 00 1e 00 b4 00`, which is the `0.150` press threshold the panel shows on most keys — so the section is not a uniform key-indexed array and the panel's key numbering has not been tied to a slot.
+
+Every probe above was restored, and the final read of page `0x19` is byte-identical to the read taken before the experiment, key 2's untouched header word included. A writer would therefore have to read the page first, change one head, and prove the change landed where it predicted; shipping a knob that guesses the slot would be a blind write, so the Studio exposes nothing for this family.
 
 ### The counter-strafe modes are bare selector frames
 
