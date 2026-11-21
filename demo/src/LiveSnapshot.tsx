@@ -236,12 +236,12 @@ function LiveKeyMap({ snapshot, selected, onSelect }: { snapshot: Snapshot | nul
 }
 
 function LiveKeyEditor({ status, snapshot, recoveryBaseline, restorePosition, onApply, onRestore, canRestore, selected, setSelected }: Pick<LiveSnapshotProps, 'status' | 'snapshot' | 'recoveryBaseline' | 'restorePosition' | 'onApply' | 'onRestore' | 'canRestore'> & { selected: string; setSelected: (position: string) => void }) {
-  const [draft, setDraft] = useState<{ snapshot: Snapshot | null; values: KeyDraft }>({ snapshot, values: {} });
-  // Keep the key selection, but replace its edits with the latest live values.
-  if (draft.snapshot !== snapshot) setDraft({ snapshot, values: {} });
+  const [draft, setDraft] = useState<{ snapshot: Snapshot | null; position: string; values: KeyDraft }>({ snapshot, position: selected, values: {} });
+  const isCurrentDraft = draft.snapshot === snapshot && draft.position === selected;
+  if (!isCurrentDraft) setDraft({ snapshot, position: selected, values: {} });
 
   const record = snapshot?.records.find(entry => positionId(entry) === selected);
-  const values = draft.snapshot === snapshot ? draft.values : {};
+  const values = isCurrentDraft ? draft.values : {};
   const reading = status === 'reading';
   const unsupportedLayer = snapshot !== null && (snapshot.bank !== 1 || snapshot.activeMagneticLayer !== 0);
   const unsupportedFlag = record !== undefined && record.rtFlag !== 0 && record.rtFlag !== 1;
@@ -257,10 +257,7 @@ function LiveKeyEditor({ status, snapshot, recoveryBaseline, restorePosition, on
         <p className="muted">An edit may persist on the keyboard, but persistence across reboot has not been verified. The M1 matrix is read back to verify the edit; a failure may trigger one attempt to restore the original record.</p>
         {unsupportedLayer && <p className="status" role="status">Editing requires bank M1 with active magnetic layer 0. The live snapshot reports bank M{snapshot.bank}, layer {snapshot.activeMagneticLayer}.</p>}
         <label className="field"><span>Matrix key</span>
-          <select value={selected} disabled={editDisabled} onChange={event => {
-            setSelected(event.currentTarget.value);
-            setDraft({ snapshot, values: {} });
-          }}>
+          <select value={selected} disabled={editDisabled} onChange={event => setSelected(event.currentTarget.value)}>
             {su68Matrix.map(position => (
               <option key={positionId(position)} value={positionId(position)}>{position.label} (row {position.row}, column {position.column})</option>
             ))}
@@ -274,7 +271,7 @@ function LiveKeyEditor({ status, snapshot, recoveryBaseline, restorePosition, on
             <label className="field" key={key}><span>{label} (raw)</span>
               <input type="number" inputMode="numeric" min={0} max={max} step={1} required value={values[key] ?? record?.[key] ?? ''}
                 disabled={fieldsDisabled}
-                onChange={event => setDraft({ snapshot, values: { ...values, [key]: event.currentTarget.value } })} />
+                onChange={event => setDraft({ snapshot, position: selected, values: { ...values, [key]: event.currentTarget.value } })} />
             </label>
           ))}
         </div>
