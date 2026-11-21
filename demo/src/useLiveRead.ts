@@ -9,6 +9,10 @@ function hex(wire: Uint8Array) {
   return Array.from(wire, value => value.toString(16).padStart(2, '0')).join(' ');
 }
 
+export function su68BatchValueMax(field: Su68BatchChange['field']) {
+  return field === 'rtFlag' ? 1 : 65535;
+}
+
 export function useLiveRead() {
   const [status, setStatus] = useState<'idle' | 'reading' | 'ready' | 'error'>('idle');
   const [error, setError] = useState<string | null>(null);
@@ -171,7 +175,7 @@ export function useLiveRead() {
     if (active.current || !snapshot || recoveryRef.current) return;
     if (snapshot.bank !== 1 || snapshot.activeMagneticLayer !== 0) return;
     const { field, value } = change;
-    if (field === 'rtFlag' ? value !== 0 && value !== 1 : !Number.isInteger(value) || value < 0 || value > 65535) return;
+    if (!Number.isInteger(value) || value < 0 || value > su68BatchValueMax(field)) return;
     const changed = positions.some(({ row, column }) => {
       const record = snapshot.records.find(entry => entry.row === row && entry.column === column);
       return record !== undefined && record[field] !== value;

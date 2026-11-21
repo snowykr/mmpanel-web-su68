@@ -706,6 +706,47 @@ test('returns the bound baseline and sends no report when all selected RT flags 
   assertEditHandles(fixture, 0);
 });
 
+const rtThresholdOffsets = { rtHead: 2, rtPress: 4, rtRelease: 6 };
+
+for (const [field, offset] of Object.entries(rtThresholdOffsets)) {
+  for (const value of [0, 0xffff]) {
+    test(`applies only ${field}=${value} across mixed preimages and verifies every changed bank`, async () => {
+      const fixture = await editFixture();
+      const { hid, bank, settings, reads, baseline } = fixture;
+      const signal = new AbortController().signal;
+      const first = { row: 0, column: 0 };
+      const last = { row: 4, column: 14 };
+      const skippedCount = value === 0 ? 1 : 0;
+      const positions = value === 0 ? [first, { row: 0, column: 1 }, last] : [first, last];
+      const change = { field, value };
+
+      const { snapshot, applied, skipped } = await applyOwnedSu68MagneticBatch(hid, baseline, positions, change, signal);
+      const before = originalM1Bank();
+      const afterFirst = Buffer.from(before);
+      afterFirst.writeUInt16LE(value, offset);
+      const expected = Buffer.from(afterFirst);
+      expected.writeUInt16LE(value, 1036 + offset);
+      const expectedSettings = [0, 74].map(index => keyEditFrame({ ...baseline.records[index], [field]: value }));
+      const expectedReads = [before, afterFirst, afterFirst, expected];
+
+      assert.deepEqual(applied, [first, last]);
+      assert.equal(skipped, skippedCount);
+      assert.deepEqual(settings, expectedSettings);
+      assert.deepEqual(reads, expectedReads);
+      assert.deepEqual(bank, expected);
+      assert.deepEqual(Buffer.from(snapshot.rawBank), expected);
+
+      const noOp = await applyOwnedSu68MagneticBatch(hid, snapshot, positions, change, signal);
+      assert.equal(noOp.snapshot, snapshot);
+      assert.deepEqual(noOp.applied, []);
+      assert.equal(noOp.skipped, positions.length);
+      assert.deepEqual(settings, expectedSettings);
+      assert.deepEqual(reads, expectedReads);
+      assertEditHandles(fixture, 2);
+    });
+  }
+}
+
 test('validates the whole batch before the first report', async () => {
   const signal = new AbortController().signal;
   const cases = [
@@ -732,7 +773,10 @@ test('validates the whole batch before the first report', async () => {
 test('rejects unsupported batch fields and out-of-range values before any device I/O', async () => {
   const signal = new AbortController().signal;
   const cases = [
-    [{ field: 'rtHead', value: 1 }, /Invalid magnetic batch field/],
+    [{ field: 'fixedRelease', value: 1 }, /Invalid magnetic batch field/],
+    ...Object.keys(rtThresholdOffsets).flatMap(field =>
+      [Number.NaN, Infinity, -1, 0x10000, 1.5, '1'].map(value =>
+        [{ field, value }, `Invalid RT threshold value (${field})`])),
     ...[Number.NaN, -1, 0x10000, 1.5].map(value => [{ field: 'fixedPress', value }, /Invalid fixed press/]),
     ...[Number.NaN, -1, 2, 0.5].map(value => [{ field: 'rtFlag', value }, /Invalid RT flag value/]),
   ];

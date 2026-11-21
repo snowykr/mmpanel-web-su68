@@ -3,6 +3,7 @@ import { su68Labels, su68Matrix } from './su68Matrix';
 import { lightingZonePageSelector, lightingZones, layerPage, lightEffects, remapPairOffset, type BacklightBrightness, type FpsSpeed, type LightingZone } from '../../tools/encode_j2w68_remap';
 import { advancedAssignmentKeyIndex } from '../../tools/read_j2w68_webhid';
 import { m2SpaceHeadTarget, type M2SpaceHeadTarget, type Su68BatchChange } from './liveReadSession';
+import { su68BatchValueMax } from './useLiveRead';
 
 const rawFields = [
   { key: 'rtFlag', label: 'RT flag', max: 1 },
@@ -166,7 +167,7 @@ const capabilityRows = [
   ['Firmware version', 'verified here (read-only)'],
   ['Per-key AP / RT flag / RT press / RT release', 'verified here'],
   ['RT head / fixed release / fixed dead', 'writable, firmware meaning unverified'],
-  ['Magnetic edits beyond one M1 key', 'fixed press or RT flag batch on active M1; one Space RT head action on active M2'],
+  ['Magnetic edits beyond one M1 key', 'one fixed press, RT flag, or RT threshold field per batch on active M1; one Space RT head action on active M2'],
   ['Layered remap', 'target pair readback for record 5 on layers 1–3 and record 6 on layer 1 only'],
   ['DKS, FN, media and clear', 'record 5 on layer 3 only; DKS trigger cannot be read back'],
   ['Counter-strafe', 'Off, WASD DKS and SNAP; checks known markers on the layer 3 page'],
@@ -289,6 +290,19 @@ function LiveKeyEditor({ status, snapshot, recoveryBaseline, restorePosition, on
   );
 }
 
+const batchFields = {
+  fixedPress: 'Fixed press',
+  rtFlag: 'RT flag',
+  rtHead: 'RT head',
+  rtPress: 'RT press',
+  rtRelease: 'RT release',
+} satisfies Record<Su68BatchChange['field'], string>;
+
+function batchFieldLabel(field: Su68BatchChange['field']) {
+  const label = batchFields[field];
+  return field === 'fixedPress' ? label.toLowerCase() : label;
+}
+
 function LiveMagneticBatch({ status, snapshot, recoveryBaseline, batch, onApplyMagneticBatch }: Pick<LiveSnapshotProps, 'status' | 'snapshot' | 'recoveryBaseline' | 'batch' | 'onApplyMagneticBatch'>) {
   const [selection, setSelection] = useState<ReadonlySet<string>>(() => new Set());
   const [field, setField] = useState<Su68BatchChange['field']>('fixedPress');
@@ -299,22 +313,23 @@ function LiveMagneticBatch({ status, snapshot, recoveryBaseline, batch, onApplyM
   const eligible = activeM1 ? su68Matrix.flatMap(({ row, column, label }) => {
     const record = records.find(entry => entry.row === row && entry.column === column);
     return record && (record.rtFlag === 0 || record.rtFlag === 1)
-      ? [{ row, column, label, id: positionId({ row, column }), fixedPress: record.fixedPress, rtFlag: record.rtFlag }]
+      ? [{ row, column, label, id: positionId({ row, column }), record }]
       : [];
   }) : [];
   const eligibleByPosition = new Map(eligible.map(position => [position.id, position] as const));
   const selected = eligible.filter(position => selection.has(position.id));
   const isRtFlag = field === 'rtFlag';
-  const fieldLabel = isRtFlag ? 'RT flag' : 'fixed press';
-  const lastBatchFieldLabel = batch?.field === 'rtFlag' ? 'RT flag' : 'fixed press';
+  const fieldLabel = batchFieldLabel(field);
+  const lastBatchFieldLabel = batch ? batchFieldLabel(batch.field) : null;
+  const valueMax = su68BatchValueMax(field);
   const numericValue = value.trim() === '' ? NaN : Number(value);
   let change: Su68BatchChange | null = null;
   if (field === 'rtFlag') {
     if (numericValue === 0 || numericValue === 1) change = { field, value: numericValue };
-  } else if (Number.isInteger(numericValue) && numericValue >= 0 && numericValue <= 65535) {
+  } else if (Number.isInteger(numericValue) && numericValue >= 0 && numericValue <= valueMax) {
     change = { field, value: numericValue };
   }
-  const changed = change ? selected.filter(position => position[field] !== numericValue).length : 0;
+  const changed = change ? selected.filter(({ record }) => record[field] !== numericValue).length : 0;
   const interactionBlocked = busy || !activeM1;
   const writesBlocked = interactionBlocked || recoveryBaseline !== null;
   const allSelected = eligible.length > 0 && selected.length === eligible.length;
@@ -329,7 +344,7 @@ function LiveMagneticBatch({ status, snapshot, recoveryBaseline, batch, onApplyM
     <details>
       <summary>Live M1 multi-key magnetic edit{batch ? ` — ${lastBatchFieldLabel}: ${batch.applied} applied, ${batch.skipped} skipped` : ''}</summary>
       <div className="detail-body">
-        <p className="muted">Writes one field on the selected stock-labelled M1 records and preserves all other fields. RT flag enables rapid trigger at 1 and disables it at 0 without changing thresholds. Each write is verified in sequence. On failure the batch stops, leaving earlier verified edits in place. Starting a batch clears the single-key restore handle.</p>
+        <p className="muted">Writes one field on the selected stock-labelled M1 records and preserves all other fields. RT flag enables rapid trigger at 1 and disables it at 0 without changing thresholds. Editing RT thresholds does not enable rapid trigger. Each write is verified in sequence. On failure the batch stops, leaving earlier verified edits in place. Starting a batch clears the single-key restore handle.</p>
         {!snapshot && <p className="status" role="status">Read an M1 snapshot before selecting batch targets.</p>}
         {snapshot && !activeM1 && <p className="status" role="status">Batch magnetic edits require bank M1 with active magnetic layer 0. This snapshot reports bank M{snapshot.bank}, layer {snapshot.activeMagneticLayer}.</p>}
         {activeM1 && eligible.length === 0 && <p className="status" role="status">No stock-labelled M1 record with RT flag 0 or 1 is available.</p>}
@@ -346,10 +361,10 @@ function LiveMagneticBatch({ status, snapshot, recoveryBaseline, batch, onApplyM
               return (
                 <button key={position.id} type="button" className="key-cell" aria-pressed={selection.has(position.id)}
                   disabled={interactionBlocked}
-                  aria-label={`${position.label}, row ${position.row}, column ${position.column}, ${fieldLabel} ${position[field]}`}
+                  aria-label={`${position.label}, row ${position.row}, column ${position.column}, ${fieldLabel} ${position.record[field]}`}
                   onClick={() => toggle(position.id)}>
                   <span className="key-label">{position.label}</span>
-                  <span className="key-value">{position[field]}</span>
+                  <span className="key-value">{position.record[field]}</span>
                 </button>
               );
             }))}
@@ -358,15 +373,14 @@ function LiveMagneticBatch({ status, snapshot, recoveryBaseline, batch, onApplyM
         <div className="two-up">
           <label className="field"><span>Batch field</span>
             <select value={field} disabled={busy} onChange={event => {
-              setField(event.currentTarget.value === 'rtFlag' ? 'rtFlag' : 'fixedPress');
+              setField(event.currentTarget.value as Su68BatchChange['field']);
               setValue('');
             }}>
-              <option value="fixedPress">Fixed press</option>
-              <option value="rtFlag">RT flag</option>
+              {Object.entries(batchFields).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
             </select>
           </label>
-          <label className="field"><span>{isRtFlag ? 'Batch RT flag (raw)' : 'Fixed press for selected records (0–65535)'}</span>
-            <input type="number" inputMode="numeric" min={0} max={isRtFlag ? 1 : 65535} step={1} required value={value}
+          <label className="field"><span>{field === 'fixedPress' ? `${batchFields[field]} for selected records (0–${valueMax})` : `Batch ${fieldLabel} (raw)`}</span>
+            <input type="number" inputMode="numeric" min={0} max={valueMax} step={1} required value={value}
               placeholder={isRtFlag ? '0 or 1' : 'e.g. 120'} disabled={busy} onChange={event => setValue(event.currentTarget.value)} />
           </label>
         </div>

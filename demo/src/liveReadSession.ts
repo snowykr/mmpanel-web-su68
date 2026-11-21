@@ -42,7 +42,9 @@ export class Su68RecoveryRequiredError extends AggregateError {
 }
 
 export type Su68BatchPosition = { row: number; column: number };
-export type Su68BatchChange = { field: 'fixedPress'; value: number } | { field: 'rtFlag'; value: 0 | 1 };
+export type Su68BatchChange =
+  | { field: 'fixedPress' | 'rtHead' | 'rtPress' | 'rtRelease'; value: number }
+  | { field: 'rtFlag'; value: 0 | 1 };
 
 export class Su68BatchEditError extends Error {
   readonly applied: readonly Su68BatchPosition[];
@@ -598,6 +600,11 @@ export async function applyOwnedSu68MagneticBatch(
   switch (field) {
     case 'fixedPress':
       if (!Number.isInteger(value) || value < 0 || value > 0xffff) throw new RangeError('Invalid fixed press value');
+      break;
+    case 'rtHead':
+    case 'rtPress':
+    case 'rtRelease':
+      if (!Number.isInteger(value) || value < 0 || value > 0xffff) throw new RangeError(`Invalid RT threshold value (${field})`);
       break;
     case 'rtFlag':
       if (value !== 0 && value !== 1) throw new RangeError('Invalid RT flag value');
