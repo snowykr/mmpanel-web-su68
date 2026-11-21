@@ -177,6 +177,8 @@ Two conclusions follow. First, a body comparison that includes the four-byte pag
 
 What the stock sequence does establish is worth keeping: `page[220]` is the per-key command type (`0x04` for DKS, `0x00` after Reset), and its neighbours in the same packed record are `page[225]`/`page[226]` (row and column), `page[235]` and `page[236]` (the host cache's `is_combo` and `roll_delay`, here `0x01` and `0x1e`), and `page[262]` (the cache's `dks.interval`, `0x14`).
 
+Running the stock sequence once more — key 5, DKS, target Z, save, then Reset — recovered the page to the state it held before any of these experiments. Read back with the panel closed, `page[220]` was `0x00`, `page[262]` was `0x14`, and every other body byte matched the pre-test baseline; only the four-byte token differed, because the device rewrites it on each save. So the stock save both restores the interval byte and clears the type byte, which is exactly what the client-built record failed to do, and the panel's `DKS` and `Reset` icons remain the only verified way to change an assignment.
+
 ### Configuration page checksums
 
 The four checksum selectors that the stock startup stream reports are directly readable with one request each:
