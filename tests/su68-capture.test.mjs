@@ -536,6 +536,7 @@ test('retains exact macro sequence requests and replies independently for all Pr
   assert.deepEqual(capture.macroSequencePages, selectors.map((selector, i) => ({
     selector: Number.parseInt(selector, 16), layer: i + 1, requestFrame: i + 3,
     requestLogicalHex: requestHex(selector),
+    precedingDescriptor: null,
     fragments: [
       { frame: i + 6, index: 1, total: 2, advertisedLength: 3, logicalHex: firstHex(selector) },
       { frame: i + 9, index: 2, total: 2, advertisedLength: 2, logicalHex: finalHex(selector) },
@@ -549,6 +550,51 @@ test('retains exact macro sequence requests and replies independently for all Pr
   assert.deepEqual(capture.programmingPages, []);
   assert.deepEqual(capture.lightingPages, []);
   assert.deepEqual(capture.ignored, []);
+});
+
+test('links the latest complete same-layer descriptor to each sequence request', () => {
+  const readDescriptor = (selector, count) => {
+    const bytes = candidatePrefix();
+    bytes.writeUInt16LE(count, 4);
+    return [pageRequest(selector), ...pageFragments(selector, bytes)];
+  };
+  const capture = inspectSu68Capture(pcap([
+    ...identity(), ...readDescriptor(0x02, 6), ...readDescriptor(0x04, 0),
+    ...readDescriptor(0x13, 1), ...readDescriptor(0x13, 0x0102),
+    outFrame(Buffer.from([0x04, 0xc3])), pageRequest(0x03), pageRequest(0x05), pageRequest(0x14),
+    pageFragment(0x03, 1, Buffer.from([1, 0]), { total: 1, length: 2 }),
+  ]));
+  assert.deepEqual(capture.macroSequencePages.map(page => [page.status, page.precedingDescriptor]), [
+    ['complete', { selector: 0x02, requestFrame: 3, allStepCount: 6 }],
+    ['no-reply', { selector: 0x04, requestFrame: 405, allStepCount: 0 }],
+    ['no-reply', { selector: 0x13, requestFrame: 1209, allStepCount: 0x0102 }],
+  ]);
+});
+
+test('does not link a stale, incomplete, or contradicted macro descriptor', () => {
+  const request = pageRequest(0x03);
+  const fragments = pageFragments(0x02, candidatePrefix());
+  const descriptor = [pageRequest(0x02), ...fragments];
+  const setting = outFrame(settingsShape);
+  const malformed = packet({ endpoint: 0x83, data: Buffer.of(4, 0) });
+  const failed = packet({ endpoint: 0x03, status: 1 });
+  for (const frames of [
+    [request, ...descriptor],                                // later descriptor
+    [pageRequest(0x02), ...fragments.slice(0, -1), request, fragments.at(-1)],
+    [...descriptor, pageRequest(0x05)],                       // different layer
+    [...descriptor, pageRequest(0x02), fragments[0], request], // newer incomplete descriptor
+    [...descriptor, setting, request],                       // potential mutation after completion
+    [descriptor[0], setting, ...fragments, request],          // potential mutation during descriptor read
+    [descriptor[0], ...fragments.toReversed(), request],      // unordered even though all indexes are present
+    [...descriptor, outFrame(Buffer.from([0xff])), request], // unclassified outbound report
+    [...descriptor, malformed, request],                     // lost target report
+    [...descriptor, failed, request],                        // failed output before the request
+    [...descriptor, request, fragments.at(-1)],               // later duplicate contradicts selected descriptor
+    [...descriptor, request, failed],                         // sequence request completion failed
+  ]) {
+    const [page] = inspectSu68Capture(pcap([...identity(), ...frames])).macroSequencePages;
+    assert.equal(page.precedingDescriptor, null);
+  }
 });
 
 test('distinguishes no macro sequence reply, missing indexes, and contradictory framing', () => {

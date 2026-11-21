@@ -145,6 +145,7 @@ interface MacroSequenceExchange {
   layer: typeof macroSequenceLayers[MacroSequenceSelector];
   requestFrame: number;
   requestLogicalHex: string;
+  precedingDescriptorRequestFrame: number | null;
   fragments: MacroSequenceFragment[];
   invalid: boolean;
 }
@@ -307,6 +308,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
   const pending = new Map<number, FragmentExchange>();
   const submissions = new Map<bigint, { invalid: boolean }>();
   let handSubmissions = 0;
+  let lastDescriptorBarrier = 0;
 
   function beginExchange(selector: number, exchange: FragmentExchange, expectedTotal: number | null, irp: bigint) {
     const previous = pending.get(selector);
@@ -368,6 +370,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       submissions.delete(p.irp);
       if (p.status !== 0) {
         if (exchange) exchange.invalid = true;
+        lastDescriptorBarrier = p.frame;
         ignored.push({ frame: p.frame, reason: 'Output completion failed' });
       }
       continue;
@@ -376,6 +379,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     if (direction === 'out') submissions.delete(p.irp);
     if (p.payload.length === 0 && p.status === 0 && !p.truncated) continue;
     if (p.truncated || p.payload.length !== 21 || p.payload[0] !== 0x04 || (p.completion && p.status !== 0)) {
+      lastDescriptorBarrier = p.frame;
       ignored.push({ frame: p.frame, reason: 'Invalid or incomplete MI_02 report' });
       // A lost report may be part of an open settings transfer.
       for (const exchange of pending.values()) exchange.invalid = true;
@@ -388,6 +392,11 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     }
     const wire = new DataView(p.payload.buffer, p.payload.byteOffset + 1, 20);
     const logical = (direction === 'in' ? decodeJ2w68Input : decodeJ2w68Output)(0x04, wire);
+    if (direction === 'out' && logical[0] !== 0x04 && logical[0] !== 0x10 &&
+        !(logical[0] === 0x08 && logical[1] === 0x00)) {
+      // A setting write or unknown outbound report can break descriptor context.
+      lastDescriptorBarrier = p.frame;
+    }
     // Group only adjacent outbound steps. A later session with the same
     // assignment and count must not fill in steps missing from an earlier one.
     if (direction === 'out' && !(logical[0] === 0x08 && logical[1] === 0x04 && logical[2] === 0x01)) {
@@ -506,9 +515,15 @@ export function inspectSu68Capture(bytes: Uint8Array) {
           if (direction === 'out') {
             const overlaps = pendingSequence !== undefined && !isCompleteMacroSequence(pendingSequence);
             if (overlaps) pendingSequence.invalid = true;
+            const layer = macroSequenceLayers[selector];
+            const descriptor = pending.get(programmingPageSelectors[layer - 1]);
+            const precedingDescriptorRequestFrame = descriptor && !descriptor.invalid &&
+              descriptor.requestFrame > lastDescriptorBarrier && descriptor.fragments.length === programmingPageFragmentCount &&
+              descriptor.fragments.every((fragment, i) => (fragment[5] | (fragment[6] << 8)) === i + 1)
+              ? descriptor.requestFrame : null;
             const exchange: MacroSequenceExchange = {
-              selector, layer: macroSequenceLayers[selector], requestFrame: p.frame,
-              requestLogicalHex: hex(logical), fragments: [], invalid: overlaps,
+              selector, layer, requestFrame: p.frame, requestLogicalHex: hex(logical),
+              precedingDescriptorRequestFrame, fragments: [], invalid: overlaps,
             };
             macroSequenceExchanges.push(exchange);
             pendingMacroSequences.set(selector, exchange);
@@ -605,8 +620,14 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     steps: steps.map(({ index, delayMs, column, row, edge }) => ({ index, delayMs, column, row, edge })),
     status: invalid ? 'invalid' : steps.length !== record.stepCount ? 'partial' : 'observed',
   }));
+  const programmingByRequest = new Map(programmingPages.map(page => [page.requestFrame, page]));
   const macroSequencePages = macroSequenceExchanges.map(exchange => {
-    const { invalid, fragments, ...request } = exchange;
+    const { invalid, fragments, precedingDescriptorRequestFrame, ...request } = exchange;
+    const descriptor = !invalid && precedingDescriptorRequestFrame !== null
+      ? programmingByRequest.get(precedingDescriptorRequestFrame) : undefined;
+    const precedingDescriptor = descriptor?.status === 'complete' ? {
+      selector: descriptor.selector, requestFrame: descriptor.requestFrame, allStepCount: descriptor.descriptorAllStepCount,
+    } : null;
     const status = invalid ? 'invalid'
       : !fragments.length ? 'no-reply'
         : isCompleteMacroSequence(exchange) ? 'complete' : 'partial';
@@ -617,7 +638,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       const length = index === total ? advertisedLength : pageCandidateFragmentBytes;
       return logicalHex.slice(8 * 2, (8 + length) * 2);
     }).join('') : null;
-    return { ...request, fragments, status, candidateFullHex };
+    return { ...request, precedingDescriptor, fragments, status, candidateFullHex };
   });
   return { device, reports, banks, deviceConfigPages, settingsWrites, programmingPages, lightingPages, lightingWrites, comboPages, comboWrites, macroSequencePages, macros, ignored };
 }
