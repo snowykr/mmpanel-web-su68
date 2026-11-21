@@ -7,7 +7,7 @@ type Bank = 1 | 2 | 3;
 
 const initNames: Readonly<Record<number, string>> = {
   0x00: 'INIT_START', 0x01: 'DEV_INIT', 0x0f: 'G24_INIT', 0x11: 'LIGHT_INIT',
-  0x09: 'MC_INIT', 0x07: 'MT_INIT', 0x12: 'MONITOR_CFG_INIT',
+  0x09: 'MC_INIT', 0x07: 'MT_INIT', 0x0d: 'CBK_M1_INIT', 0x12: 'MONITOR_CFG_INIT',
   0x03: 'KEY_M1_SEQ_INIT', 0x05: 'KEY_M2_SEQ_INIT', 0x14: 'KEY_M3_SEQ_INIT',
   0x18: 'MAG_CAL_INIT', 0x19: 'MAG_CFG_M1_INIT', 0x1a: 'MAG_CFG_M2_INIT', 0x1b: 'MAG_CFG_M3_INIT',
   0xc7: 'MAG_CFG_M1_CRC_INIT', 0xc8: 'MAG_CFG_M2_CRC_INIT', 0xc9: 'MAG_CFG_M3_CRC_INIT',
@@ -93,6 +93,7 @@ const programmingPageFinalBytes = 8;
 const fixedPageProfiles = {
   0x01: { count: 2, advertised: 2 },
   0x06: { count: 19, advertised: 2 },
+  0x0d: { count: 19, advertised: 4 },
   0x11: { count: 2, advertised: 6 },
 } as const;
 type FixedPageSelector = keyof typeof fixedPageProfiles;
@@ -187,7 +188,7 @@ function programmingPageSelector(selector: number): ProgrammingPageSelector | nu
 }
 
 function isFixedPageSelector(selector: number): selector is FixedPageSelector {
-  return selector === 0x01 || selector === 0x06 || selector === 0x11;
+  return selector === 0x01 || selector === 0x06 || selector === 0x0d || selector === 0x11;
 }
 
 function summarizeFixedPage<Selector extends FixedPageSelector>(
@@ -298,6 +299,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
   const pageExchanges: PageExchange<ProgrammingPageSelector | FixedPageSelector>[] = [];
   const settingsWrites: Array<{ frame: number; logicalHex: string }> = [];
   const lightingWrites: LightingWriteObservation[] = [];
+  const comboWrites: Array<{ frame: number; logicalHex: string }> = [];
   const macroSequenceExchanges: MacroSequenceExchange[] = [];
   const pendingMacroSequences = new Map<MacroSequenceSelector, MacroSequenceExchange>();
   const macroAccumulators: MacroAccumulator[] = [];
@@ -338,7 +340,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     if (ordered) {
       const previous = exchange.fragments.at(-1);
       // A missing reply leaves a partial stream; a reply that goes backward
-      // cannot be used to fill a gap in a lighting exchange.
+      // cannot be used to fill a gap in a fixed-size page exchange.
       valid = valid && length >= 1 && length <= pageCandidateFragmentBytes &&
         (!previous || index > (previous[5] | (previous[6] << 8)));
     }
@@ -403,6 +405,9 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       if (direction === 'out' && (entry.command === 0x05 || entry.command === 0x11)) {
         // Submission evidence only. Read exchanges supply the observed state.
         lightingWrites.push({ frame: p.frame, command: entry.command, logicalHex: hex(logical) });
+      }
+      if (logical[1] === 0x0d && direction === 'out') {
+        comboWrites.push({ frame: p.frame, logicalHex: hex(logical) });
       }
       if (logical[1] === 0x31) entry.name = 'MAG_CFG';
       if (logical[1] === 0xdd) entry.name = 'IAP_MODE';
@@ -492,6 +497,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
             else if (!acceptFragment(exchange, logical, null, null, fixed)) {
               ignored.push({ frame: p.frame, reason: selector === 0x01
                 ? 'Invalid, duplicate, or out-of-order device configuration fragment'
+                : selector === 0x0d ? 'Invalid, duplicate, or out-of-order combo page fragment'
                 : fixed ? 'Invalid, duplicate, or out-of-order lighting page fragment' : 'Invalid or duplicate page fragment' });
             }
           }
@@ -587,6 +593,9 @@ export function inspectSu68Capture(bytes: Uint8Array) {
   const lightingPages = pageExchanges.filter(
     (exchange): exchange is PageExchange<0x06 | 0x11> => exchange.selector === 0x06 || exchange.selector === 0x11,
   ).map(summarizeFixedPage);
+  const comboPages = pageExchanges.filter(
+    (exchange): exchange is PageExchange<0x0d> => exchange.selector === 0x0d,
+  ).map(summarizeFixedPage);
   const macros: MacroObservation[] = macroAccumulators.map(({ record, requestFrame, steps, invalid }) => ({
     requestFrame,
     assignIndex: record.assignIndex,
@@ -610,5 +619,5 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     }).join('') : null;
     return { ...request, fragments, status, candidateFullHex };
   });
-  return { device, reports, banks, deviceConfigPages, settingsWrites, programmingPages, lightingPages, lightingWrites, macroSequencePages, macros, ignored };
+  return { device, reports, banks, deviceConfigPages, settingsWrites, programmingPages, lightingPages, lightingWrites, comboPages, comboWrites, macroSequencePages, macros, ignored };
 }

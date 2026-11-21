@@ -328,26 +328,28 @@ test('reconstructs exact lighting pages, including nonfinal tails but not final 
   assert.deepEqual(capture.ignored, []);
 });
 
-test('withholds lighting bytes for partial, anomalous, or unattributed replies', () => {
-  const inspect = frames => inspectSu68Capture(pcap([...identity(), ...frames]));
-  for (const [selector, total, length] of [[0x06, 19, 2], [0x11, 2, 6]]) {
+test('withholds fixed page bytes for partial, anomalous, or unattributed replies', () => {
+  for (const [selector, total, length, pages] of [
+    [0x06, 19, 2, 'lightingPages'], [0x11, 2, 6, 'lightingPages'], [0x0d, 19, 4, 'comboPages'],
+  ]) {
+    const inspect = frames => inspectSu68Capture(pcap([...identity(), ...frames]));
     const request = pageRequest(selector);
     const part = (index, options = {}) => pageFragment(selector, index, Buffer.alloc(12, index), {
       total, length, ...options,
     });
     const complete = Array.from({ length: total }, (_, i) => part(i + 1));
     const partial = inspect([request, ...complete.slice(0, -1)]);
-    assert.deepEqual(partial.lightingPages, [{
+    assert.deepEqual(partial[pages], [{
       selector, requestFrame: 3,
       fragmentIndexes: Array.from({ length: total - 1 }, (_, i) => i + 1),
       status: 'partial', advertisedProjectionHex: null, candidateFullHex: null,
     }]);
 
     const unattributed = inspect(complete);
-    assert.deepEqual(unattributed.lightingPages, []);
+    assert.deepEqual(unattributed[pages], []);
     assert.equal(unattributed.ignored[0].reason, 'Page fragment without a captured request');
     const wrongDevice = inspect([request, part(1, { address: 9 })]);
-    assert.deepEqual(wrongDevice.lightingPages, [{
+    assert.deepEqual(wrongDevice[pages], [{
       selector, requestFrame: 3, fragmentIndexes: [], status: 'unknown',
       advertisedProjectionHex: null, candidateFullHex: null,
     }]);
@@ -365,17 +367,42 @@ test('withholds lighting bytes for partial, anomalous, or unattributed replies',
       { frames: [...complete, packet({ endpoint: 0x03, status: 1 })], status: 'invalid' },
     ];
     for (const { frames, status } of anomalies) {
-      const [page] = inspect([request, ...frames]).lightingPages;
+      const [page] = inspect([request, ...frames])[pages];
       assert.equal(page.status, status);
       assert.equal(page.advertisedProjectionHex, null);
       assert.equal(page.candidateFullHex, null);
     }
 
     const overlap = inspect([request, part(1), request, ...complete]);
-    assert.deepEqual(overlap.lightingPages.map(page => [page.status, page.candidateFullHex]), [
+    assert.deepEqual(overlap[pages].map(page => [page.status, page.candidateFullHex]), [
       ['invalid', null], ['invalid', null],
     ]);
   }
+});
+
+test('retains complete combo page tails and attributed OUT submissions independently', () => {
+  const selector = 0x0d;
+  const count = 19;
+  const payload = Buffer.from(Array.from({ length: 220 }, (_, i) => i));
+  const possibleWrite = Buffer.from('080da100112233445566778899aabbccddeeff00', 'hex');
+  const output = report(possibleWrite, txMask);
+  const capture = inspectSu68Capture(pcap([
+    outFrame(possibleWrite), ...identity(), pageRequest(selector),
+    ...pageFragments(selector, payload, { total: count, length: 4 }),
+    inFrame(possibleWrite), packet({ address: 9, endpoint: 3, complete: false, data: output }),
+    outFrame(possibleWrite),
+  ]));
+  assert.deepEqual(capture.comboPages, [{
+    selector, requestFrame: 4, fragmentIndexes: Array.from({ length: count }, (_, i) => i + 1),
+    status: 'complete',
+    advertisedProjectionHex: Array.from({ length: count }, (_, i) => payload.subarray(i * 12, i * 12 + 4).toString('hex')).join(''),
+    candidateFullHex: payload.toString('hex'),
+  }]);
+  assert.deepEqual(capture.comboWrites, [{ frame: 26, logicalHex: possibleWrite.toString('hex') }]);
+  assert.equal(capture.reports[0].name, 'CBK_M1_INIT');
+  assert.deepEqual(capture.lightingPages, []);
+  assert.deepEqual(capture.programmingPages, []);
+  assert.deepEqual(capture.ignored, []);
 });
 
 test('retains exact stock lighting submissions separately from readback', () => {
