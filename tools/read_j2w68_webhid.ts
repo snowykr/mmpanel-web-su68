@@ -1,5 +1,5 @@
 import { readJ2w68M1, readJ2w68Page, readJ2w68PageCrc, readJ2w68Version, type J2w68Trace, type J2w68Bank } from './read_j2w68.ts';
-import { bodyDiff, dksCommand, fnCommand, mediaCommand, encodeJ2w68DksClearRecord, encodeJ2w68DksRecord, encodeJ2w68DksSession, encodeJ2w68RemapSession, encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, previousRemapBinding, readDksWrite, readModeWrite, readRemapWrite, readAssignmentClear, readCounterStrakeMode, readTypeWrite, remapPageDiff, type DksAssignment, type DksClear, type CounterStrakeMode, type FnAssignment, type MediaAssignment, type RemapBinding } from './encode_j2w68_remap.ts';
+import { bodyDiff, dksCommand, encodeJ2w68LayerFrame, layerPage, fnCommand, mediaCommand, encodeJ2w68DksClearRecord, encodeJ2w68DksRecord, encodeJ2w68DksSession, encodeJ2w68RemapSession, encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, previousRemapBinding, readDksWrite, readModeWrite, readRemapWrite, readAssignmentClear, readCounterStrakeMode, readTypeWrite, remapPageDiff, type DksAssignment, type DksClear, type CounterStrakeMode, type FnAssignment, type J2w68Layer, type MediaAssignment, type RemapBinding } from './encode_j2w68_remap.ts';
 import type { J2w68PageCrcOpcode } from './decode_j2w68.ts';
 
 interface OpenHidDevice extends EventTarget {
@@ -118,17 +118,35 @@ export async function readJ2w68PageCrcOnOpenHidDevice(
     readJ2w68PageCrc(transport, opcode, { signal: session, trace }));
 }
 
+// Layer selection is one bare frame with no begin/end wrapper. The device answers
+// with status frames the client does not use, so the channel tolerates them. It is
+// not verifiable on its own: the proof is that the record written next changes the
+// page that belongs to the selected layer and no other.
+export async function selectJ2w68LayerOnOpenHidDevice(
+  device: OpenHidDevice, layer: J2w68Layer, signal?: AbortSignal, { trace }: SessionOptions = {},
+) {
+  const frame = encodeJ2w68LayerFrame(layer);
+  await withReportChannel(device, signal, async (transport, session) => {
+    trace?.('tx', frame.data);
+    await transport.send(frame.reportId, frame.data, session, false);
+  }, { tolerateUnsolicited: true });
+  return { layer, selector: layerPage(layer) };
+}
+
 // A remap save is a three-frame session that the device answers with status frames
 // the client does not use, so the write runs in a channel that tolerates them and
 // the page reads run in strict channels. Success is judged only by re-reading page
 // 0x13 and diffing it; a write that does not land is replayed with the bytes the
 // device actually held.
 export async function remapJ2w68BindingOnOpenHidDevice(
-  device: OpenHidDevice, binding: RemapBinding, signal?: AbortSignal, { trace }: SessionOptions = {},
+  device: OpenHidDevice, binding: RemapBinding, signal?: AbortSignal,
+  { trace, layer }: SessionOptions & { layer?: J2w68Layer } = {},
 ) {
   const randomTail = () => crypto.getRandomValues(new Uint8Array(19));
+  const selector = layer === undefined ? remapPageSelector : layerPage(layer);
   const readPage = () => withReportChannel(device, signal, (transport, session) =>
-    readJ2w68Page(transport, remapPageSelector, { signal: session, trace, randomTail }));
+    readJ2w68Page(transport, selector, { signal: session, trace, randomTail }));
+  if (layer !== undefined) await selectJ2w68LayerOnOpenHidDevice(device, layer, signal, { trace });
   const write = (value: RemapBinding) => withReportChannel(device, signal, async (transport, session) => {
     for (const frame of encodeJ2w68RemapSession(value)) {
       trace?.('tx', frame.data);

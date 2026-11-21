@@ -1,5 +1,5 @@
-import { readJ2w68M1OnOpenHidDevice, readJ2w68PageCrcOnOpenHidDevice, readJ2w68PageOnOpenHidDevice, readJ2w68VersionOnOpenHidDevice, remapJ2w68BindingOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68ModeOnOpenHidDevice, writeJ2w68TypeOnOpenHidDevice } from '../../tools/read_j2w68_webhid.ts';
-import type { CounterStrakeMode, DksAssignment, DksClear, FnAssignment, MediaAssignment, RemapBinding } from '../../tools/encode_j2w68_remap.ts';
+import { readJ2w68M1OnOpenHidDevice, readJ2w68PageCrcOnOpenHidDevice, readJ2w68PageOnOpenHidDevice, readJ2w68VersionOnOpenHidDevice, remapJ2w68BindingOnOpenHidDevice, selectJ2w68LayerOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68ModeOnOpenHidDevice, writeJ2w68TypeOnOpenHidDevice } from '../../tools/read_j2w68_webhid.ts';
+import type { CounterStrakeMode, DksAssignment, DksClear, FnAssignment, J2w68Layer, MediaAssignment, RemapBinding } from '../../tools/encode_j2w68_remap.ts';
 import { j2w68PageCrcOpcodes } from '../../tools/decode_j2w68.ts';
 import type { J2w68Bank, J2w68Trace } from '../../tools/read_j2w68.ts';
 import { encodeJ2w68KeyEdit } from '../../tools/encode_j2w68_edit.ts';
@@ -212,17 +212,31 @@ export async function readOwnedSu68Page(
   }
 }
 
-// A remap save writes one record into page 0x13 and is judged only by re-reading
-// the page, so this owns the device for one read/write/verify session.
+// A remap save writes one record into the page of the selected layer and is judged
+// only by re-reading that page, so this owns the device for one session. The layer
+// frame goes out first because the device only writes into the live table.
 export async function remapOwnedSu68Binding(
   hid: LiveHid, signal: AbortSignal, binding: RemapBinding, boundBaseline?: LiveSnapshot,
+  { trace, layer }: { trace?: J2w68Trace; layer?: J2w68Layer } = {},
+) {
+  signal.throwIfAborted();
+  const device = boundBaseline === undefined ? await untilAborted(requestSu68Device(hid), signal) : boundDevice(boundBaseline);
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
+  return withOwnedSu68Device(hid, deadline, device, (opened, session) =>
+    remapJ2w68BindingOnOpenHidDevice(opened, binding, session, { trace, layer }));
+}
+
+// Layer selection on its own. It cannot be confirmed by a read, so callers use it
+// only as the first step of a write that the layer's own page then verifies.
+export async function selectOwnedSu68Layer(
+  hid: LiveHid, signal: AbortSignal, layer: J2w68Layer, boundBaseline?: LiveSnapshot,
   { trace }: { trace?: J2w68Trace } = {},
 ) {
   signal.throwIfAborted();
   const device = boundBaseline === undefined ? await untilAborted(requestSu68Device(hid), signal) : boundDevice(boundBaseline);
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
   return withOwnedSu68Device(hid, deadline, device, (opened, session) =>
-    remapJ2w68BindingOnOpenHidDevice(opened, binding, session, { trace }));
+    selectJ2w68LayerOnOpenHidDevice(opened, layer, session, { trace }));
 }
 
 // A DKS assignment or clear is the same session with a command-type record, and is

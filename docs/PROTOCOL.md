@@ -167,7 +167,7 @@ What follows is that the page read is a partial view. Every answerable selector 
 
 The DKS target key did not appear anywhere in the page diff. A second save on the same key with a different target (`X` instead of `Z`) made page `0x13` byte-identical to the `Z` save, and page `0x02` was unchanged as well, so the device does not record the chosen target in either page we can read; only the type byte distinguishes a DKS assignment. Pages `0x06`, `0x07`, `0x09`, `0x0d` and `0x18` were byte-identical across the save, the reset and the earlier baseline.
 
-A later replay corrected the first reading of page `0x02`: writing a verified binding to key 5 changed `page[225]` and `page[226]` on `0x13` and left `0x02` byte-identical, and the clear restored `0x13` without touching `0x02`. The two bodies now differ only at the token and `page[17]`, so `0x02` is a stored copy, not a live layer, and no per-layer reading of it is supported.
+The first reading of page `0x02` was wrong and the later layer experiments replaced it. Writing a verified binding to key 5 while the stock panel had layer 3 selected changed `page[225]` and `page[226]` on `0x13` and left `0x02` byte-identical — but that is because `0x13` is the layer-3 table, not because `0x02` is a stored copy. Selecting layer 1 puts the same record write on `0x02` and selecting layer 2 puts it on `0x04`; see [the three layers are three pages](#the-three-layers-are-three-pages).
 
 Three side effects noticed while reading: the earlier key-21 experiment's stray entry at `page[937..938]` was normalised by the stock client's own save from `(1, 21)` to `(2, 6)` — the row and column of key 21 — so that pair records the last edited key rather than a per-key field. `page[737]`/`page[738]` moved from `00 00` to `02 02`, and `page[13]`/`page[17]` from `00 00` to `01 ff`, during the first save; those four bytes were not reverted by the reset.
 
@@ -198,6 +198,37 @@ The behaviour matches the fields exactly. With key 5 assigned trigger `Z` the de
 The one hard limit is readback. Every answerable selector was swept — `0x00`, `0x01`, `0x02`, `0x04`, `0x06`, `0x07`, `0x08`, `0x09`, `0x0d`, `0x0f`, `0x11`, `0x13`, `0x18` and the bank pages `0x19`/`0x1a`/`0x1b` of 704 bytes each; selectors with no page echo the previous page header instead — and the only bytes a DKS save moves anywhere are `page[220]` and `page[262]` on page `0x13`. The trigger key is simply not part of the serialised page, so a client can write an assignment but can never display, back up, or restore one; clearing is the only recovery it can perform on its own. The stock panel avoids this by keeping the assignment in its own cache file.
 
 A first attempt at this write failed because it sent `d[5] = 0` with zeroed row and column, which the device accepted as a different record and which damaged `page[262]`. A stock save plus Reset repaired it, and the lesson is recorded here: never send a command record with a zero type; use the table-`0x02` clear frame instead.
+
+### The three layers are three pages
+
+The stock panel has three layer icons above the keyboard grid. Switching layer sends one bare frame with no begin/end wrapper:
+
+```
+OUT 08 02 05 00 <layer - 1> 01 01 00 01 0a 01 37 00 00 01 00 00 00 00 00
+```
+
+Byte 4 is the zero-based layer index. What makes this family matter is that each layer is a *different page*, not an offset inside one page:
+
+| layer | frame byte 4 | key table page |
+| --- | --- | --- |
+| 1 | `00` | `0x02` |
+| 2 | `01` | `0x04` |
+| 3 | `02` | `0x13` |
+
+A record write lands in whichever table is live, so the same `08 03 01` frame is confirmed on a different page per layer. That also explains the earlier confusion about page `0x02`: it is not a stale copy of `0x13`, it is the layer-1 table, and it only looks idle because the stock panel had layer 3 selected.
+
+The evidence is three write-and-clear pairs with every candidate page read each time:
+
+- layer 1 selected, key 5 written as row 2 / column 3 → only `page[226]` of page `0x02` moved (`05` → `03`), pages `0x04` and `0x13` were byte-identical; the clear restored it.
+- layer 1 selected, key 6 written as row 1 / column 1 → only `page[270]` of page `0x02` moved (`06` → `01`); the clear restored it.
+- layer 2 selected, key 5 written the same way → only `page[226]` of page `0x04` moved; the clear restored it.
+- layer 3 selected, key 5 written the same way → only `page[226]` of page `0x13` moved, which is the behaviour documented below.
+
+Layer selection is not independently readable — no page reports which layer is live — so the only honest confirmation is that the write changed the page that belongs to the layer that was selected, and no other. From this client the sequence is: send the layer frame, read that layer's page, write the record, read the page again, and diff it; a mismatch replays the binding the diff found.
+
+After restoring, pages `0x02` and `0x13` matched their baselines byte for byte, token included, and the checksum selectors `0xc1`, `0xc2` and `0xc8` (`KEY_M1_CRC`, `KEY_M2_CRC`, `KEY_M3_CRC`) still reported `ce 7e 22 74`, `e2 19 3c 96` and `af ff 07 ba`. Selector `0x14` sits between these pages but does not answer a read, so no fourth table is reachable.
+
+The served page reports the layer in its own words: `Record 5 on layer 1 now targets row 2, column 3 (confirmed by page 0x2 readback).` followed by `Record 5 on layer 1 now targets row 1, column 5 (confirmed by page 0x2 readback).` when the original binding was written back.
 
 ### The per-key type byte and the three record families
 
@@ -283,11 +314,11 @@ Probing every selector from `0x00` to `0x2f` with the stock page request separat
 | `0x0d` | 19 | 76 | small table |
 | `0x0f` | 1 | 5 | `04 09 cd 20 ab` |
 | `0x11` | 2 | 12 | light state, `ff ff ff 40 …` |
-| `0x13` | 401 | 3208 | live key table for the active layer |
+| `0x13` | 401 | 3208 | key table for layer 3 |
 | `0x18` | 38 | 228 | magnetic calibration |
 | `0x19`, `0x1a`, `0x1b` | 88 | 704 | M1, M2 and M3 settings banks |
 
-That is the whole readable space: no selector outside this table returns a page. Page `0x02` holds the same per-key layout as `0x13` but is not another live layer: writing a verified binding to key 5 changed `page[225]` and `page[226]` on `0x13` and left `0x02` byte-identical, and the clear restored `0x13` without touching `0x02` either. Today the two bodies differ only at the four-byte token and `page[17]`, so `0x02` is a stored copy rather than a mirror, and no layer semantics can be inferred from it.
+That is the whole readable space: no selector outside this table returns a page. Pages `0x02`, `0x04` and `0x13` all hold the same per-key layout because they are the three layers of the key table, not copies of one table; which one a record write reaches depends on the layer selected first, as [the next section](#the-three-layers-are-three-pages) records.
 
 ### Configuration page checksums
 

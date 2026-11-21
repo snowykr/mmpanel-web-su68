@@ -259,3 +259,34 @@ export function previousRemapBinding(before: Uint8Array, offset: number, keyInde
   if (offset < 0 || offset + 1 >= before.length) return null;
   return { keyIndex, row: before[offset], column: before[offset + 1], mode: 1 };
 }
+
+// The key table has three layers and each layer is a different page: layer 1 is
+// selector 0x02, layer 2 is 0x04 and layer 3 is 0x13. The stock client switches
+// layer with one bare frame that carries the zero-based index at byte 4, and
+// every record written afterwards lands in whichever table is live. That is why
+// the same record frame reads back from a different page per layer, and it is
+// the only reason page 0x02 looked like a stale copy of 0x13 before the layers
+// were switched on purpose.
+//
+// Verified on firmware 1.5.7: selecting layer 1 and writing key 5 and key 6
+// changed page 0x02, selecting layer 2 and writing key 5 changed page 0x04, and
+// only layer 3 changed page 0x13. Each clear restored the page byte for byte.
+export type J2w68Layer = 1 | 2 | 3;
+export const layerPages: Record<J2w68Layer, number> = { 1: 0x02, 2: 0x04, 3: 0x13 };
+export const layerSelectCommand = 0x02;
+export const layerSelectSubcommand = 0x05;
+
+export function layerPage(layer: number): number {
+  const page = layerPages[layer as J2w68Layer];
+  if (page === undefined) throw new RangeError('Invalid layer');
+  return page;
+}
+
+// One bare frame, no begin/end wrapper, exactly as the stock client sent it.
+export function encodeJ2w68LayerFrame(layer: number) {
+  layerPage(layer);
+  return frameJ2w68Output(Uint8Array.of(
+    0x08, 0x02, 0x05, 0x00, layer - 1, 0x01, 0x01, 0x00, 0x01, 0x0a,
+    0x01, 0x37, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+  ));
+}

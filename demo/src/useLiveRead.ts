@@ -3,7 +3,8 @@ import { applyOwnedSu68Edit, isSu68SnapshotRestored, readOwnedSu68Info, readOwne
   type LiveHid, type LiveSnapshot, type MagneticRecord } from './liveReadSession';
 import type { CounterStrakeMode } from '../../tools/encode_j2w68_remap';
 import type { J2w68Bank } from '../../tools/read_j2w68';
-import { readCounterStrakeMode } from '../../tools/encode_j2w68_remap';
+import { layerPage, readCounterStrakeMode } from '../../tools/encode_j2w68_remap';
+import type { J2w68Layer } from '../../tools/encode_j2w68_remap';
 
 const traceLimit = 120;
 function hex(wire: Uint8Array) {
@@ -189,7 +190,7 @@ export function useLiveRead() {
       }
     } finally { active.current = null; }
   }
-  async function writeRemap(keyIndex: number, row: number, column: number) {
+  async function writeRemap(keyIndex: number, row: number, column: number, layer: J2w68Layer) {
     if (active.current) return;
     const controller = new AbortController();
     active.current = controller;
@@ -200,14 +201,14 @@ export function useLiveRead() {
     try {
       if (!hid) throw new Error('Use desktop Chromium on HTTPS or localhost.');
       const result = await remapOwnedSu68Binding(hid, controller.signal,
-        { keyIndex, row, column, mode: 1 }, snapshot ?? undefined, { trace: record });
+        { keyIndex, row, column, mode: 1 }, snapshot ?? undefined, { trace: record, layer });
       controller.signal.throwIfAborted();
       if (mounted.current) {
         setRemap(result.applied
-          ? `Record ${keyIndex} now targets row ${row}, column ${column} (confirmed by page readback).`
+          ? `Record ${keyIndex} on layer ${layer} now targets row ${row}, column ${column} (confirmed by page 0x${layerPage(layer).toString(16)} readback).`
           : result.restored
-            ? `Record ${keyIndex} did not take the new target; the previous binding was restored and the page matched its earlier content.`
-            : `Record ${keyIndex} was not applied and the page did not change.`);
+            ? `Record ${keyIndex} on layer ${layer} did not take the new target; the previous binding was restored and the page matched its earlier content.`
+            : `Record ${keyIndex} on layer ${layer} was not applied and the page did not change.`);
         setStatus(snapshot ? 'ready' : 'idle');
       }
     } catch (failure) {

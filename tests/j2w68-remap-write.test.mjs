@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { remapJ2w68BindingOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68ModeOnOpenHidDevice, writeJ2w68TypeOnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
-import { encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, readCounterStrakeMode, readDksWrite } from '../tools/encode_j2w68_remap.ts';
+import { encodeJ2w68FnRecord, encodeJ2w68LayerFrame, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, layerPage, readCounterStrakeMode, readDksWrite } from '../tools/encode_j2w68_remap.ts';
 
 
 const txMask = Buffer.from('8e96ce6af272994858612758e89a7f0195eeed2f', 'hex');
@@ -25,14 +25,26 @@ class Hid extends EventTarget {
   constructor(accept, fragments = 20, fragmentBytes = 12) {
     super(); this.accept = accept; this.fragments = fragments; this.fragmentBytes = fragmentBytes;
     this.page = new Uint8Array(fragments * fragmentBytes);
+    this.pages = new Map([[0x02, new Uint8Array(fragments * fragmentBytes)],
+      [0x04, new Uint8Array(fragments * fragmentBytes)], [0x13, this.page]]);
+    this.reading = 0x13;
   }
   removeEventListener(type, callback) { this.listeners--; super.removeEventListener(type, callback); }
   addEventListener(type, callback) { this.listeners++; super.addEventListener(type, callback); }
   sendReport(_reportId, data) {
     const logical = Array.from(data, (byte, index) => byte ^ txMask[index]);
     this.sends.push(logical);
-    if (logical[0] === 0x08 && logical[1] === 0x00 && logical[2] === 0x13) { this.emitted = 0; this.emit(); return Promise.resolve(); }
+    if (logical[0] === 0x08 && logical[1] === 0x00) {
+      this.reading = logical[2];
+      if (this.pages.has(this.reading)) { this.emitted = 0; this.emit(); }
+      return Promise.resolve();
+    }
     if (logical[0] === 0x04) { this.emit(); return Promise.resolve(); }
+    if (logical[0] === 0x08 && logical[1] === 0x02 && logical[2] === 0x05) {
+      this.layerSend = logical;
+      this.reading = [0x02, 0x04, 0x13][logical[4]];
+      return Promise.resolve();
+    }
     if (logical[0] === 0x08 && logical[1] === 0x03) {
       const payload = logical.slice(3, 20);
       this.pending = {
@@ -49,18 +61,19 @@ class Hid extends EventTarget {
     }
     if (logical[0] === 0x08 && logical[1] === 0xe2 && this.pending) {
       if (this.accept) {
+        const target = this.pages.get(this.reading) ?? this.page;
         const { table, command, keyIndex, row, column, interval } = this.pending;
         const drift = this.mutated ? 0 : this.offsetRow;
         this.mutated = true;
         void keyIndex;
-        if (table === 0x0b) this.page[1328] = 0x05;
-        else if (table === 0x0a) { this.page[1328] = 0x00; }
-        else if (command === 0x03) this.page[220] = 0x03;
-        else if (command === 0x02) { this.page[220] = 0x02; this.page[222] = this.pending.typeByte; this.page[223] = this.pending.indexByte; }
-        else if (table === 0x0a) this.page[1328] = 0x00;
-        else if (table === 0x02) this.page[220] = 0;
-        else if (command === 0x04) this.page[220] = 0x04;
-        else if (command === 0) { this.page[225] = row + drift; this.page[226] = column; }
+        if (table === 0x0b) target[1328] = 0x05;
+        else if (table === 0x0a) { target[1328] = 0x00; }
+        else if (command === 0x03) target[220] = 0x03;
+        else if (command === 0x02) { target[220] = 0x02; target[222] = this.pending.typeByte; target[223] = this.pending.indexByte; }
+        else if (table === 0x0a) target[1328] = 0x00;
+        else if (table === 0x02) target[220] = 0;
+        else if (command === 0x04) target[220] = 0x04;
+        else if (command === 0) { target[225] = row + drift; target[226] = column; }
       }
       this.pending = null;
     }
@@ -71,13 +84,13 @@ class Hid extends EventTarget {
     if (index > this.fragments) return;
     const start = this.emitted * this.fragmentBytes;
     const payload = new Uint8Array(20);
-    payload.set([8, 0, 0x13]);
+    payload.set([8, 0, this.reading]);
     payload[3] = this.fragments & 0xff;
     payload[4] = this.fragments >> 8;
     payload[5] = index & 0xff;
     payload[6] = index >> 8;
     payload[7] = this.fragmentBytes;
-    payload.set(this.page.subarray(start, start + this.fragmentBytes), 8);
+    payload.set((this.pages.get(this.reading) ?? this.page).subarray(start, start + this.fragmentBytes), 8);
     const masked = payload.map((byte, i) => byte ^ rxMask[i]);
     this.emitted = index;
     const event = Object.assign(new Event('inputreport'), {
@@ -289,4 +302,52 @@ test('confirms a media write whose payload byte already held the requested value
   const result = await writeJ2w68TypeOnOpenHidDevice(hid, { keyIndex: 5, mediaType: 1, mediaIndex: 2 }, 'media', undefined);
   assert.equal(result.applied, true);
   assert.deepEqual(result.changed, [220, 223], 'the payload byte did not need to change');
+});
+
+test('encodes one bare layer frame per layer and maps it to that layer page', () => {
+  assert.equal(layerPage(1), 0x02);
+  assert.equal(layerPage(2), 0x04);
+  assert.equal(layerPage(3), 0x13);
+  assert.throws(() => layerPage(4), RangeError);
+  for (const layer of [1, 2, 3]) {
+    const frame = encodeJ2w68LayerFrame(layer);
+    const logical = Array.from(frame.data, (byte, index) => byte ^ txMask[index]);
+    assert.equal(frame.data.length, 20);
+    assert.deepEqual(logical.slice(0, 6), [0x08, 0x02, 0x05, 0x00, layer - 1, 0x01]);
+    assert.deepEqual(logical.slice(9, 12), [0x0a, 0x01, 0x37]);
+    assert.deepEqual(logical.slice(15), [0, 0, 0, 0, 0]);
+  }
+});
+
+test('selects the layer first and verifies the write on that layer page', async () => {
+  const hid = new Hid(true);
+  hid.page[225] = 1;
+  hid.page[226] = 5;
+  const result = await remapJ2w68BindingOnOpenHidDevice(hid,
+    { keyIndex: 6, row: 2, column: 3, mode: 1 }, undefined, { layer: 1 });
+  assert.equal(result.applied, true);
+  assert.deepEqual(Array.from(hid.layerSend.slice(0, 5)), [0x08, 0x02, 0x05, 0x00, 0x00]);
+  const layerOne = hid.pages.get(0x02);
+  assert.equal(layerOne[225], 2, 'layer 1 holds the new target');
+  assert.equal(layerOne[226], 3);
+  assert.equal(hid.page[225], 1, 'layer 3 is untouched');
+  assert.equal(hid.page[226], 5);
+});
+
+test('restores the previous binding on the selected layer only', async () => {
+  const hid = new Hid(true);
+  hid.offsetRow = 1;
+  const layerTwo = hid.pages.get(0x04);
+  layerTwo[225] = 1;
+  layerTwo[226] = 5;
+  hid.page[225] = 4;
+  hid.page[226] = 2;
+  const result = await remapJ2w68BindingOnOpenHidDevice(hid,
+    { keyIndex: 5, row: 3, column: 7, mode: 1 }, undefined, { layer: 2 });
+  assert.equal(result.applied, false);
+  assert.equal(result.restored, true);
+  assert.equal(layerTwo[225], 1);
+  assert.equal(layerTwo[226], 5);
+  assert.equal(hid.page[225], 4, 'layer 3 is untouched by the restore');
+  assert.deepEqual(Array.from(hid.layerSend.slice(0, 5)), [0x08, 0x02, 0x05, 0x00, 0x01]);
 });
