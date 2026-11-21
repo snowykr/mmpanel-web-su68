@@ -1,20 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { remapJ2w68BindingOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
-import { readDksWrite } from '../tools/encode_j2w68_remap.ts';
+import { remapJ2w68BindingOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68SnapOnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
+import { encodeJ2w68SnapFrame, readDksWrite } from '../tools/encode_j2w68_remap.ts';
 
 
 const txMask = Buffer.from('8e96ce6af272994858612758e89a7f0195eeed2f', 'hex');
 const rxMask = Buffer.from('6a6d64663f2ef0430a41ea8f2bfce0e7d5527ba5', 'hex');
-const fragments = 20;
-const fragmentBytes = 12;
 
 // Minimal SU68 that serves page 0x13 as a fragment stream and applies a record
 // only when `accept` is true, so the writer's verify and restore paths can be
 // driven deterministically.
 class Hid extends EventTarget {
   opened = true;
-  page = new Uint8Array(fragments * fragmentBytes);
+  fragments;
+  fragmentBytes;
+  page;
   sends = [];
   listeners = 0;
   pending = null;
@@ -22,7 +22,10 @@ class Hid extends EventTarget {
   accept;
   offsetRow = 0;
   mutated = false;
-  constructor(accept) { super(); this.accept = accept; }
+  constructor(accept, fragments = 20, fragmentBytes = 12) {
+    super(); this.accept = accept; this.fragments = fragments; this.fragmentBytes = fragmentBytes;
+    this.page = new Uint8Array(fragments * fragmentBytes);
+  }
   removeEventListener(type, callback) { this.listeners--; super.removeEventListener(type, callback); }
   addEventListener(type, callback) { this.listeners++; super.addEventListener(type, callback); }
   sendReport(_reportId, data) {
@@ -36,6 +39,9 @@ class Hid extends EventTarget {
         table: logical[2], keyIndex: payload[4], command: payload[5], row: payload[7],
         column: payload[8], mode: payload[13], interval: payload[14],
       };
+      if ((logical[2] === 0x0a || logical[2] === 0x0b) && this.accept) {
+        this.page[1328] = logical[2] === 0x0b ? 0x05 : 0x00;
+      }
       return Promise.resolve();
     }
     if (logical[0] === 0x08 && logical[1] === 0xe2 && this.pending) {
@@ -44,7 +50,9 @@ class Hid extends EventTarget {
         const drift = this.mutated ? 0 : this.offsetRow;
         this.mutated = true;
         void keyIndex;
-        if (table === 0x02) this.page[220] = 0;
+        if (table === 0x0b) this.page[1328] = 0x05;
+        else if (table === 0x0a) this.page[1328] = 0x00;
+        else if (table === 0x02) this.page[220] = 0;
         else if (command === 0x04) this.page[220] = 0x04;
         else if (command === 0) { this.page[225] = row + drift; this.page[226] = column; }
       }
@@ -54,16 +62,16 @@ class Hid extends EventTarget {
   }
   emit() {
     const index = this.emitted + 1;
-    if (index > fragments) return;
-    const start = this.emitted * fragmentBytes;
+    if (index > this.fragments) return;
+    const start = this.emitted * this.fragmentBytes;
     const payload = new Uint8Array(20);
     payload.set([8, 0, 0x13]);
-    payload[3] = fragments & 0xff;
-    payload[4] = fragments >> 8;
+    payload[3] = this.fragments & 0xff;
+    payload[4] = this.fragments >> 8;
     payload[5] = index & 0xff;
     payload[6] = index >> 8;
-    payload[7] = fragmentBytes;
-    payload.set(this.page.subarray(start, start + fragmentBytes), 8);
+    payload[7] = this.fragmentBytes;
+    payload.set(this.page.subarray(start, start + this.fragmentBytes), 8);
     const masked = payload.map((byte, i) => byte ^ rxMask[i]);
     this.emitted = index;
     const event = Object.assign(new Event('inputreport'), {
@@ -176,4 +184,43 @@ test('ignores the page token when judging a DKS write', () => {
   after.set([0xde, 0xad, 0xbe, 0xef], 0);
   after[220] = 0x04;
   assert.equal(readDksWrite(before, after, 0x04, 20).applied, true);
+});
+
+
+test('encodes SNAP as one bare table-selector frame', () => {
+  const on = Array.from(encodeJ2w68SnapFrame(true).data, (byte, i) => byte ^ txMask[i]);
+  assert.deepEqual(on, [0x08, 0x03, 0x0b, ...Array(17).fill(0)]);
+  const off = Array.from(encodeJ2w68SnapFrame(false).data, (byte, i) => byte ^ txMask[i]);
+  assert.deepEqual(off, [0x08, 0x03, 0x0a, ...Array(17).fill(0)]);
+});
+
+test('turns SNAP on and confirms it from page 0x13', async () => {
+  const hid = new Hid(true, 112);
+  const result = await writeJ2w68SnapOnOpenHidDevice(hid, true, undefined);
+  assert.equal(result.applied, true);
+  assert.equal(result.offset, 1328);
+  assert.equal(result.value, 0x05);
+  assert.deepEqual(result.changed, [1328]);
+  const records = hid.sends.filter(frame => frame[0] === 0x08 && frame[1] === 0x03);
+  assert.equal(records.length, 1, 'a SNAP write is a single record frame');
+  assert.equal(records[0][2], 0x0b);
+});
+
+test('turns SNAP off and confirms it from page 0x13', async () => {
+  const hid = new Hid(true, 112);
+  hid.page[1328] = 0x05;
+  const result = await writeJ2w68SnapOnOpenHidDevice(hid, false, undefined);
+  assert.equal(result.applied, true);
+  assert.equal(result.offset, 1328);
+  assert.equal(result.value, 0x00);
+  assert.equal(hid.sends.filter(frame => frame[0] === 0x08 && frame[1] === 0x03)[0][2], 0x0a);
+});
+
+test('reports an unconfirmed SNAP write without claiming a state', async () => {
+  const hid = new Hid(false, 112);
+  const result = await writeJ2w68SnapOnOpenHidDevice(hid, true, undefined);
+  assert.equal(result.applied, false);
+  assert.equal(result.offset, null);
+  assert.equal(result.value, null);
+  assert.deepEqual(result.changed, []);
 });

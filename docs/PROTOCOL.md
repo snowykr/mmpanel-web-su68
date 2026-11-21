@@ -199,6 +199,28 @@ The one hard limit is readback. Every answerable selector was swept — `0x00`, 
 
 A first attempt at this write failed because it sent `d[5] = 0` with zeroed row and column, which the device accepted as a different record and which damaged `page[262]`. A stock save plus Reset repaired it, and the lesson is recorded here: never send a command record with a zero type; use the table-`0x02` clear frame instead.
 
+### SNAP is a bare mode frame, verified from this client
+
+SNAP (counter-strafe assist) is the first advanced-key feature this client can both set **and** read back, because unlike DKS the device serialises its state. The stock client sends a single record with only a table selector and an otherwise zero payload, and no `08 e1`/`08 e2` wrapper:
+
+```
+OUT 08 03 0b 00*17    SNAP on
+OUT 08 03 0a 00*17    SNAP off
+```
+
+Both were captured from the stock panel (SNAP clicked, then OFF) and then replayed from this client's own frames, with page `0x13` read before and after each one:
+
+| frame | page `0x13` |
+| --- | --- |
+| `08 03 0b` | `page[1328]` `0x00` → `0x05`, and nothing else changed |
+| `08 03 0a` | `page[1328]` `0x05` → `0x00`, and nothing else changed |
+
+The selector is the value: because the 17 payload bytes are all zero, the state lives entirely in `d[2]`. That makes SNAP the only mode where a client can verify its own write by readback and report the resulting state instead of inferring it.
+
+Two facts about the stock UI matter for operators. SNAP applies immediately with no save step, so a client that only models saved records will miss it, and the panel's top-left segment indicator stays on DKS while SNAP is active, so the indicator is not state evidence — `page[1328]` is.
+
+The interval and most advanced-key families remain out of reach: a page byte only appears when a family has a serialised field on `0x13`. DKS has one command byte but no trigger; SNAP has its whole state. Nothing else has been observed yet, so tapping a family without its own capture would be guessing.
+
 ### Which selectors answer
 
 Probing every selector from `0x00` to `0x2f` with the stock page request separates the real pages from the rest. A selector with no page answers with a status frame instead of a fragment stream, usually echoing the header of the last page that did answer, which is how `0x0a`–`0x0c`, `0x0e`, `0x12`, `0x14`–`0x17` and everything from `0x1c` up behave. `0x14` answers with `00 fe …` and `0x03`, `0x05` with `00 fe 00 00 00 c8 …`.

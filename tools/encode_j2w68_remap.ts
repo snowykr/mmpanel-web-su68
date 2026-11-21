@@ -80,6 +80,32 @@ export function encodeJ2w68DksClearRecord({ keyIndex }: DksClear) {
   return frameJ2w68Output(logical);
 }
 
+// SNAP (counter-strafe assist) is an immediate global mode, not a per-key
+// record: the stock client sends one bare record that carries only a table
+// selector, with no begin/end wrapper and no payload. Verified on firmware
+// 1.5.7 by replaying the captured frames: table 0x0b moved page[1328] from 0x00
+// to 0x05 and table 0x0a moved it back to 0x00, with no other byte in page 0x13
+// changing. Because the whole payload is zero, the selector itself is the value.
+export const snapOnTable = 0x0b;
+export const snapOffTable = 0x0a;
+export const snapOnValue = 0x05;
+
+export function encodeJ2w68SnapFrame(on: boolean) {
+  const logical = new Uint8Array(20);
+  logical.set([0x08, 0x03, on ? snapOnTable : snapOffTable]);
+  return frameJ2w68Output(logical);
+}
+
+// A SNAP write is confirmed only when page 0x13 changed at exactly one offset
+// and that byte holds the requested state. The offset is discovered from the
+// diff because the packed layout has no address formula.
+export function readSnapWrite(before: Uint8Array, after: Uint8Array, on: boolean) {
+  const changed = bodyDiff(before, after);
+  const expected = on ? snapOnValue : 0;
+  const offset = changed.length === 1 ? changed[0] : null;
+  return { applied: offset !== null && after[offset] === expected, offset, changed };
+}
+
 export function encodeJ2w68DksSession(record: ReturnType<typeof frameJ2w68Output>) {
   const begin = frameJ2w68Output(Uint8Array.of(0x08, 0xe1));
   const end = frameJ2w68Output(Uint8Array.of(0x08, 0xe2));

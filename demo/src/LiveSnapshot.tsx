@@ -37,6 +37,7 @@ type LiveSnapshotProps = {
   onReadPage: (selector: number) => void;
   onWriteRemap: (keyIndex: number, row: number, column: number) => void;
   onWriteDks: (keyIndex: number, row: number | null, column: number, interval: number) => void;
+  onWriteSnap: (on: boolean) => void;
   onRead: () => void;
   onDisconnect: () => void;
   onApply: (row: number, column: number, patch: KeyPatch) => void;
@@ -269,7 +270,7 @@ function LiveKeyEditor({ status, snapshot, recoveryBaseline, restorePosition, on
 
 export function LiveSnapshot({
   status, error, snapshot, recoveryBaseline, restorePosition, bank, setBank, firmware, pageCrcs, page, remap, trace,
-  onRead, onReadInfo, onReadPageCrcs, onReadPage, onWriteRemap, onWriteDks, onDisconnect, onApply, onRestore, canRestore,
+  onRead, onReadInfo, onReadPageCrcs, onReadPage, onWriteRemap, onWriteDks, onWriteSnap, onDisconnect, onApply, onRestore, canRestore,
 }: LiveSnapshotProps) {
   const titleId = useId();
   const [remapKey, setRemapKey] = useState(0);
@@ -357,6 +358,14 @@ export function LiveSnapshot({
           <button className="quiet" type="button" disabled={status === 'reading'}
             onClick={() => onWriteDks(dksKey, null, 0, dksInterval)}>Clear DKS</button>{" "}
           (writes page 0x13 and confirms only the command byte; the device never serialises the trigger key, so an assignment cannot be read back or undone here)
+        </div>
+        <div className="muted">
+          <span>SNAP</span>{" "}
+          <button className="quiet" type="button" disabled={status === 'reading'}
+            onClick={() => onWriteSnap(true)}>Turn SNAP on</button>{" "}
+          <button className="quiet" type="button" disabled={status === 'reading'}
+            onClick={() => onWriteSnap(false)}>Turn SNAP off</button>{" "}
+          (one immediate mode frame; page 0x13 must report the new state or nothing is claimed)
         </div>
         {remap && <p className="status" role="status">{remap}</p>}
         {pageCrcs && pageCrcs.length > 0 && <p className="muted">Page checksums (read-only, opaque device values):{" "}
