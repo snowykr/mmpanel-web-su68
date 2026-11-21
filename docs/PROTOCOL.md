@@ -245,6 +245,8 @@ OUT 08 03 02 | 00 00 00 00 | 05 | 00 00 00 00 00 00 00 00 00 00 00 00
 OUT 08 03 01 | 00 00 00 00 | 05 | 10 00 00 00 00 00 00 00 00 00 00 00
 ```
 
+A page diff after that reset shows the reset is partial: the record's type byte and binding returned to their defaults (`page[220] = 0x00`, `page[225]/[226] = 01/05`), but four step records stayed behind at `page[240..256)` — `78 35 00 20`, `88 35 00 20`, `a8 35 00 20`, `b8 35 00 20` where the pre-macro page was all zero. So a macro reset clears the assignment but not the stored steps, and the residue is inert while the type byte stays zero. Any client that later replays a macro record must clear those bytes itself rather than assume the reset did.
+
 Only the framing is established. The payload bytes of the `08 04` frames are not decoded, no page diff was taken, and nothing was replayed from this client, so this family stays read-only documentation: a macro assignment has no known recovery path from our own frames, unlike the record families above.
 
 ### The counter-strafe modes are bare selector frames
