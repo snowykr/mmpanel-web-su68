@@ -218,6 +218,10 @@ The labels come from the operator's own sequence in that captured session, MOD t
 
 Two negative results bound the fields. For FN (type 3), `d[6]` is a constant: writing `0`, `1` and `2` all produced `page[220] = 0x03` and nothing else, so FN has no serialised payload of its own. For media (type 2) the payload is `d[6]` and `d[7]` only: writing `d[6]=4` moved `page[222]` from its baseline `0x01` to `0x04`, and writing `d[7]=5` moved `page[223]` to `0x05`.
 
+MOD turned out to be the plain binding family rather than a fourth command: the captured record was `d[5]=00`, `d[7]=04`, `d[8]=00`, `d[13]=01`, which wrote `page[225]=0x04` and `page[226]=0x00`. Replaying it and pressing key 5 made the keyboard send report `01 02 00 …` on the keyboard collection — modifier byte `0x02` (left Shift) with no keycode — so column 0 addresses a modifier slot instead of a physical key. The Studio therefore accepts column 0 in the remap controls, labelled as a modifier slot, and says that only row 4 has been observed there.
+
+Clearing is a single table-`0x02` record for every family, and what it leaves behind depends on what was there: a DKS record loses its command byte, while a binding has its row and column returned to the key's defaults (`225:04->01`, `226:00->05`). The clear verdict is therefore "something changed and no command byte remains", reported with the offsets it touched.
+
 All three families were replayed from this client and confirmed by readback in the served Studio page: `Record 5: FN applied (page changed at 220 to 0x3)`, then cleared back to zero, then `Record 5: Media applied (page changed at 220, 223 to 0x2, 0x2)`, then cleared again, leaving page `0x13` byte-identical to its pre-test content, token included.
 
 Key 6 behaves differently from key 5 for the same records — a type-3 write there touched `page[264]` and `page[270]` rather than a type byte at the key-5 offsets — so the families are proven for key 5's slot only. Any client that writes them must discover the effect from the diff and treat an unexpected byte as unconfirmed.

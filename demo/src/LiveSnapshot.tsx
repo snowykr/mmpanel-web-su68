@@ -336,11 +336,12 @@ export function LiveSnapshot({
           </select>{" "}
           <select aria-label="Remap target column" value={remapColumn} disabled={status === 'reading'}
             onChange={event => setRemapColumn(Number(event.target.value))}>
-            {Array.from({ length: 15 }, (_, index) => index + 1).map(column => <option key={column} value={column}>column {column}</option>)}
+            {Array.from({ length: 16 }, (_, index) => index).map(column =>
+              <option key={column} value={column}>{column === 0 ? 'column 0 (modifier)' : `column ${column}`}</option>)}
           </select>{" "}
           <button className="quiet" type="button" disabled={status === 'reading'}
             onClick={() => onWriteRemap(remapKey, remapRow, remapColumn)}>Write remap</button>{" "}
-          (writes page 0x13 and verifies by readback; a mismatch restores the previous binding)
+          (writes page 0x13 and verifies by readback; a mismatch restores the previous binding. Column 0 targets a modifier slot — only row 4 has been observed, as left Shift)
         </div>
         <div className="muted">
           <span>DKS record</span>{" "}

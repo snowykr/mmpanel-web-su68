@@ -17,7 +17,10 @@ export const remapRecordBase = 4;
 export function encodeJ2w68RemapRecord({ keyIndex, row, column, mode }: RemapBinding) {
   if (!Number.isInteger(keyIndex) || keyIndex < 0 || keyIndex > 69) throw new RangeError('Invalid remap record index');
   if (!Number.isInteger(row) || row < 1 || row > 5) throw new RangeError('Invalid remap target row');
-  if (!Number.isInteger(column) || column < 1 || column > 15) throw new RangeError('Invalid remap target column');
+  // Column 0 targets a modifier slot rather than a physical key: the stock panel
+  // writes it for a MOD assignment, and key 5 bound to row 4, column 0 sent a
+  // left-Shift modifier byte with no keycode when pressed.
+  if (!Number.isInteger(column) || column < 0 || column > 15) throw new RangeError('Invalid remap target column');
   if (mode !== 0 && mode !== 1) throw new RangeError('Invalid remap mode');
   const logical = new Uint8Array(20);
   logical.set([0x08, 0x03, 0x01]);
@@ -173,6 +176,18 @@ export function encodeJ2w68DksSession(record: ReturnType<typeof frameJ2w68Output
 // The first four body bytes are the page token, which every save rewrites.
 export function bodyDiff(before: Uint8Array, after: Uint8Array) {
   return remapPageDiff(before, after).filter(index => index >= 4);
+}
+
+// Clearing is one table-0x02 record for every assignment family. What it leaves
+// behind depends on what was there: a DKS record loses its command byte, while a
+// plain binding has its row and column returned to the key's defaults. So the
+// verdict is that the clear changed something and left no command byte behind,
+// and the caller reports the offsets instead of a computed address.
+export function readAssignmentClear(before: Uint8Array, after: Uint8Array) {
+  const changed = bodyDiff(before, after);
+  const commandBytes = new Set([0x02, 0x03, 0x04]);
+  const applied = changed.length > 0 && changed.every(index => !commandBytes.has(after[index]));
+  return { applied, changed };
 }
 
 // A DKS write is confirmed when the page's only content change is the command

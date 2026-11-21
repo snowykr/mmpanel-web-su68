@@ -1,5 +1,5 @@
 import { readJ2w68M1, readJ2w68Page, readJ2w68PageCrc, readJ2w68Version, type J2w68Trace, type J2w68Bank } from './read_j2w68.ts';
-import { bodyDiff, dksCommand, fnCommand, mediaCommand, encodeJ2w68DksClearRecord, encodeJ2w68DksRecord, encodeJ2w68DksSession, encodeJ2w68RemapSession, encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68SnapFrame, previousRemapBinding, readDksWrite, readRemapWrite, readSnapWrite, readTypeWrite, remapPageDiff, type DksAssignment, type DksClear, type FnAssignment, type MediaAssignment, type RemapBinding } from './encode_j2w68_remap.ts';
+import { bodyDiff, dksCommand, fnCommand, mediaCommand, encodeJ2w68DksClearRecord, encodeJ2w68DksRecord, encodeJ2w68DksSession, encodeJ2w68RemapSession, encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68SnapFrame, previousRemapBinding, readDksWrite, readRemapWrite, readSnapWrite, readAssignmentClear, readTypeWrite, remapPageDiff, type DksAssignment, type DksClear, type FnAssignment, type MediaAssignment, type RemapBinding } from './encode_j2w68_remap.ts';
 import type { J2w68PageCrcOpcode } from './decode_j2w68.ts';
 
 interface OpenHidDevice extends EventTarget {
@@ -175,10 +175,16 @@ export async function writeJ2w68DksOnOpenHidDevice(
   const before = await readPage();
   await write();
   const after = await readPage();
-  const expected = isClear ? 0 : dksCommand;
-  const result = readDksWrite(before.bytes, after.bytes, expected, isClear ? undefined : request.interval);
+  if (isClear) {
+    const clear = readAssignmentClear(before.bytes, after.bytes);
+    return {
+      applied: clear.applied, cleared: clear.applied, page: after.bytes,
+      typeOffset: null, changed: clear.changed, unexpected: [] as number[],
+    };
+  }
+  const result = readDksWrite(before.bytes, after.bytes, dksCommand, request.interval);
   return {
-    applied: result.applied, cleared: isClear && result.applied, page: after.bytes,
+    applied: result.applied, cleared: false, page: after.bytes,
     typeOffset: result.typeOffset, changed: result.changed, unexpected: result.unexpected,
   };
 }

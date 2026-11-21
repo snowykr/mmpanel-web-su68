@@ -819,9 +819,11 @@ test('confirms a remap write from the page diff, not a fixed offset', async () =
 });
 
 test('rejects remap records outside the captured ranges', async () => {
+  // Column 0 is accepted: the stock panel uses it for a modifier slot, and key 5
+  // bound to row 4, column 0 sent a left-Shift modifier byte when pressed.
   for (const bad of [{ keyIndex: 70, row: 3, column: 7, mode: 1 }, { keyIndex: 5, row: 0, column: 7, mode: 1 },
     { keyIndex: 5, row: 6, column: 7, mode: 1 }, { keyIndex: 5, row: 3, column: 16, mode: 1 },
-    { keyIndex: 5, row: 3, column: 0, mode: 1 }, { keyIndex: 5, row: 3, column: 7, mode: 2 }]) {
+    { keyIndex: 5, row: 3, column: 7, mode: 2 }]) {
     assert.throws(() => encodeJ2w68RemapSession(bad), { name: 'RangeError' });
   }
 });
