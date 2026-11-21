@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { applyOwnedSu68Edit, applyOwnedSu68MagneticBatch, applyOwnedSu68M2SpaceHead, invalidateOwnedSu68FpsSpeedPage, isBoundFpsSpeedDevice, isBoundLightingDevice, isSu68SnapshotRestored, m2SpaceHeadTarget, readOwnedSu68Info, readOwnedSu68Page, readOwnedSu68PageCrcs, readOwnedSu68Session, remapOwnedSu68Binding, setOwnedSu68Dks, setOwnedSu68Light, setOwnedSu68Mode, setOwnedSu68Type, Su68BatchEditError, Su68RecoveryRequiredError, writeOwnedSu68BacklightBrightness, writeOwnedSu68FpsSpeed, writeOwnedSu68LightingZone,
   type LiveHid, type LivePage, type LiveSnapshot, type M2SpaceHeadTarget, type MagneticRecord, type Su68BatchChange } from './liveReadSession';
-import { lightPageSelector, lightingZonePageSelector, lightingZones, layerPage, readBacklightBrightness, readCounterStrakeMode, readFpsSpeed, readLightingZoneStates, type BacklightBrightness, type CounterStrakeMode, type FpsSpeed, type J2w68Layer, type LightingZone } from '../../tools/encode_j2w68_remap';
+import { lightPageSelector, lightingZonePageSelector, lightingZones, layerPage, readBacklightBrightness, readCounterStrakeMode, readFpsSpeed, readLightingZoneStates, readProgrammingBindings, type BacklightBrightness, type CounterStrakeMode, type FpsSpeed, type J2w68Layer, type LightingZone } from '../../tools/encode_j2w68_remap';
 import type { J2w68Bank } from '../../tools/read_j2w68';
 
 const traceLimit = 120;
@@ -13,6 +13,16 @@ export function su68BatchValueMax(field: Su68BatchChange['field']) {
   return field === 'rtFlag' ? 1 : 65535;
 }
 
+export type LivePageSummary = {
+  selector: number;
+  fragments: number;
+  head: string;
+  bytes: number;
+  candidateBytes: number | null;
+  mode: CounterStrakeMode | 'unknown' | null;
+  bindings: ReturnType<typeof readProgrammingBindings>;
+};
+
 export function useLiveRead() {
   const [status, setStatus] = useState<'idle' | 'reading' | 'ready' | 'error'>('idle');
   const [error, setError] = useState<string | null>(null);
@@ -20,7 +30,7 @@ export function useLiveRead() {
   const [bank, setBank] = useState<J2w68Bank>(1);
   const [firmware, setFirmware] = useState<string | null>(null);
   const [pageCrcs, setPageCrcs] = useState<readonly { opcode: number; crc: number }[] | null>(null);
-  const [page, setPage] = useState<{ selector: number; fragments: number; head: string; bytes: number; candidateBytes: number | null; mode: CounterStrakeMode | 'unknown' | null } | null>(null);
+  const [page, setPage] = useState<LivePageSummary | null>(null);
   const [remap, setRemap] = useState<string | null>(null);
   const [lightingReadback, setLightingReadback] = useState<{ page: LivePage; note?: string } | null>(null);
   const lightingBytes = lightingReadback?.page.candidateFullBytes ?? null;
@@ -306,6 +316,7 @@ export function useLiveRead() {
   }
   async function readPage(selector: number) {
     if (active.current) return;
+    setPage(null);
     const controller = new AbortController();
     active.current = controller;
     clearFpsSpeedReadback();
@@ -320,7 +331,7 @@ export function useLiveRead() {
         setPage({ selector: result.selector, fragments: result.fragments, bytes: result.bytes.length,
           candidateBytes: result.candidateFullBytes?.length ?? null,
           head: Array.from(result.bytes.slice(0, 32), value => value.toString(16).padStart(2, '0')).join(' '),
-          mode: readCounterStrakeMode(result.selector, result.bytes) });
+          mode: readCounterStrakeMode(result.selector, result.bytes), bindings: readProgrammingBindings(result) });
         if (result.selector === lightingZonePageSelector) setLightingReadback({ page: result });
         if (result.selector === lightPageSelector) {
           if (recoveryRef.current) invalidateOwnedSu68FpsSpeedPage(hid);
@@ -341,6 +352,7 @@ export function useLiveRead() {
   }
   async function writeRemap(keyIndex: number, row: number, column: number, layer: J2w68Layer) {
     if (active.current || recoveryRef.current) return;
+    setPage(null);
     const controller = new AbortController();
     active.current = controller;
     clearFpsSpeedReadback();
@@ -370,6 +382,7 @@ export function useLiveRead() {
   }
   async function writeDks(keyIndex: number, row: number | null, column: number, interval: number) {
     if (active.current || recoveryRef.current) return;
+    setPage(null);
     const controller = new AbortController();
     active.current = controller;
     clearFpsSpeedReadback();
@@ -400,6 +413,7 @@ export function useLiveRead() {
   }
   async function writeType(keyIndex: number, kind: 'fn' | 'media', mediaType: number, mediaIndex: number) {
     if (active.current || recoveryRef.current) return;
+    setPage(null);
     const controller = new AbortController();
     active.current = controller;
     clearFpsSpeedReadback();
@@ -429,6 +443,7 @@ export function useLiveRead() {
   }
   async function writeMode(mode: CounterStrakeMode) {
     if (active.current || recoveryRef.current) return;
+    setPage(null);
     const controller = new AbortController();
     active.current = controller;
     clearFpsSpeedReadback();

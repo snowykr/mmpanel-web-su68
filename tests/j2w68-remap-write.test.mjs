@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { remapJ2w68BindingOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68BacklightBrightnessOnOpenHidDevice, writeJ2w68FpsSpeedOnOpenHidDevice, writeJ2w68LightingZoneOnOpenHidDevice, writeJ2w68ModeOnOpenHidDevice, writeJ2w68TypeOnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
-import { encodeJ2w68FnRecord, encodeJ2w68LayerFrame, encodeJ2w68LightingZoneFrame, lightEffect, lightEffects, lightingZonePageSelector, lightingZones, readBacklightBrightness, readFpsSpeed, readLightingZoneStates, readLightWrite, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, layerPage, readCounterStrakeMode, readDksWrite } from '../tools/encode_j2w68_remap.ts';
+import { readJ2w68PageOnOpenHidDevice, remapJ2w68BindingOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68BacklightBrightnessOnOpenHidDevice, writeJ2w68FpsSpeedOnOpenHidDevice, writeJ2w68LightingZoneOnOpenHidDevice, writeJ2w68ModeOnOpenHidDevice, writeJ2w68TypeOnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
+import { encodeJ2w68FnRecord, encodeJ2w68LayerFrame, encodeJ2w68LightingZoneFrame, lightEffect, lightEffects, lightingZonePageSelector, lightingZones, readBacklightBrightness, readFpsSpeed, readLightingZoneStates, readLightWrite, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, layerPage, readCounterStrakeMode, readDksWrite, readProgrammingBindings } from '../tools/encode_j2w68_remap.ts';
 
 
 const txMask = Buffer.from('8e96ce6af272994858612758e89a7f0195eeed2f', 'hex');
@@ -107,6 +107,42 @@ class Hid extends EventTarget {
 }
 
 const settingsFrames = hid => hid.sends.filter(([head, command]) => head === 0x08 && [0xe1, 0x03, 0xe2].includes(command));
+
+test('reads all three Programming pages without a layer selection or write', async () => {
+  const hid = new Hid(false, 401, 8);
+  hid.selectedPage = 0x04;
+  for (const [selector, bytes] of hid.pages) {
+    bytes.set([4, 0], 225);
+    bytes.set([1, 6], 269);
+    bytes.set([2, 0, 7, 9], 220);
+    const target = { keyIndex: 5, kind: 'target', row: 4, column: 0 };
+    const expected = selector === 0x02 ? [target, { keyIndex: 6, kind: 'target', row: 1, column: 6 }]
+      : selector === 0x04 ? [target] : [{ keyIndex: 5, kind: 'media', mediaType: 7, mediaIndex: 9 }];
+    assert.deepEqual(readProgrammingBindings(await readJ2w68PageOnOpenHidDevice(hid, selector)), expected);
+  }
+  assert.equal(hid.selectedPage, 0x04);
+  assert.deepEqual(hid.sends.filter(frame => frame[0] !== 4).map(frame => frame.slice(0, 3)), [[8, 0, 2], [8, 0, 4], [8, 0, 0x13]]);
+  assert.equal(hid.listeners, 0);
+});
+
+test('does not mistake stale target bytes for an advanced Programming assignment', () => {
+  const bytes = new Uint8Array(3208);
+  bytes.set([4, 0], 225);
+  const page = { selector: 0x13, bytes, candidateFullBytes: new Uint8Array(4808) };
+  for (const [type, result] of [[0, { kind: 'target', row: 4, column: 0 }], [3, { kind: 'fn' }],
+    [4, { kind: 'dks' }], [1, { kind: 'unknown' }], [255, { kind: 'unknown' }]]) {
+    bytes[220] = type;
+    assert.deepEqual(readProgrammingBindings(page), [{ keyIndex: 5, ...result }]);
+  }
+  bytes[220] = 0;
+  for (const invalid of [[0, 0], [6, 0], [1, 16]]) {
+    bytes.set(invalid, 225);
+    assert.deepEqual(readProgrammingBindings(page), [{ keyIndex: 5, kind: 'unknown' }]);
+  }
+  for (const invalid of [{ selector: 0x06 }, { candidateFullBytes: null }, { bytes: bytes.subarray(1) }]) {
+    assert.equal(readProgrammingBindings({ ...page, ...invalid }), null);
+  }
+});
 
 test('selects layer 3 by default and confirms the remap pair after re-reading its page', async () => {
   const hid = new Hid(true);

@@ -233,6 +233,38 @@ export function remapPairOffset(selector: number, keyIndex: number): number | nu
   return null;
 }
 
+export type ProgrammingBindingReadback = { keyIndex: number } & (
+  | { kind: 'target'; row: number; column: number }
+  | { kind: 'media'; mediaType: number; mediaIndex: number }
+  | { kind: 'fn' | 'dks' | 'unknown' }
+);
+
+export function readProgrammingBindings({ selector, bytes, candidateFullBytes }: {
+  selector: number; bytes: Uint8Array; candidateFullBytes: Uint8Array | null;
+}): ProgrammingBindingReadback[] | null {
+  if (remapPairOffset(selector, 5) === null || bytes.length !== 3208 || candidateFullBytes?.length !== 4808) return null;
+
+  return (selector === 0x02 ? [5, 6] : [5]).map(keyIndex => {
+    // Only record 5 on page 0x13 has a verified assignment discriminator.
+    // A stale target pair can remain in a record after another type is set.
+    if (selector === 0x13) {
+      switch (bytes[key5TypeOffset]) {
+        case fnCommand: return { keyIndex, kind: 'fn' };
+        case mediaCommand: return { keyIndex, kind: 'media', mediaType: bytes[222], mediaIndex: bytes[223] };
+        case dksCommand: return { keyIndex, kind: 'dks' };
+        case 0: break;
+        default: return { keyIndex, kind: 'unknown' };
+      }
+    }
+    const offset = remapPairOffset(selector, keyIndex);
+    if (offset === null) return { keyIndex, kind: 'unknown' };
+    const row = bytes[offset];
+    const column = bytes[offset + 1];
+    if (row < 1 || row > 5 || column > 15) return { keyIndex, kind: 'unknown' };
+    return { keyIndex, kind: 'target', row, column };
+  });
+}
+
 export function readRemapWrite(before: Uint8Array, after: Uint8Array, binding: RemapBinding, selector: number) {
   const offset = remapPairOffset(selector, binding.keyIndex);
   const changed = bodyDiff(before, after);
