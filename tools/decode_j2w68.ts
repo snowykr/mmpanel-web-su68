@@ -117,13 +117,14 @@ export function encodeJ2w68Hand(randomTail: Uint8Array) {
 
 const rows = 5;
 const columns = 15;
-const recordBytes = 14;
-const snapshotBytes = rows * columns * recordBytes;
+export const j2w68MagneticRecordBytes = 14;
+const snapshotBytes = rows * columns * j2w68MagneticRecordBytes;
 const fragmentBytes = 12;
 export const j2w68BankFragmentCount = Math.ceil(snapshotBytes / fragmentBytes);
 // On firmware 1.5.7, the last fragment advertises 8 bytes. Only the first
 // 6 belong to the 5×15 matrix; the last two bytes are uninterpreted.
 export const j2w68BankFinalWireBytes = 8;
+export const j2w68BankBytes = (j2w68BankFragmentCount - 1) * fragmentBytes + j2w68BankFinalWireBytes;
 
 // Fragments must already be unmasked and isolated to one INIT bank transfer.
 export function assembleJ2w68Bank(bank: Bank, fragments: readonly Uint8Array[]) {
@@ -131,7 +132,7 @@ export function assembleJ2w68Bank(bank: Bank, fragments: readonly Uint8Array[]) 
   if (opcode === undefined) throw new RangeError('Unknown magnetic configuration bank');
   if (fragments.length !== j2w68BankFragmentCount) throw new RangeError('Incomplete or oversized magnetic configuration transfer');
 
-  const bytes = new Uint8Array((j2w68BankFragmentCount - 1) * fragmentBytes + j2w68BankFinalWireBytes);
+  const bytes = new Uint8Array(j2w68BankBytes);
   const seen = new Set<number>();
   for (const payload of fragments) {
     if (payload.byteLength !== 20 || payload[0] !== 0x08 || payload[1] !== 0 || payload[2] !== opcode) {
@@ -153,10 +154,14 @@ export function assembleJ2w68Bank(bank: Bank, fragments: readonly Uint8Array[]) 
 }
 
 export function decodeJ2w68Bank(bank: Bank, fragments: readonly Uint8Array[]) {
-  const bytes = assembleJ2w68Bank(bank, fragments);
-  const view = new DataView(bytes.buffer);
+  return decodeJ2w68BankBytes(assembleJ2w68Bank(bank, fragments));
+}
+
+export function decodeJ2w68BankBytes(bytes: Uint8Array) {
+  if (bytes.length !== j2w68BankBytes) throw new RangeError('Invalid magnetic bank byte length');
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   return Array.from({ length: rows * columns }, (_, slot) => {
-    const offset = slot * recordBytes;
+    const offset = slot * j2w68MagneticRecordBytes;
     return {
       row: Math.floor(slot / columns),
       column: slot % columns,

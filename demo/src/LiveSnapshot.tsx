@@ -4,6 +4,7 @@ import { lightingZonePageSelector, lightingZones, layerPage, lightEffects, remap
 import { advancedAssignmentKeyIndex } from '../../tools/read_j2w68_webhid';
 import { m2SpaceHeadTarget, type M2SpaceHeadTarget, type Su68BatchChange } from './liveReadSession';
 import { su68BatchValueMax, type LivePageSummary } from './useLiveRead';
+import { compareBankSnapshots, exportSnapshot, readStoredProfile, type BankSnapshot, type SnapshotExport, type StoredProfile } from './snapshotProfile';
 
 const rawFields = [
   { key: 'rtFlag', label: 'RT flag', max: 1 },
@@ -20,8 +21,7 @@ type KeyPatch = Record<MagneticField, number>;
 type KeyDraft = Partial<Record<MagneticField, string>>;
 type MatrixPosition = { row: number; column: number };
 type MatrixRecord = MatrixPosition & KeyPatch;
-type Snapshot = { bank: 1 | 2 | 3; crc: number; records: readonly MatrixRecord[]; activeMagneticLayer: number; rawBank: Uint8Array };
-type SnapshotExport = Omit<Snapshot, 'rawBank'> & { schema: 'su68.matrix.v1'; rawBank: number[] };
+type Snapshot = BankSnapshot;
 
 type LiveSnapshotProps = {
   status: 'idle' | 'reading' | 'ready' | 'error';
@@ -61,8 +61,11 @@ type LiveSnapshotProps = {
   canRestore: boolean;
 };
 
-function downloadSnapshot({ bank, crc, records, activeMagneticLayer, rawBank }: Snapshot, filename = `su68-m${bank}-snapshot.json`) {
-  const data: SnapshotExport = { schema: 'su68.matrix.v1', bank, crc, records, activeMagneticLayer, rawBank: [...rawBank] };
+function downloadSnapshot(snapshot: Snapshot, filename = `su68-m${snapshot.bank}-snapshot.json`) {
+  downloadJson(exportSnapshot(snapshot), filename);
+}
+
+function downloadJson(data: SnapshotExport | StoredProfile, filename: string) {
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
@@ -72,9 +75,7 @@ function downloadSnapshot({ bank, crc, records, activeMagneticLayer, rawBank }: 
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-type StoredProfile = { name: string; savedAt: string; snapshot: SnapshotExport };
-// Read-only page selectors discovered beyond the startup set. They are shown
-// as plain buttons; decoding their contents is not implemented.
+// Explicit read-only page probes beyond the startup set.
 const pageCandidates = [0x02, 0x04, 0x06, 0x08, 0x13] as const;
 
 function ProgrammingReadback({ selector, bindings }: LivePageSummary) {
@@ -101,54 +102,84 @@ function ProgrammingReadback({ selector, bindings }: LivePageSummary) {
 
 const profileKey = 'su68.profiles.v1';
 
-function isStoredProfile(value: unknown): value is StoredProfile {
-  if (typeof value !== 'object' || value === null) return false;
-  const candidate = value as Partial<StoredProfile>;
-  const snapshot = candidate.snapshot as Partial<SnapshotExport> | undefined;
-  return typeof candidate.name === 'string' && candidate.name.length > 0 && candidate.name.length <= 40
-    && typeof candidate.savedAt === 'string'
-    && snapshot?.schema === 'su68.matrix.v1'
-    && (snapshot.bank === 1 || snapshot.bank === 2 || snapshot.bank === 3)
-    && Array.isArray(snapshot.records) && snapshot.records.length === 75
-    && Array.isArray(snapshot.rawBank) && snapshot.rawBank.length === 1052
-    && snapshot.records.every(record => [record.row, record.column, record.rtFlag, record.rtHead, record.rtPress,
-      record.rtRelease, record.fixedPress, record.fixedRelease, record.fixedDead]
-      .every(field => Number.isInteger(field) && field >= 0 && field <= 65535));
-}
-
 function loadProfiles(): StoredProfile[] {
   try {
     const stored = JSON.parse(localStorage.getItem(profileKey) ?? '[]');
-    return Array.isArray(stored) ? stored.filter(isStoredProfile) : [];
+    if (!Array.isArray(stored)) return [];
+    const byName = new Map<string, StoredProfile>();
+    for (const value of stored) {
+      const profile = readStoredProfile(value);
+      if (profile) byName.set(profile.name, profile);
+    }
+    return [...byName.values()];
   } catch { return []; }
 }
 
-function saveProfiles(profiles: StoredProfile[]) {
-  try { localStorage.setItem(profileKey, JSON.stringify(profiles)); } catch { /* storage may be unavailable */ }
+function OpenedProfile({ profile, snapshot, reading }: { profile: StoredProfile; snapshot: Snapshot | null; reading: boolean }) {
+  const { bank, crc, activeMagneticLayer } = profile.snapshot;
+  const comparison = !reading && snapshot ? compareBankSnapshots(profile.snapshot, snapshot) : null;
+  const describe = (bytes: { offset: number; saved: number; current: number }[]) => bytes.map(({ offset, saved, current }) =>
+    `[${offset}] ${saved.toString(16).padStart(2, '0')} → ${current.toString(16).padStart(2, '0')}`).join('; ');
+  return (
+    <section aria-label="Opened snapshot">
+      <p><strong>{profile.name}</strong> · M{bank} · CRC 0x{crc.toString(16).padStart(8, '0')} · active layer {activeMagneticLayer}</p>
+      <button className="quiet" type="button" onClick={() => downloadJson(profile, `su68-m${bank}-profile.json`)}>Export opened profile JSON</button>
+      {reading ? <p className="muted">Reading the live snapshot…</p> : !comparison ?
+        <p className="muted">Read an M{bank} snapshot above to compare the same bank.</p> : <>
+          <p className="muted" role="status">{comparison.records.length === 0 && comparison.trailer.length === 0
+            ? 'All bank bytes match the current M' + bank + ' snapshot.'
+            : `${comparison.records.length} changed record(s); ${comparison.trailer.length} changed trailing byte(s).`}{' '}
+            {comparison.crcChanged && 'The reported CRC differs. '}{comparison.activeLayerChanged && 'The reported active layer differs.'}
+          </p>
+          {comparison.records.length > 0 && <div className="key-scroll"><table>
+            <caption>Changed record bytes: saved → current (hex values, decimal offsets)</caption>
+            <thead><tr><th scope="col">Record</th><th scope="col">Byte changes</th></tr></thead>
+            <tbody>{comparison.records.map(({ row, column, bytes }) => <tr key={positionId({ row, column })}>
+              <th scope="row">Row {row}, column {column}</th><td>{describe(bytes)}</td>
+            </tr>)}</tbody>
+          </table></div>}
+          {comparison.trailer.length > 0 && <p className="muted">Uninterpreted trailing bytes: {describe(comparison.trailer)}</p>}
+        </>}
+    </section>
+  );
 }
 
-function LiveProfiles({ snapshot }: { snapshot: Snapshot | null }) {
-  const [profiles, setProfiles] = useState<StoredProfile[]>([]);
+function LiveProfiles({ snapshot, reading }: { snapshot: Snapshot | null; reading: boolean }) {
+  const [profiles, setProfiles] = useState(loadProfiles);
   const [name, setName] = useState('');
-  useEffect(() => { setProfiles(loadProfiles()); }, []);
-  function update(next: StoredProfile[]) { setProfiles(next); saveProfiles(next); }
+  const [openedName, setOpenedName] = useState<string | null>(null);
+  const [dirty, setDirty] = useState(false);
+  const [storageError, setStorageError] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
+  const opened = profiles.find(profile => profile.name === openedName);
+  useEffect(() => {
+    if (!dirty) return;
+    try { localStorage.setItem(profileKey, JSON.stringify(profiles)); setStorageError(false); }
+    catch { setStorageError(true); }
+  }, [dirty, profiles]);
+  function save(profile: StoredProfile) {
+    setProfiles(current => [...current.filter(entry => entry.name !== profile.name), profile]);
+    setOpenedName(profile.name);
+    setDirty(true);
+  }
+  function remove(profileName: string) {
+    setProfiles(current => current.filter(entry => entry.name !== profileName));
+    if (openedName === profileName) setOpenedName(null);
+    setDirty(true);
+  }
   return (
     <details>
       <summary>Profiles — host-only snapshot library ({profiles.length})</summary>
       <div className="detail-body">
-        <p className="muted">Profiles are saved in this browser only. Loading or importing never writes to the keyboard; restoring a saved record is still the separate, verified undo flow.</p>
+        <p className="muted">Profiles contain one magnetic bank, not a full-device backup. Opening, importing, exporting, and comparing never write to the keyboard. A saved profile cannot be used for undo.</p>
+        {storageError && <p role="alert">Browser storage could not be updated. Export the profile to retain it.</p>}
         <div className="preset-form">
           <label className="field"><span>Profile name</span>
             <input type="text" maxLength={40} value={name} placeholder="e.g. baseline 2026-11-21" onChange={event => setName(event.currentTarget.value)} />
           </label>
-          <button className="quiet" type="button" disabled={!snapshot || name.trim().length === 0} onClick={() => {
+          <button className="quiet" type="button" disabled={reading || !snapshot || name.trim().length === 0} onClick={() => {
             if (!snapshot) return;
-            const trimmed = name.trim();
-            update([...profiles.filter(profile => profile.name !== trimmed),
-              { name: trimmed, savedAt: new Date().toISOString(), snapshot: {
-                schema: 'su68.matrix.v1', bank: snapshot.bank, crc: snapshot.crc, records: [...snapshot.records],
-                activeMagneticLayer: snapshot.activeMagneticLayer, rawBank: [...snapshot.rawBank],
-              } }]);
+            save({ name: name.trim(), savedAt: new Date().toISOString(), snapshot: exportSnapshot(snapshot) });
             setName('');
           }}>Save current snapshot</button>
         </div>
@@ -159,26 +190,31 @@ function LiveProfiles({ snapshot }: { snapshot: Snapshot | null }) {
             if (!file) return;
             try {
               const parsed = JSON.parse(await file.text());
-              const normalized = isStoredProfile(parsed) ? parsed
-                : isStoredProfile({ name: file.name.replace(/\.json$/i, ''), savedAt: new Date().toISOString(), snapshot: parsed })
-                  ? { name: file.name.replace(/\.json$/i, ''), savedAt: new Date().toISOString(), snapshot: parsed as SnapshotExport }
-                  : null;
-              if (!normalized) throw new Error('Not a SU68 matrix snapshot');
-              update([...profiles.filter(profile => profile.name !== normalized.name), normalized]);
+              const normalized = readStoredProfile(parsed)
+                ?? readStoredProfile({ name: file.name.replace(/\.json$/i, ''), savedAt: new Date().toISOString(), snapshot: parsed });
+              if (!normalized) throw new Error('Not a consistent SU68 matrix snapshot');
+              save(normalized);
+              setImportError(null);
             } catch (failure) {
-              window.alert(`Import failed: ${failure instanceof Error ? failure.message : String(failure)}`);
+              setImportError(`Import failed: ${failure instanceof Error ? failure.message : String(failure)}`);
             }
           }} />
         </label>
+        {importError && <p role="alert">{importError}</p>}
         <ul className="preset-list">
           {profiles.map(profile => (
             <li key={profile.name}>
               <div>{profile.name}<br /><span className="muted">M{profile.snapshot.bank} · {profile.snapshot.records.length} records · saved {profile.savedAt.slice(0, 10)}</span></div>
-              <button className="quiet" type="button" onClick={() => update(profiles.filter(entry => entry.name !== profile.name))}>Delete</button>
+              <div className="button-row">
+                <button className="quiet" type="button" aria-pressed={openedName === profile.name}
+                  aria-label={`Open ${profile.name}`} onClick={() => setOpenedName(profile.name)}>Open</button>
+                <button className="quiet" type="button" aria-label={`Delete ${profile.name}`} onClick={() => remove(profile.name)}>Delete</button>
+              </div>
             </li>
           ))}
         </ul>
         {profiles.length === 0 && <p className="muted">No saved profiles yet.</p>}
+        {opened && <OpenedProfile profile={opened} snapshot={snapshot} reading={reading} />}
       </div>
     </details>
   );
@@ -646,7 +682,7 @@ export function LiveSnapshot({
         </details>
         <LiveKeyEditor {...{ status, snapshot, recoveryBaseline, restorePosition, onApply, onRestore, canRestore, selected, setSelected }} />
         <LiveMagneticBatch {...{ status, snapshot, recoveryBaseline, batch, onApplyMagneticBatch }} />
-        <LiveProfiles snapshot={snapshot} />
+        <LiveProfiles snapshot={snapshot} reading={status === 'reading'} />
         <LiveCapabilities />
         {trace.length > 0 && (
           <details>
