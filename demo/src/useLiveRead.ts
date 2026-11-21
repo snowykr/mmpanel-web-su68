@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { applyOwnedSu68Edit, isSu68SnapshotRestored, readOwnedSu68Info, readOwnedSu68Page, readOwnedSu68PageCrcs, readOwnedSu68Session, remapOwnedSu68Binding, setOwnedSu68Dks, setOwnedSu68Snap, Su68RecoveryRequiredError,
+import { applyOwnedSu68Edit, isSu68SnapshotRestored, readOwnedSu68Info, readOwnedSu68Page, readOwnedSu68PageCrcs, readOwnedSu68Session, remapOwnedSu68Binding, setOwnedSu68Dks, setOwnedSu68Snap, setOwnedSu68Type, Su68RecoveryRequiredError,
   type LiveHid, type LiveSnapshot, type MagneticRecord } from './liveReadSession';
 import type { J2w68Bank } from '../../tools/read_j2w68';
 import { readSnapState } from '../../tools/encode_j2w68_remap';
@@ -269,6 +269,33 @@ export function useLiveRead() {
       }
     } finally { active.current = null; }
   }
+  async function writeType(keyIndex: number, kind: 'fn' | 'media', mediaType: number, mediaIndex: number) {
+    if (active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setStatus('reading');
+    setError(null);
+    setRemap(null);
+    const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
+    try {
+      if (!hid) throw new Error('Use desktop Chromium on HTTPS or localhost.');
+      const request = kind === 'fn' ? { keyIndex } : { keyIndex, mediaType, mediaIndex };
+      const result = await setOwnedSu68Type(hid, controller.signal, request, kind, snapshot ?? undefined, { trace: record });
+      controller.signal.throwIfAborted();
+      if (mounted.current) {
+        const label = kind === 'fn' ? 'FN' : 'Media';
+        setRemap(result.applied
+          ? `Record ${keyIndex}: ${label} applied (page changed at ${result.changed.join(', ')} to ${result.values.map(v => `0x${v.toString(16)}`).join(', ')}).`
+          : `Record ${keyIndex}: the page did not confirm ${label} (changed bytes: ${result.changed.join(', ') || 'none'}). Nothing was restored automatically.`);
+        setStatus(snapshot ? 'ready' : 'idle');
+      }
+    } catch (failure) {
+      if (mounted.current) {
+        setError(failure instanceof Error ? failure.message : String(failure));
+        setStatus(snapshot ? 'ready' : 'error');
+      }
+    } finally { active.current = null; }
+  }
   function onApply(row: number, column: number, patch: Omit<MagneticRecord, 'row' | 'column'>) {
     void apply({ ...patch, row, column }, false);
   }
@@ -276,5 +303,5 @@ export function useLiveRead() {
   function onRestore() { if (previous && canRestore) void apply(previous.record, true); }
   return { status, error, snapshot, bank, setBank, firmware, pageCrcs, page, remap, trace, recoveryBaseline: recovery?.baseline ?? null,
     restorePosition: canRestore && previous ? { row: previous.record.row, column: previous.record.column } : null,
-    onRead: read, onReadInfo: readInfo, onReadPageCrcs: readPageCrcs, onReadPage: readPage, onWriteRemap: writeRemap, onWriteDks: writeDks, onWriteSnap: writeSnap, onDisconnect: disconnect, onApply, onRestore, canRestore };
+    onRead: read, onReadInfo: readInfo, onReadPageCrcs: readPageCrcs, onReadPage: readPage, onWriteRemap: writeRemap, onWriteDks: writeDks, onWriteSnap: writeSnap, onWriteType: writeType, onDisconnect: disconnect, onApply, onRestore, canRestore };
 }

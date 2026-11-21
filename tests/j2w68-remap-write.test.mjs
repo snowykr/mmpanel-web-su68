@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { remapJ2w68BindingOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68SnapOnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
-import { encodeJ2w68SnapFrame, readDksWrite, readSnapState } from '../tools/encode_j2w68_remap.ts';
+import { remapJ2w68BindingOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68SnapOnOpenHidDevice, writeJ2w68TypeOnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
+import { encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68SnapFrame, readDksWrite, readSnapState } from '../tools/encode_j2w68_remap.ts';
 
 
 const txMask = Buffer.from('8e96ce6af272994858612758e89a7f0195eeed2f', 'hex');
@@ -38,6 +38,7 @@ class Hid extends EventTarget {
       this.pending = {
         table: logical[2], keyIndex: payload[4], command: payload[5], row: payload[7],
         column: payload[8], mode: payload[13], interval: payload[14],
+        typeByte: payload[6], indexByte: payload[7],
       };
       if ((logical[2] === 0x0a || logical[2] === 0x0b) && this.accept) {
         this.page[1328] = logical[2] === 0x0b ? 0x05 : 0x00;
@@ -51,6 +52,8 @@ class Hid extends EventTarget {
         this.mutated = true;
         void keyIndex;
         if (table === 0x0b) this.page[1328] = 0x05;
+        else if (command === 0x03) this.page[220] = 0x03;
+        else if (command === 0x02) { this.page[220] = 0x02; this.page[222] = this.pending.typeByte; this.page[223] = this.pending.indexByte; }
         else if (table === 0x0a) this.page[1328] = 0x00;
         else if (table === 0x02) this.page[220] = 0;
         else if (command === 0x04) this.page[220] = 0x04;
@@ -233,4 +236,37 @@ test('reads SNAP state only from the live key table', () => {
   assert.equal(readSnapState(0x13, body), 0x00);
   assert.equal(readSnapState(0x02, body), null, 'the second copy does not carry SNAP');
   assert.equal(readSnapState(0x13, new Uint8Array(1328)), null, 'a short page cannot report state');
+});
+
+test('encodes an FN record as a type-3 command with its constant flag', () => {
+  const on = Array.from(encodeJ2w68FnRecord({ keyIndex: 5 }).data, (byte, i) => byte ^ txMask[i]);
+  assert.deepEqual(on, [0x08, 0x03, 0x01, 0, 0, 0, 0, 5, 0x03, 0x01, ...Array(10).fill(0)]);
+});
+
+test('encodes a media record with its two payload bytes', () => {
+  const on = Array.from(encodeJ2w68MediaRecord({ keyIndex: 5, mediaType: 1, mediaIndex: 2 }).data, (byte, i) => byte ^ txMask[i]);
+  assert.deepEqual(on, [0x08, 0x03, 0x01, 0, 0, 0, 0, 5, 0x02, 0x01, 0x02, ...Array(9).fill(0)]);
+});
+
+test('confirms an FN write from the type byte', async () => {
+  const hid = new Hid(true);
+  const result = await writeJ2w68TypeOnOpenHidDevice(hid, { keyIndex: 5 }, 'fn', undefined);
+  assert.equal(result.applied, true);
+  assert.deepEqual(result.changed, [220]);
+  assert.equal(hid.page[220], 0x03);
+});
+
+test('confirms a media write from the type and payload bytes', async () => {
+  const hid = new Hid(true);
+  const result = await writeJ2w68TypeOnOpenHidDevice(hid, { keyIndex: 5, mediaType: 1, mediaIndex: 2 }, 'media', undefined);
+  assert.equal(result.applied, true);
+  assert.deepEqual(result.changed, [220, 222, 223]);
+  assert.equal(hid.page[220], 0x02);
+});
+
+test('reports an unconfirmed FN write', async () => {
+  const hid = new Hid(false);
+  const result = await writeJ2w68TypeOnOpenHidDevice(hid, { keyIndex: 5 }, 'fn', undefined);
+  assert.equal(result.applied, false);
+  assert.deepEqual(result.changed, []);
 });

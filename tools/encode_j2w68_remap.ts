@@ -99,6 +99,51 @@ export function encodeJ2w68SnapFrame(on: boolean) {
 // A SNAP write is confirmed only when page 0x13 changed at exactly one offset
 // and that byte holds the requested state. The offset is discovered from the
 // diff because the packed layout has no address formula.
+// FN and media are two more command types in the same record family, captured
+// from the stock panel in one session and confirmed by replaying each one:
+// type 3 sets only the per-key type byte and carries no serialised payload,
+// while type 2 writes two payload bytes. The operator's own order in that
+// session was MOD, FN, MEDIA, which is what fixes these labels.
+export const fnCommand = 0x03;
+export const fnFlag = 0x01;
+export const mediaCommand = 0x02;
+
+export type FnAssignment = { keyIndex: number };
+export type MediaAssignment = { keyIndex: number; mediaType: number; mediaIndex: number };
+
+export function encodeJ2w68FnRecord({ keyIndex }: FnAssignment) {
+  validateKeyIndex(keyIndex);
+  const logical = new Uint8Array(20);
+  logical.set([0x08, 0x03, dksAssignmentTable]);
+  logical[3 + 4] = keyIndex;
+  logical[3 + 5] = fnCommand;
+  logical[3 + 6] = fnFlag;
+  return frameJ2w68Output(logical);
+}
+
+export function encodeJ2w68MediaRecord({ keyIndex, mediaType, mediaIndex }: MediaAssignment) {
+  validateKeyIndex(keyIndex);
+  if (!Number.isInteger(mediaType) || mediaType < 0 || mediaType > 255) throw new RangeError('Invalid media type');
+  if (!Number.isInteger(mediaIndex) || mediaIndex < 0 || mediaIndex > 255) throw new RangeError('Invalid media index');
+  const logical = new Uint8Array(20);
+  logical.set([0x08, 0x03, dksAssignmentTable]);
+  logical[3 + 4] = keyIndex;
+  logical[3 + 5] = mediaCommand;
+  logical[3 + 6] = mediaType;
+  logical[3 + 7] = mediaIndex;
+  return frameJ2w68Output(logical);
+}
+
+// FN and media are confirmed by the values the write left behind, because the
+// packed layout puts each key's fields at its own offsets.
+export function readTypeWrite(before: Uint8Array, after: Uint8Array, expectedValues: number[]) {
+  const changed = bodyDiff(before, after);
+  const actual = changed.map(index => after[index]).sort((a, b) => a - b);
+  const want = [...expectedValues].sort((a, b) => a - b);
+  const applied = changed.length === want.length && actual.every((value, index) => value === want[index]);
+  return { applied, changed, values: actual };
+}
+
 // SNAP's state byte is a fixed position in the live key table. Unlike the packed
 // per-key records, this offset is global and was confirmed by toggling the mode
 // twice, so it is safe to read directly after any page 0x13 read.

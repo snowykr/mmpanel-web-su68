@@ -1,5 +1,5 @@
 import { readJ2w68M1, readJ2w68Page, readJ2w68PageCrc, readJ2w68Version, type J2w68Trace, type J2w68Bank } from './read_j2w68.ts';
-import { bodyDiff, dksCommand, encodeJ2w68DksClearRecord, encodeJ2w68DksRecord, encodeJ2w68DksSession, encodeJ2w68RemapSession, encodeJ2w68SnapFrame, previousRemapBinding, readDksWrite, readRemapWrite, readSnapWrite, remapPageDiff, type DksAssignment, type DksClear, type RemapBinding } from './encode_j2w68_remap.ts';
+import { bodyDiff, dksCommand, fnCommand, mediaCommand, encodeJ2w68DksClearRecord, encodeJ2w68DksRecord, encodeJ2w68DksSession, encodeJ2w68RemapSession, encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68SnapFrame, previousRemapBinding, readDksWrite, readRemapWrite, readSnapWrite, readTypeWrite, remapPageDiff, type DksAssignment, type DksClear, type FnAssignment, type MediaAssignment, type RemapBinding } from './encode_j2w68_remap.ts';
 import type { J2w68PageCrcOpcode } from './decode_j2w68.ts';
 
 interface OpenHidDevice extends EventTarget {
@@ -181,6 +181,33 @@ export async function writeJ2w68DksOnOpenHidDevice(
     applied: result.applied, cleared: isClear && result.applied, page: after.bytes,
     typeOffset: result.typeOffset, changed: result.changed, unexpected: result.unexpected,
   };
+}
+
+// FN and media share the DKS session shape. Their state is the per-key type
+// byte plus, for media, two payload bytes, so a write is confirmed by the values
+// that appeared and never by a computed offset.
+export async function writeJ2w68TypeOnOpenHidDevice(
+  device: OpenHidDevice, request: FnAssignment | MediaAssignment, kind: 'fn' | 'media',
+  signal?: AbortSignal, { trace }: SessionOptions = {},
+) {
+  const randomTail = () => crypto.getRandomValues(new Uint8Array(19));
+  const readPage = () => withReportChannel(device, signal, (transport, session) =>
+    readJ2w68Page(transport, remapPageSelector, { signal: session, trace, randomTail }));
+  const record = kind === 'fn' ? encodeJ2w68FnRecord(request) : encodeJ2w68MediaRecord(request as MediaAssignment);
+  const write = () => withReportChannel(device, signal, async (transport, session) => {
+    for (const frame of encodeJ2w68DksSession(record)) {
+      trace?.('tx', frame.data);
+      await transport.send(frame.reportId, frame.data, session, false);
+    }
+    await new Promise(resolve => setTimeout(resolve, 300));
+  }, { tolerateUnsolicited: true });
+
+  const before = await readPage();
+  await write();
+  const after = await readPage();
+  const expected = kind === 'fn' ? [fnCommand] : [mediaCommand, (request as MediaAssignment).mediaType, (request as MediaAssignment).mediaIndex];
+  const result = readTypeWrite(before.bytes, after.bytes, expected);
+  return { applied: result.applied, kind, page: after.bytes, changed: result.changed, values: result.values };
 }
 
 // SNAP is the only mode this client can both set and read back: the stock

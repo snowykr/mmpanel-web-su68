@@ -38,6 +38,7 @@ type LiveSnapshotProps = {
   onWriteRemap: (keyIndex: number, row: number, column: number) => void;
   onWriteDks: (keyIndex: number, row: number | null, column: number, interval: number) => void;
   onWriteSnap: (on: boolean) => void;
+  onWriteType: (keyIndex: number, kind: 'fn' | 'media', mediaType: number, mediaIndex: number) => void;
   onRead: () => void;
   onDisconnect: () => void;
   onApply: (row: number, column: number, patch: KeyPatch) => void;
@@ -270,7 +271,7 @@ function LiveKeyEditor({ status, snapshot, recoveryBaseline, restorePosition, on
 
 export function LiveSnapshot({
   status, error, snapshot, recoveryBaseline, restorePosition, bank, setBank, firmware, pageCrcs, page, remap, trace,
-  onRead, onReadInfo, onReadPageCrcs, onReadPage, onWriteRemap, onWriteDks, onWriteSnap, onDisconnect, onApply, onRestore, canRestore,
+  onRead, onReadInfo, onReadPageCrcs, onReadPage, onWriteRemap, onWriteDks, onWriteSnap, onWriteType, onDisconnect, onApply, onRestore, canRestore,
 }: LiveSnapshotProps) {
   const titleId = useId();
   const [remapKey, setRemapKey] = useState(0);
@@ -280,6 +281,9 @@ export function LiveSnapshot({
   const [dksRow, setDksRow] = useState(4);
   const [dksColumn, setDksColumn] = useState(1);
   const [dksInterval, setDksInterval] = useState(20);
+  const [typeKey, setTypeKey] = useState(5);
+  const [mediaType, setMediaType] = useState(1);
+  const [mediaIndex, setMediaIndex] = useState(2);
   const [selected, setSelected] = useState(positionId(su68Matrix[0]));
   const statusText = {
     idle: snapshot ? 'Ready to read again.' : 'No magnetic snapshot has been read.',
@@ -361,6 +365,26 @@ export function LiveSnapshot({
           <button className="quiet" type="button" disabled={status === 'reading'}
             onClick={() => onWriteDks(dksKey, null, 0, dksInterval)}>Clear DKS</button>{" "}
           (writes page 0x13 and confirms only the command byte; the device never serialises the trigger key, so an assignment cannot be read back or undone here)
+        </div>
+        <div className="muted">
+          <span>FN / Media record</span>{" "}
+          <select aria-label="FN or media record index" value={typeKey} disabled={status === 'reading'}
+            onChange={event => setTypeKey(Number(event.target.value))}>
+            {Array.from({ length: 70 }, (_, index) => <option key={index} value={index}>{index}</option>)}
+          </select>{" "}
+          <label>type{" "}
+            <input type="number" aria-label="Media type" min={0} max={255} value={mediaType}
+              disabled={status === 'reading'} onChange={event => setMediaType(Number(event.target.value))} />
+          </label>{" "}
+          <label>index{" "}
+            <input type="number" aria-label="Media index" min={0} max={255} value={mediaIndex}
+              disabled={status === 'reading'} onChange={event => setMediaIndex(Number(event.target.value))} />
+          </label>{" "}
+          <button className="quiet" type="button" disabled={status === 'reading'}
+            onClick={() => onWriteType(typeKey, 'fn', mediaType, mediaIndex)}>Set FN</button>{" "}
+          <button className="quiet" type="button" disabled={status === 'reading'}
+            onClick={() => onWriteType(typeKey, 'media', mediaType, mediaIndex)}>Set media</button>{" "}
+          (writes page 0x13 and confirms only the values that changed; the exact offsets differ per key, so nothing is computed)
         </div>
         <div className="muted">
           <span>SNAP</span>{" "}
