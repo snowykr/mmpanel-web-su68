@@ -5,6 +5,7 @@ import {
   applyOwnedSu68Edit, applyOwnedSu68MagneticBatch, applyOwnedSu68M2SpaceHead, isSu68SnapshotRestored,
   readOwnedSu68Page, readOwnedSu68Session, Su68BatchEditError, Su68RecoveryRequiredError, writeOwnedSu68FpsSpeed,
 } from '../demo/src/liveReadSession.ts';
+import { su68Matrix } from '../demo/src/su68Matrix.ts';
 import { readJ2w68M1, readJ2w68Page, readJ2w68PageCrc } from '../tools/read_j2w68.ts';
 import { encodeJ2w68FpsSpeedFrame, encodeJ2w68RemapSession, readAssignmentClear, readDksWrite, readLightWrite, readModeWrite, readRemapWrite, readTypeWrite, remapPageDiff } from '../tools/encode_j2w68_remap.ts';
 import { readJ2w68M1OnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
@@ -690,6 +691,42 @@ test('applies only the RT flag to changed stock records and verifies each comple
   assert.deepEqual(bank, expected);
   assert.deepEqual(Buffer.from(snapshot.rawBank), expected);
   assertEditHandles(fixture, 2);
+});
+
+test('applies all eligible M1 positions without touching unlabelled records or using an aggregate report', async () => {
+  const fixture = await editFixture({ ackHex: capturedKeyEditAckHex });
+  const { hid, bank, baseline, reads, settings } = fixture;
+  const positions = su68Matrix.map(({ row, column }) => ({ row, column }));
+  assert.equal(positions.length, 68);
+  const change = { field: 'rtFlag', value: 1 };
+  const signal = new AbortController().signal;
+  const result = await applyOwnedSu68MagneticBatch(hid, baseline, positions, change, signal);
+
+  // ESC starts enabled in the fixture. The other 67 labelled positions must
+  // each have their own report and complete readback, with holes untouched.
+  const changedPositions = positions.slice(1);
+  assert.deepEqual(result.applied, changedPositions);
+  assert.equal(result.skipped, 1);
+  assert.equal(settings.length, changedPositions.length);
+  assert.equal(reads.length, changedPositions.length * 2);
+  const expected = originalM1Bank();
+  for (const [index, { row, column }] of changedPositions.entries()) {
+    const recordIndex = row * 15 + column;
+    assert.deepEqual(settings[index], keyEditFrame({ ...baseline.records[recordIndex], rtFlag: 1 }));
+    assert.deepEqual(reads[index * 2], expected);
+    expected[recordIndex * 14] = 1;
+    assert.deepEqual(reads[index * 2 + 1], expected);
+  }
+  assert.deepEqual(bank, expected);
+  assert.deepEqual(Buffer.from(result.snapshot.rawBank), expected);
+
+  const noop = await applyOwnedSu68MagneticBatch(hid, result.snapshot, positions, change, signal);
+  assert.equal(noop.snapshot, result.snapshot);
+  assert.deepEqual(noop.applied, []);
+  assert.equal(noop.skipped, positions.length);
+  assert.equal(settings.length, changedPositions.length);
+  assert.equal(reads.length, changedPositions.length * 2);
+  assertEditHandles(fixture, changedPositions.length);
 });
 
 test('returns the bound baseline and sends no report when all selected RT flags are already off', async () => {
