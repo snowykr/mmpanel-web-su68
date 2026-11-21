@@ -514,7 +514,17 @@ The `bytes` field of the generic page reader and the historical Windows probe co
 
 Studio's existing **Read page** buttons for `0x02`, `0x04`, and `0x13` show the last readback without selecting a Programming layer. For the observed 401-fragment layout, the display reports the measured target pair for record 5 on all three pages and record 6 on layer 1. Only record 5 on page `0x13` has a verified type discriminator: the FN, media, or DKS marker takes precedence over a stale target pair. Media shows the two read-back payload bytes; DKS does not identify the trigger. Unlisted records and unverified assignment types remain unknown. The display is cleared before a new page read or Programming write; it is not a backup or an undo mechanism.
 
-Offline replay of the three attributed exchanges in `prog-current-baseline.pcap` confirmed `(1,5)` for record 5 on all layers and `(1,6)` for record 6 on layer 1. The layer-2 record-14 exception is not decoded as a binding. Mock-HID tests verified that reading all three pages emits only the respective INIT requests and HAND pacing, with no selector or settings write; the view was verified in desktop Chromium at 1280 × 720 with controlled page data.
+Offline replay of the three attributed exchanges in `prog-current-baseline.pcap` confirmed `(1,5)` for record 5 on all layers and `(1,6)` for record 6 on layer 1. The layer-2 record-14 exception is not decoded as a binding. Mock-HID tests verified that reading the three pages emits only the respective INIT requests and HAND pacing, with no selector or settings write.
+
+A fresh real-SU68 check at 1280 × 720 in Windows Chromium (`index-D9RlsobE.js`) showed those same bindings on all three layers without alerts. The M1 startup read reported magnetic layer 0. Each complete Studio page matched the independent Windows-native read byte-for-byte, including all 4,808 candidate bytes and the 3,208 advertised bytes:
+
+| Page | Native request → replies | Studio request → replies |
+| --- | --- | --- |
+| `0x02` | 7 → 9–1609 | 553 → 555–2155 |
+| `0x04` | 1611 → 1613–3213 | 2159 → 2161–3761 |
+| `0x13` | 3215 → 3217–4817 | 3765 → 3767–5367 |
+
+`programming-bindings-native-read.pcap` (SHA-256 `20ea9c39ccc7ba20ceb4e165525ff98d4cae0857f09f8f2d3fb99bae7be94fc9`) contains only the three page reads and pacing. `programming-bindings-studio-read.pcap` (SHA-256 `1586889ffcfbc44ed2b1812c2723ef85ee6b09eec675ca03f7488c55622470d1`) adds the ordinary startup and M1 bank read; no layer-select or settings write was sent. All six complete descriptors report `all_step = 0`. This fresh state is not a positive macro fixture, and no sequence request was attempted.
 
 ### The counter-strafe modes are bare selector frames
 
