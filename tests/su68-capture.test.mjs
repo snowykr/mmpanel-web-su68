@@ -289,6 +289,105 @@ test('rejects unattributed page fragments and marks repeat, partial, and non-401
   assert.equal(otherSize.coordinateMatches, null);
 });
 
+test('reconstructs exact lighting pages, including nonfinal tails but not final padding', () => {
+  const preset = Buffer.from(Array.from({ length: 218 }, (_, index) => index));
+  const zones = Buffer.from('ffffffff000101010001400100010a070850', 'hex');
+  const presetParts = pageFragments(0x06, preset, { total: 19, length: 2 });
+  const zoneParts = pageFragments(0x11, zones, { total: 2, length: 6 });
+  const capture = inspectSu68Capture(pcap([
+    ...identity(), pageRequest(0x06), presetParts[0], pageRequest(0x11),
+    ...zoneParts, ...presetParts.slice(1), pageRequest(0x11), ...zoneParts,
+  ]));
+  const zonePage = {
+    selector: 0x11, requestFrame: 5, fragmentIndexes: [1, 2], status: 'complete',
+    advertisedProjectionHex: 'ffffffff000100010a070850', candidateFullHex: zones.toString('hex'),
+  };
+  assert.deepEqual(capture.lightingPages, [{
+    selector: 0x06, requestFrame: 3,
+    fragmentIndexes: Array.from({ length: 19 }, (_, i) => i + 1), status: 'complete',
+    advertisedProjectionHex: '00010c0d1819242530313c3d4849545560616c6d7879848590919c9da8a9b4b5c0c1cccdd8d9',
+    candidateFullHex: preset.toString('hex'),
+  }, zonePage, { ...zonePage, requestFrame: 26 }]);
+  assert.deepEqual(capture.reports.at(-1).fragment, { index: 2, total: 2 });
+  assert.deepEqual(capture.programmingPages, []);
+  assert.deepEqual(capture.lightingWrites, []);
+  assert.deepEqual(capture.ignored, []);
+});
+
+test('withholds lighting bytes for partial, anomalous, or unattributed replies', () => {
+  const inspect = frames => inspectSu68Capture(pcap([...identity(), ...frames]));
+  for (const [selector, total, length] of [[0x06, 19, 2], [0x11, 2, 6]]) {
+    const request = pageRequest(selector);
+    const part = (index, options = {}) => pageFragment(selector, index, Buffer.alloc(12, index), {
+      total, length, ...options,
+    });
+    const complete = Array.from({ length: total }, (_, i) => part(i + 1));
+    const partial = inspect([request, ...complete.slice(0, -1)]);
+    assert.deepEqual(partial.lightingPages, [{
+      selector, requestFrame: 3,
+      fragmentIndexes: Array.from({ length: total - 1 }, (_, i) => i + 1),
+      status: 'partial', advertisedProjectionHex: null, candidateFullHex: null,
+    }]);
+
+    const unattributed = inspect(complete);
+    assert.deepEqual(unattributed.lightingPages, []);
+    assert.equal(unattributed.ignored[0].reason, 'Page fragment without a captured request');
+    const wrongDevice = inspect([request, part(1, { address: 9 })]);
+    assert.deepEqual(wrongDevice.lightingPages, [{
+      selector, requestFrame: 3, fragmentIndexes: [], status: 'unknown',
+      advertisedProjectionHex: null, candidateFullHex: null,
+    }]);
+    assert.equal(wrongDevice.reports.length, 1);
+
+    const anomalies = [
+      { frames: [...complete].reverse(), status: 'invalid' },
+      { frames: [...complete, part(total)], status: 'invalid' },
+      { frames: [part(0), ...complete], status: 'invalid' },
+      { frames: [part(1, { length: 13 }), ...complete], status: 'invalid' },
+      { frames: [...complete.slice(0, -1), part(total, { length: length + 1 })], status: 'invalid' },
+      { frames: [part(1, { total: total + 1 }), ...complete.slice(1)], status: 'invalid' },
+      { frames: [part(1, { total: total + 1 })], status: 'unknown' },
+      { frames: [part(1, { length: length + 1 })], status: 'unknown' },
+      { frames: [...complete, packet({ endpoint: 0x03, status: 1 })], status: 'invalid' },
+    ];
+    for (const { frames, status } of anomalies) {
+      const [page] = inspect([request, ...frames]).lightingPages;
+      assert.equal(page.status, status);
+      assert.equal(page.advertisedProjectionHex, null);
+      assert.equal(page.candidateFullHex, null);
+    }
+
+    const overlap = inspect([request, part(1), request, ...complete]);
+    assert.deepEqual(overlap.lightingPages.map(page => [page.status, page.candidateFullHex]), [
+      ['invalid', null], ['invalid', null],
+    ]);
+  }
+});
+
+test('retains exact stock lighting submissions separately from readback', () => {
+  // Stock Ripple and all-zones-on reports, including the 20-byte logical tails.
+  const presetHex = '08050800f4010000020546000000000000000000';
+  const zonesHex = '0811ffffffff000101010001400100010a070850';
+  const preset = Buffer.from(presetHex, 'hex');
+  const zones = Buffer.from(zonesHex, 'hex');
+  const zoneReport = report(zones, txMask);
+  const capture = inspectSu68Capture(pcap([
+    outFrame(preset), // before the descriptor was matched
+    ...identity(), outFrame(preset), packet({ endpoint: 0x03 }), outFrame(zones),
+    inFrame(preset), inFrame(zones),
+    packet({ address: 9, endpoint: 0x03, complete: false, data: zoneReport }),
+    packet({ endpoint: 0x04, complete: false, data: zoneReport }),
+    packet({ endpoint: 0x03, complete: true, data: zoneReport }),
+    packet({ endpoint: 0x03, complete: false, data: zoneReport.subarray(0, -1) }),
+    packet({ endpoint: 0x03, complete: false, data: report(zones, txMask, 5) }),
+  ]));
+  assert.deepEqual(capture.lightingWrites, [
+    { frame: 4, command: 0x05, logicalHex: presetHex },
+    { frame: 6, command: 0x11, logicalHex: zonesHex },
+  ]);
+  assert.deepEqual(capture.lightingPages, []);
+});
+
 test('reports measured DEV_INIT and layer-setting indices only for exact known shapes', () => {
   const reports = frames => inspectSu68Capture(pcap([...identity(), ...frames])).reports;
   const settings = [];

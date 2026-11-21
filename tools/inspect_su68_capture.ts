@@ -87,8 +87,13 @@ const programmingPageSelectors = [0x02, 0x04, 0x13] as const;
 type ProgrammingPageSelector = typeof programmingPageSelectors[number];
 const programmingPageFragmentCount = 401;
 const programmingPageAdvertisedBytes = 8;
-const programmingPageCandidateFragmentBytes = 12;
+const pageCandidateFragmentBytes = 12;
 const programmingPageFinalBytes = 8;
+const lightingPageProfiles = {
+  0x06: { count: 19, advertised: 2 },
+  0x11: { count: 2, advertised: 6 },
+} as const;
+type LightingPageSelector = keyof typeof lightingPageProfiles;
 const keyRows = 5;
 const keyColumns = 15;
 
@@ -104,7 +109,22 @@ interface FragmentExchange {
 }
 
 interface BankExchange extends FragmentExchange { bank: Bank }
-interface ProgrammingPageExchange extends FragmentExchange { selector: ProgrammingPageSelector }
+interface PageExchange<Selector extends number> extends FragmentExchange { selector: Selector }
+
+interface LightingPageObservation {
+  selector: LightingPageSelector;
+  requestFrame: number;
+  fragmentIndexes: number[];
+  status: 'complete' | 'partial' | 'unknown' | 'invalid';
+  advertisedProjectionHex: string | null;
+  candidateFullHex: string | null;
+}
+
+interface LightingWriteObservation {
+  frame: number;
+  command: 0x05 | 0x11;
+  logicalHex: string;
+}
 
 interface MacroRecordFacts {
   assignIndex: number;
@@ -142,6 +162,14 @@ interface MacroAccumulator {
 function programmingPageSelector(selector: number): ProgrammingPageSelector | null {
   return (programmingPageSelectors as readonly number[]).includes(selector)
     ? selector as ProgrammingPageSelector : null;
+}
+
+function lightingPageSelector(selector: number): LightingPageSelector | null {
+  return selector === 0x06 || selector === 0x11 ? selector : null;
+}
+
+function hex(bytes: Uint8Array): string {
+  return Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 // Captured stock layer settings command. Only logical byte 4 (Programming
@@ -219,7 +247,8 @@ export function inspectSu68Capture(bytes: Uint8Array) {
   }> = [];
   const ignored: Array<{ frame: number; reason: string }> = [];
   const exchanges: BankExchange[] = [];
-  const pageExchanges: ProgrammingPageExchange[] = [];
+  const pageExchanges: PageExchange<ProgrammingPageSelector | LightingPageSelector>[] = [];
+  const lightingWrites: LightingWriteObservation[] = [];
   const macroAccumulators: MacroAccumulator[] = [];
   let openMacro: MacroAccumulator | null = null;
   const pending = new Map<number, FragmentExchange>();
@@ -241,7 +270,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
   // first fragment and rejects any later change.
   function acceptFragment(
     exchange: FragmentExchange, logical: Uint8Array,
-    expectedTotal: number | null, expectedFinalLength: number | null,
+    expectedTotal: number | null, expectedFinalLength: number | null, ordered = false,
   ) {
     const view = new DataView(logical.buffer, logical.byteOffset, logical.byteLength);
     const total = view.getUint16(3, true);
@@ -255,6 +284,13 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       valid = valid && total === expectedTotal;
     }
     if (expectedFinalLength !== null && index === total) valid = valid && length === expectedFinalLength;
+    if (ordered) {
+      const previous = exchange.fragments.at(-1);
+      // A missing reply leaves a partial stream; a reply that goes backward
+      // cannot be used to fill a gap in a lighting exchange.
+      valid = valid && length >= 1 && length <= pageCandidateFragmentBytes &&
+        (!previous || index > (previous[5] | (previous[6] << 8)));
+    }
     if (!valid) {
       exchange.invalid = true;
       return false;
@@ -312,6 +348,10 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       if (direction === 'out') handSubmissions++;
     } else if (logical[0] === 0x08) {
       entry.command = logical[1];
+      if (direction === 'out' && (entry.command === 0x05 || entry.command === 0x11)) {
+        // Submission evidence only. Read exchanges supply the observed state.
+        lightingWrites.push({ frame: p.frame, command: entry.command, logicalHex: hex(logical) });
+      }
       if (logical[1] === 0x31) entry.name = 'MAG_CFG';
       if (logical[1] === 0xdd) entry.name = 'IAP_MODE';
       if (direction === 'out' && logical[1] === 0x03 && logical[2] === 0x01) {
@@ -350,7 +390,8 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       if (logical[1] === 0) {
         const selector = logical[2];
         const bank = selector >= 0x19 && selector <= 0x1b ? (selector - 0x18) as Bank : null;
-        const page = programmingPageSelector(selector);
+        const lighting = lightingPageSelector(selector);
+        const page = programmingPageSelector(selector) ?? lighting;
         const view = new DataView(logical.buffer, logical.byteOffset, logical.byteLength);
         entry.init = selector;
         entry.name = initNames[selector];
@@ -382,7 +423,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
           }
         } else if (page !== null) {
           if (direction === 'out') {
-            const exchange: ProgrammingPageExchange = {
+            const exchange: PageExchange<typeof page> = {
               selector: page, requestFrame: p.frame, fragments: [], indexes: new Set(),
               handCountAtLastFragment: handSubmissions, gapsWithOneHand: 0, invalid: false,
               total: null, advertisedLength: null,
@@ -395,8 +436,9 @@ export function inspectSu68Capture(bytes: Uint8Array) {
             entry.fragment = { index, total };
             const exchange = pending.get(selector);
             if (!exchange) ignored.push({ frame: p.frame, reason: 'Page fragment without a captured request' });
-            else if (!acceptFragment(exchange, logical, null, null)) {
-              ignored.push({ frame: p.frame, reason: 'Invalid or duplicate page fragment' });
+            else if (!acceptFragment(exchange, logical, null, null, lighting !== null)) {
+              ignored.push({ frame: p.frame, reason: lighting !== null
+                ? 'Invalid, duplicate, or out-of-order lighting page fragment' : 'Invalid or duplicate page fragment' });
             }
           }
         }
@@ -412,7 +454,10 @@ export function inspectSu68Capture(bytes: Uint8Array) {
   });
   // Only the observed 401 × 8-byte shape is projected. Other counts and
   // advertised sizes stay unknown; a short 401 stream stays partial.
-  const programmingPages = pageExchanges.map(({ selector, requestFrame, fragments, indexes, invalid, total, advertisedLength }) => {
+  const programmingExchanges = pageExchanges.filter(
+    (exchange): exchange is PageExchange<ProgrammingPageSelector> => programmingPageSelector(exchange.selector) !== null,
+  );
+  const programmingPages = programmingExchanges.map(({ selector, requestFrame, fragments, indexes, invalid, total, advertisedLength }) => {
     const status = invalid ? 'invalid'
       : total !== programmingPageFragmentCount ? 'unknown'
         : fragments.length !== programmingPageFragmentCount ? 'partial'
@@ -426,14 +471,14 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     // carries the bank-sized twelve-byte payload. The projected page is the
     // advertised bytes; the candidate prefix keeps those unadvertised tails.
     const candidate = new Uint8Array(
-      (programmingPageFragmentCount - 1) * programmingPageCandidateFragmentBytes + programmingPageFinalBytes,
+      (programmingPageFragmentCount - 1) * pageCandidateFragmentBytes + programmingPageFinalBytes,
     );
     for (const payload of fragments) {
       const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
       const index = view.getUint16(5, true);
       const length = index === programmingPageFragmentCount
-        ? programmingPageFinalBytes : programmingPageCandidateFragmentBytes;
-      candidate.set(payload.subarray(8, 8 + length), (index - 1) * programmingPageCandidateFragmentBytes);
+        ? programmingPageFinalBytes : pageCandidateFragmentBytes;
+      candidate.set(payload.subarray(8, 8 + length), (index - 1) * pageCandidateFragmentBytes);
     }
     let coordinateMatches = 0;
     for (let key = 0; key < keyRows * keyColumns; key++) {
@@ -447,6 +492,29 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       candidateFullPrefixBytes: candidate.length, coordinateMatches,
     };
   });
+  const lightingExchanges = pageExchanges.filter(
+    (exchange): exchange is PageExchange<LightingPageSelector> => lightingPageSelector(exchange.selector) !== null,
+  );
+  const lightingPages = lightingExchanges.map(({ selector, requestFrame, fragments, indexes, invalid, total, advertisedLength }): LightingPageObservation => {
+    const { count, advertised } = lightingPageProfiles[selector];
+    const status = invalid ? 'invalid'
+      : total !== count || advertisedLength !== advertised ? 'unknown'
+        : fragments.length !== count ? 'partial'
+          : 'complete';
+    const entry: LightingPageObservation = {
+      selector, requestFrame, fragmentIndexes: [...indexes], status,
+      advertisedProjectionHex: null, candidateFullHex: null,
+    };
+    if (status === 'complete') {
+      // Replies are already in index order. The full candidate includes each
+      // nonfinal payload's tail but stops at the final advertised length.
+      entry.advertisedProjectionHex = fragments.map(payload => hex(payload.subarray(8, 8 + advertised))).join('');
+      entry.candidateFullHex = fragments.map((payload, i) =>
+        hex(payload.subarray(8, 8 + (i === count - 1 ? advertised : pageCandidateFragmentBytes))),
+      ).join('');
+    }
+    return entry;
+  });
   const macros: MacroObservation[] = macroAccumulators.map(({ record, requestFrame, steps, invalid }) => ({
     requestFrame,
     assignIndex: record.assignIndex,
@@ -456,5 +524,5 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     steps: steps.map(({ index, delayMs, column, row, edge }) => ({ index, delayMs, column, row, edge })),
     status: invalid ? 'invalid' : steps.length !== record.stepCount ? 'partial' : 'observed',
   }));
-  return { device, reports, banks, programmingPages, macros, ignored };
+  return { device, reports, banks, programmingPages, lightingPages, lightingWrites, macros, ignored };
 }
