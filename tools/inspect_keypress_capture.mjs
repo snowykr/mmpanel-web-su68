@@ -9,6 +9,7 @@
 // Set SU68_BUS and SU68_ADDRESS when the capture started after enumeration and
 // therefore has no device descriptor to identify the keyboard with.
 import { readFileSync } from 'node:fs';
+import { decodeJ2w68Input, decodeJ2w68Output } from './decode_j2w68.ts';
 
 const path = process.argv[2];
 const maxDistinct = Number(process.argv[3] ?? 24);
@@ -64,10 +65,13 @@ const all = [];
 for (const packet of packets()) {
   all.push(packet);
   if (packet.transfer !== 2 || (packet.endpoint & 0x7f) !== 0 || packet.truncated) continue;
-  if (packet.completion && packet.stage === 1) {
+  // A device descriptor response is 18 bytes starting with 12 01 whether or not
+  // the record carries the control stage byte (USBPcap omits it for 27-byte
+  // headers), so the payload is what identifies the device.
+  if (packet.completion) {
     const key = `${packet.bus}:${packet.address}`;
     const data = packet.payload;
-    if (data.length >= 12) {
+    if (data.length >= 18 && data[0] === 0x12 && data[1] === 0x01) {
       devices.set(key, {
         bus: packet.bus,
         address: packet.address,
@@ -104,6 +108,32 @@ if (!target) {
   console.log('\nNo SU68 descriptor in this capture; set SU68_ADDRESS and SU68_BUS to select it.');
   for (const [key, row] of [...summary].sort((a, b) => b[1].count - a[1].count)) {
     console.log(`${key} frames=${row.count} distinct=${row.distinct.size} last=${row.sample}`);
+  }
+  process.exit(0);
+}
+
+// --frames prints every interrupt frame in capture order, which is what a
+// settings-session analysis needs: the OUT frames carry the command and record
+// payloads, and their order is the transaction.
+if (process.argv.includes('--frames')) {
+  let printed = 0;
+  for (const packet of all) {
+    if (packet.bus !== target.bus || packet.address !== target.address) continue;
+    if (packet.transfer !== 1 || packet.truncated) continue;
+    const hex = Buffer.from(packet.payload).toString('hex');
+    if (!hex) continue;
+    let detail = hex;
+    // A settings report is the report ID followed by twenty masked bytes; the
+    // decoder is the same one the client sends with, so the printed bytes are
+    // the logical frame the firmware acts on.
+    if (process.argv.includes('--decode') && packet.payload[0] === 0x04 && packet.payload.length === 21) {
+      const wire = new DataView(packet.payload.buffer, packet.payload.byteOffset + 1, 20);
+      const logical = (packet.endpoint & 0x80) ? decodeJ2w68Input(0x04, wire) : decodeJ2w68Output(0x04, wire);
+      detail = hex + ' -> ' + Buffer.from(logical).toString('hex');
+    }
+    console.log(`${packet.frame} ${packet.endpoint & 0x80 ? 'in ' : 'out'} ep0x${packet.endpoint.toString(16)} ${detail}`);
+    const limit = Number(process.env.FRAME_LIMIT ?? 4000);
+    if (++printed >= limit) { console.log(`(stopped after ${limit} frames; raise FRAME_LIMIT)`); break; }
   }
   process.exit(0);
 }

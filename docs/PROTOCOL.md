@@ -135,6 +135,34 @@ The write is selective: the record's other bytes are untouched. `page[238] = 0x1
 
 The client implements this as `encodeJ2w68RemapSession` (`tools/encode_j2w68_remap.ts`), `remapJ2w68BindingOnOpenHidDevice` (`tools/read_j2w68_webhid.ts`) and the Studio action **Write remap**. The action reads page `0x13`, sends the session, re-reads the page and looks for the requested `(row, column)` pair at an offset the write actually moved, then replays the bytes the device held before if the write did not land; a page that does not return to its previous content raises instead of reporting success. Nothing here assumes a record stride, because the record layout is packed per key.
 
+### A DKS record on the same page family
+
+The Programming screen's `DKS` action produces the same three-frame session and the same `08 03 01 <17 bytes>` record shape as a plain remap, with one extra field set. Captured on 2026-11-21 with key `5` selected, the `DKS` action chosen, and the physical `Z` key pressed as the target:
+
+```
+OUT 08 e1
+OUT 08 03 01 00 00 00 00 05 04 00 04 01 00 00 00 00 00 14 00 00
+OUT 08 c8 00 eb 90 01 9e          the checksum value the stock client supplies
+OUT 08 e2
+IN  00 c8 ... / 00 fe ...          acknowledgements
+OUT 08 03 02 00 00 00 00 05 00 00 00 00 00 00 00 00 00 00 00 00
+OUT 08 c8 00 d2 ad 1d 90
+```
+
+Payload positions against the remap record: `d[4] = 5` is the record index, `d[5] = 0x04` is the command type (`0x00` for a plain binding), `d[7] = 4` / `d[8] = 1` is the target key (`Z`, the fourth letter row's first column), `d[13] = 0` where a binding sends `1`, and `d[14] = 0x14` matches `dks.interval = 20` in the host cache.
+
+Two page reads bound what the device actually keeps. With the assignment saved, and again after the panel's `Reset` (the curved-arrow icon; the floppy icon is the save), page `0x13` differs by exactly one body byte:
+
+```
+page[220]  saved = 0x04   reset = 0x00
+```
+
+`page[220]` sits five bytes before key 5's binding pair at `page[225]`/`page[226]`, so a record is laid out `[type][…][row][column]`. The reset clears only that type byte: the binding pair was untouched by both operations. The DKS target key did not appear anywhere in the page diff, so either the target lives outside page `0x13` or the device keeps it only for the panel. Pages `0x06`, `0x07`, `0x09`, `0x0d` and `0x18` were byte-identical across the save, the reset and the earlier baseline.
+
+Page `0x02` was read as well and is a near-copy of page `0x13` (eight body bytes differ: `page[17]`, `page[609]`, `page[610]` and `page[616]`), which is consistent with the same table stored per layer. That also means a client must not assume one page holds all layers.
+
+Three side effects noticed while reading: the earlier key-21 experiment's stray entry at `page[937..938]` was normalised by the stock client's own save from `(1, 21)` to `(2, 6)` — the row and column of key 21 — so that pair records the last edited key rather than a per-key field. `page[737]`/`page[738]` moved from `00 00` to `02 02`, and `page[13]`/`page[17]` from `00 00` to `01 ff`, during the first save; those four bytes were not reverted by the reset.
+
 ### Configuration page checksums
 
 The four checksum selectors that the stock startup stream reports are directly readable with one request each:
