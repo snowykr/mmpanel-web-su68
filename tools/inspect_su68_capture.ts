@@ -126,6 +126,7 @@ interface PageExchange<Selector extends number> extends FragmentExchange { selec
 interface FixedPageObservation<Selector extends FixedPageSelector> {
   selector: Selector;
   requestFrame: number;
+  lastFragmentFrame: number | null;
   fragmentIndexes: number[];
   status: 'complete' | 'partial' | 'unknown' | 'invalid';
   advertisedProjectionHex: string | null;
@@ -146,7 +147,7 @@ interface MagneticWriteObservation extends OutputSubmission {
   };
 }
 
-interface LightingWriteObservation {
+interface LightingWriteObservation extends OutputSubmission {
   frame: number;
   command: 0x05 | 0x11;
   logicalHex: string;
@@ -215,7 +216,7 @@ function isFixedPageSelector(selector: number): selector is FixedPageSelector {
 }
 
 function summarizeFixedPage<Selector extends FixedPageSelector>(
-  { selector, requestFrame, fragments, indexes, invalid, total, advertisedLength }: PageExchange<Selector>,
+  { selector, requestFrame, lastFragmentFrame, fragments, indexes, invalid, total, advertisedLength }: PageExchange<Selector>,
 ): FixedPageObservation<Selector> {
   const { count, advertised } = fixedPageProfiles[selector];
   const status = invalid ? 'invalid'
@@ -223,7 +224,7 @@ function summarizeFixedPage<Selector extends FixedPageSelector>(
       : fragments.length !== count ? 'partial'
       : 'complete';
   return {
-    selector, requestFrame, fragmentIndexes: [...indexes], status,
+    selector, requestFrame, lastFragmentFrame, fragmentIndexes: [...indexes], status,
     advertisedProjectionHex: status === 'complete' ? fragments.map(payload => hex(payload.subarray(8, 8 + advertised))).join('') : null,
     // Ordered fragments retain the nonfinal tails but stop at the last advertised length.
     candidateFullHex: status === 'complete' ? fragments.map((payload, i) =>
@@ -505,8 +506,12 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     } else if (logical[0] === 0x08) {
       entry.command = logical[1];
       if (direction === 'out' && (entry.command === 0x05 || entry.command === 0x11)) {
-        // Submission evidence only. Read exchanges supply the observed state.
-        lightingWrites.push({ frame: p.frame, command: entry.command, logicalHex: hex(logical) });
+        // Read exchanges, not command completion, supply the observed state.
+        const write: LightingWriteObservation = {
+          frame: p.frame, command: entry.command, logicalHex: hex(logical), outputCompletion: null,
+        };
+        lightingWrites.push(write);
+        writeSubmissions.set(p.irp, write);
       }
       if (logical[1] === 0x0d && direction === 'out') {
         comboWrites.push({ frame: p.frame, logicalHex: hex(logical) });

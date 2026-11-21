@@ -400,15 +400,15 @@ test('reconstructs exact lighting pages, including nonfinal tails but not final 
     ...zoneParts, ...presetParts.slice(1), pageRequest(0x11), ...zoneParts,
   ]));
   const zonePage = {
-    selector: 0x11, requestFrame: 5, fragmentIndexes: [1, 2], status: 'complete',
+    selector: 0x11, requestFrame: 5, lastFragmentFrame: 7, fragmentIndexes: [1, 2], status: 'complete',
     advertisedProjectionHex: 'ffffffff000100010a070850', candidateFullHex: zones.toString('hex'),
   };
   assert.deepEqual(capture.lightingPages, [{
-    selector: 0x06, requestFrame: 3,
+    selector: 0x06, requestFrame: 3, lastFragmentFrame: 25,
     fragmentIndexes: Array.from({ length: 19 }, (_, i) => i + 1), status: 'complete',
     advertisedProjectionHex: '00010c0d1819242530313c3d4849545560616c6d7879848590919c9da8a9b4b5c0c1cccdd8d9',
     candidateFullHex: preset.toString('hex'),
-  }, zonePage, { ...zonePage, requestFrame: 26 }]);
+  }, zonePage, { ...zonePage, requestFrame: 26, lastFragmentFrame: 28 }]);
   assert.deepEqual(capture.reports.at(-1).fragment, { index: 2, total: 2 });
   assert.deepEqual(capture.programmingPages, []);
   assert.deepEqual(capture.lightingWrites, []);
@@ -427,7 +427,7 @@ test('withholds fixed page bytes for partial, anomalous, or unattributed replies
     const complete = Array.from({ length: total }, (_, i) => part(i + 1));
     const partial = inspect([request, ...complete.slice(0, -1)]);
     assert.deepEqual(partial[pages], [{
-      selector, requestFrame: 3,
+      selector, requestFrame: 3, lastFragmentFrame: 3 + total - 1,
       fragmentIndexes: Array.from({ length: total - 1 }, (_, i) => i + 1),
       status: 'partial', advertisedProjectionHex: null, candidateFullHex: null,
     }]);
@@ -437,7 +437,7 @@ test('withholds fixed page bytes for partial, anomalous, or unattributed replies
     assert.equal(unattributed.ignored[0].reason, 'Page fragment without a captured request');
     const wrongDevice = inspect([request, part(1, { address: 9 })]);
     assert.deepEqual(wrongDevice[pages], [{
-      selector, requestFrame: 3, fragmentIndexes: [], status: 'unknown',
+      selector, requestFrame: 3, lastFragmentFrame: null, fragmentIndexes: [], status: 'unknown',
       advertisedProjectionHex: null, candidateFullHex: null,
     }]);
     assert.equal(wrongDevice.reports.length, 1);
@@ -480,7 +480,7 @@ test('retains complete combo page tails and attributed OUT submissions independe
     outFrame(possibleWrite),
   ]));
   assert.deepEqual(capture.comboPages, [{
-    selector, requestFrame: 4, fragmentIndexes: Array.from({ length: count }, (_, i) => i + 1),
+    selector, requestFrame: 4, lastFragmentFrame: 23, fragmentIndexes: Array.from({ length: count }, (_, i) => i + 1),
     status: 'complete',
     advertisedProjectionHex: Array.from({ length: count }, (_, i) => payload.subarray(i * 12, i * 12 + 4).toString('hex')).join(''),
     candidateFullHex: payload.toString('hex'),
@@ -492,7 +492,7 @@ test('retains complete combo page tails and attributed OUT submissions independe
   assert.deepEqual(capture.ignored, []);
 });
 
-test('retains exact stock lighting submissions separately from readback', () => {
+test('retains exact stock lighting submissions and USB statuses separately from readback', () => {
   // Stock Ripple and all-zones-on reports, including the 20-byte logical tails.
   const presetHex = '08050800f4010000020546000000000000000000';
   const zonesHex = '0811ffffffff000101010001400100010a070850';
@@ -503,15 +503,20 @@ test('retains exact stock lighting submissions separately from readback', () => 
     outFrame(preset), // before the descriptor was matched
     ...identity(), outFrame(preset), packet({ endpoint: 0x03 }), outFrame(zones),
     inFrame(preset), inFrame(zones),
+    packet({ address: 9, endpoint: 0x03 }),
+    packet({ endpoint: 0x03, irp: 99n }),
+    packet({ endpoint: 0x03, status: 0x1234 }),
     packet({ address: 9, endpoint: 0x03, complete: false, data: zoneReport }),
     packet({ endpoint: 0x04, complete: false, data: zoneReport }),
     packet({ endpoint: 0x03, complete: true, data: zoneReport }),
     packet({ endpoint: 0x03, complete: false, data: zoneReport.subarray(0, -1) }),
     packet({ endpoint: 0x03, complete: false, data: report(zones, txMask, 5) }),
+    outFrame(zones),
   ]));
   assert.deepEqual(capture.lightingWrites, [
-    { frame: 4, command: 0x05, logicalHex: presetHex },
-    { frame: 6, command: 0x11, logicalHex: zonesHex },
+    { frame: 4, command: 0x05, logicalHex: presetHex, outputCompletion: { frame: 5, status: 0 } },
+    { frame: 6, command: 0x11, logicalHex: zonesHex, outputCompletion: { frame: 11, status: 0x1234 } },
+    { frame: 17, command: 0x11, logicalHex: zonesHex, outputCompletion: null },
   ]);
   assert.deepEqual(capture.lightingPages, []);
 });
@@ -530,7 +535,8 @@ test('retains full DEV_INIT pages and raw settings submissions without asserting
     outFrame(unknownSettings), packet({ endpoint: 3, status: 1 }),
   ]));
   assert.deepEqual(capture.deviceConfigPages, [before, after].map((bytes, index) => ({
-    selector: 1, requestFrame: index === 0 ? 3 : 8, fragmentIndexes: [1, 2], status: 'complete',
+    selector: 1, requestFrame: index === 0 ? 3 : 8, lastFragmentFrame: index === 0 ? 5 : 10,
+    fragmentIndexes: [1, 2], status: 'complete',
     advertisedProjectionHex: '05000100', candidateFullHex: bytes.toString('hex'),
   })));
   assert.deepEqual(capture.settingsWrites, [{ frame: 6, logicalHex: sent.toString('hex') }, { frame: 11, logicalHex: unknownSettings.toString('hex') }]);
