@@ -29,7 +29,7 @@ type LiveSnapshotProps = {
   setBank: (bank: 1 | 2 | 3) => void;
   firmware: string | null;
   pageCrcs: readonly { opcode: number; crc: number }[] | null;
-  page: { selector: number; fragments: number; head: string; bytes: number } | null;
+  page: { selector: number; fragments: number; head: string; bytes: number; snap: number | null } | null;
   remap: string | null;
   trace: readonly string[];
   onReadInfo: () => void;
@@ -316,6 +316,9 @@ export function LiveSnapshot({
         <p className="status" role="status">{statusText}</p>
         {page && <p className="muted">Page 0x{page.selector.toString(16)}: {page.fragments} fragments, {page.bytes} bytes, first bytes{" "}
           <code className="count">{page.head}</code> (read-only; decoded meaning unknown).</p>}
+        {page?.snap != null && <p className="muted">SNAP from this read:{" "}
+          <code className="count">{page.snap === 0x05 ? 'on' : page.snap === 0x00 ? 'off' : `unknown value 0x${page.snap.toString(16)}`}</code>{" "}
+          (page[{1328}]).</p>}
         {firmware && <p className="muted">Device firmware: <code className="count">{firmware}</code> (read-only query).</p>}
         <div className="muted">
           <span>Remap record</span>{" "}

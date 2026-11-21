@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { applyOwnedSu68Edit, isSu68SnapshotRestored, readOwnedSu68Info, readOwnedSu68Page, readOwnedSu68PageCrcs, readOwnedSu68Session, remapOwnedSu68Binding, setOwnedSu68Dks, setOwnedSu68Snap, Su68RecoveryRequiredError,
   type LiveHid, type LiveSnapshot, type MagneticRecord } from './liveReadSession';
 import type { J2w68Bank } from '../../tools/read_j2w68';
+import { readSnapState } from '../../tools/encode_j2w68_remap';
 
 const traceLimit = 120;
 function hex(wire: Uint8Array) {
@@ -15,7 +16,7 @@ export function useLiveRead() {
   const [bank, setBank] = useState<J2w68Bank>(1);
   const [firmware, setFirmware] = useState<string | null>(null);
   const [pageCrcs, setPageCrcs] = useState<readonly { opcode: number; crc: number }[] | null>(null);
-  const [page, setPage] = useState<{ selector: number; fragments: number; head: string; bytes: number } | null>(null);
+  const [page, setPage] = useState<{ selector: number; fragments: number; head: string; bytes: number; snap: number | null } | null>(null);
   const [remap, setRemap] = useState<string | null>(null);
   const [trace, setTrace] = useState<readonly string[]>([]);
   function record(direction: 'tx' | 'rx', wire: Uint8Array) {
@@ -176,7 +177,8 @@ export function useLiveRead() {
       controller.signal.throwIfAborted();
       if (mounted.current) {
         setPage({ selector: result.selector, fragments: result.fragments, bytes: result.bytes.length,
-          head: Array.from(result.bytes.slice(0, 32), value => value.toString(16).padStart(2, '0')).join(' ') });
+          head: Array.from(result.bytes.slice(0, 32), value => value.toString(16).padStart(2, '0')).join(' '),
+          snap: readSnapState(result.selector, result.bytes) });
         setStatus(snapshot ? 'ready' : 'idle');
       }
     } catch (failure) {

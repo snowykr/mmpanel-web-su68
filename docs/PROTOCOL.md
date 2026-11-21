@@ -199,6 +199,25 @@ The one hard limit is readback. Every answerable selector was swept — `0x00`, 
 
 A first attempt at this write failed because it sent `d[5] = 0` with zeroed row and column, which the device accepted as a different record and which damaged `page[262]`. A stock save plus Reset repaired it, and the lesson is recorded here: never send a command record with a zero type; use the table-`0x02` clear frame instead.
 
+### The per-key type byte and the three record families
+
+A key's Programming assignment is a *type* plus family-specific fields, and the packed per-key layout puts the type byte at a different offset for every key: key 5's type byte is `page[220]`, while key 6's fields sit at `page[264]`, `page[269]`, `page[270]` and `page[273]`. That is why every write is verified by diffing the page instead of computing an address.
+
+Three distinct record families were captured from the stock panel in one session — each sent inside an `08 e1` / `08 e2` session, each followed by a `08 c8 00` token write — and then replayed from this client:
+
+| family | payload | page effect for key 5 |
+| --- | --- | --- |
+| binding | `d[5]=00`, `d[7]=row`, `d[8]=col`, `d[13]=01` | `page[225]` = row, `page[226]` = col |
+| type 3 | `d[5]=03`, `d[6]=<any>` | `page[220]` = `0x03` only |
+| type 2 | `d[5]=02`, `d[6]=n`, `d[7]=n` | `page[220]` = `0x02`, `page[222]` = `d[6]`, `page[223]` = `d[7]` |
+| DKS | `d[5]=04`, `d[7]`/`d[8]` = trigger, `d[14]` = ms | `page[220]` = `0x04`, `page[262]` = ms |
+
+Every family clears with the same table-`0x02` record that carries only the key index, and each clear returned the page to its exact previous content, token included.
+
+Two negative results bound the fields. For type 3, `d[6]` is a constant: writing `0`, `1` and `2` all produced `page[220] = 0x03` and nothing else, so type 3 has no serialised payload of its own. For type 2 the payload is `d[6]` and `d[7]` only: writing `d[6]=4` moved `page[222]` from its baseline `0x01` to `0x04`, and writing `d[7]=5` moved `page[223]` to `0x05`.
+
+Key 6 behaves differently from key 5 for the same records — a type-3 write there touched `page[264]` and `page[270]` rather than a type byte at the key-5 offsets — so the families are proven for key 5's slot only. Any client that writes them must discover the effect from the diff and treat an unexpected byte as unconfirmed.
+
 ### SNAP is a bare mode frame, verified from this client
 
 SNAP (counter-strafe assist) is the first advanced-key feature this client can both set **and** read back, because unlike DKS the device serialises its state. The stock client sends a single record with only a table selector and an otherwise zero payload, and no `08 e1`/`08 e2` wrapper:

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { remapJ2w68BindingOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68SnapOnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
-import { encodeJ2w68SnapFrame, readDksWrite } from '../tools/encode_j2w68_remap.ts';
+import { encodeJ2w68SnapFrame, readDksWrite, readSnapState } from '../tools/encode_j2w68_remap.ts';
 
 
 const txMask = Buffer.from('8e96ce6af272994858612758e89a7f0195eeed2f', 'hex');
@@ -223,4 +223,14 @@ test('reports an unconfirmed SNAP write without claiming a state', async () => {
   assert.equal(result.offset, null);
   assert.equal(result.value, null);
   assert.deepEqual(result.changed, []);
+});
+
+test('reads SNAP state only from the live key table', () => {
+  const body = new Uint8Array(1400);
+  body[1328] = 0x05;
+  assert.equal(readSnapState(0x13, body), 0x05);
+  body[1328] = 0x00;
+  assert.equal(readSnapState(0x13, body), 0x00);
+  assert.equal(readSnapState(0x02, body), null, 'the second copy does not carry SNAP');
+  assert.equal(readSnapState(0x13, new Uint8Array(1328)), null, 'a short page cannot report state');
 });

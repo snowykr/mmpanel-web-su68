@@ -99,6 +99,17 @@ export function encodeJ2w68SnapFrame(on: boolean) {
 // A SNAP write is confirmed only when page 0x13 changed at exactly one offset
 // and that byte holds the requested state. The offset is discovered from the
 // diff because the packed layout has no address formula.
+// SNAP's state byte is a fixed position in the live key table. Unlike the packed
+// per-key records, this offset is global and was confirmed by toggling the mode
+// twice, so it is safe to read directly after any page 0x13 read.
+export const snapPageSelector = 0x13;
+export const snapOffset = 1328;
+
+export function readSnapState(selector: number, body: Uint8Array) {
+  if (selector !== snapPageSelector || body.length <= snapOffset) return null;
+  return body[snapOffset];
+}
+
 export function readSnapWrite(before: Uint8Array, after: Uint8Array, on: boolean) {
   const changed = bodyDiff(before, after);
   const expected = on ? snapOnValue : 0;
