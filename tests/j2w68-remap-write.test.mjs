@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { remapJ2w68BindingOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68SnapOnOpenHidDevice, writeJ2w68TypeOnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
-import { encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68SnapFrame, readDksWrite, readSnapState } from '../tools/encode_j2w68_remap.ts';
+import { remapJ2w68BindingOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68ModeOnOpenHidDevice, writeJ2w68TypeOnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
+import { encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, readCounterStrakeMode, readDksWrite } from '../tools/encode_j2w68_remap.ts';
 
 
 const txMask = Buffer.from('8e96ce6af272994858612758e89a7f0195eeed2f', 'hex');
@@ -40,8 +40,10 @@ class Hid extends EventTarget {
         column: payload[8], mode: payload[13], interval: payload[14],
         typeByte: payload[6], indexByte: payload[7],
       };
-      if ((logical[2] === 0x0a || logical[2] === 0x0b) && this.accept) {
-        this.page[1328] = logical[2] === 0x0b ? 0x05 : 0x00;
+      if ((logical[2] === 0x09 || logical[2] === 0x0a || logical[2] === 0x0b) && this.accept) {
+        this.page[1328] = logical[2] === 0x0b ? 0x05 : logical[2] === 0x09 ? 0x04 : 0x00;
+        if (logical[2] === 0x09) { this.page[732] = 0x04; this.page[1372] = 0x04; }
+        if (logical[2] === 0x0a) { this.page[732] = 0x00; this.page[1372] = 0x00; }
       }
       return Promise.resolve();
     }
@@ -52,6 +54,7 @@ class Hid extends EventTarget {
         this.mutated = true;
         void keyIndex;
         if (table === 0x0b) this.page[1328] = 0x05;
+        else if (table === 0x0a) { this.page[1328] = 0x00; }
         else if (command === 0x03) this.page[220] = 0x03;
         else if (command === 0x02) { this.page[220] = 0x02; this.page[222] = this.pending.typeByte; this.page[223] = this.pending.indexByte; }
         else if (table === 0x0a) this.page[1328] = 0x00;
@@ -190,19 +193,18 @@ test('ignores the page token when judging a DKS write', () => {
 });
 
 
-test('encodes SNAP as one bare table-selector frame', () => {
-  const on = Array.from(encodeJ2w68SnapFrame(true).data, (byte, i) => byte ^ txMask[i]);
-  assert.deepEqual(on, [0x08, 0x03, 0x0b, ...Array(17).fill(0)]);
-  const off = Array.from(encodeJ2w68SnapFrame(false).data, (byte, i) => byte ^ txMask[i]);
-  assert.deepEqual(off, [0x08, 0x03, 0x0a, ...Array(17).fill(0)]);
+test('encodes the counter-strafe modes as one bare table-selector frame', () => {
+  const frame = (mode) => Array.from(encodeJ2w68ModeFrame(mode).data, (byte, i) => byte ^ txMask[i]);
+  assert.deepEqual(frame('snap'), [0x08, 0x03, 0x0b, ...Array(17).fill(0)]);
+  assert.deepEqual(frame('off'), [0x08, 0x03, 0x0a, ...Array(17).fill(0)]);
+  assert.deepEqual(frame('wasdDks'), [0x08, 0x03, 0x09, ...Array(17).fill(0)]);
 });
 
 test('turns SNAP on and confirms it from page 0x13', async () => {
   const hid = new Hid(true, 112);
-  const result = await writeJ2w68SnapOnOpenHidDevice(hid, true, undefined);
+  const result = await writeJ2w68ModeOnOpenHidDevice(hid, 'snap', undefined);
   assert.equal(result.applied, true);
-  assert.equal(result.offset, 1328);
-  assert.equal(result.value, 0x05);
+  assert.equal(result.state, 'snap');
   assert.deepEqual(result.changed, [1328]);
   const records = hid.sends.filter(frame => frame[0] === 0x08 && frame[1] === 0x03);
   assert.equal(records.length, 1, 'a SNAP write is a single record frame');
@@ -212,30 +214,40 @@ test('turns SNAP on and confirms it from page 0x13', async () => {
 test('turns SNAP off and confirms it from page 0x13', async () => {
   const hid = new Hid(true, 112);
   hid.page[1328] = 0x05;
-  const result = await writeJ2w68SnapOnOpenHidDevice(hid, false, undefined);
+  const result = await writeJ2w68ModeOnOpenHidDevice(hid, 'off', undefined);
   assert.equal(result.applied, true);
-  assert.equal(result.offset, 1328);
-  assert.equal(result.value, 0x00);
+  assert.equal(result.state, 'off');
+  assert.deepEqual(result.changed, [1328]);
   assert.equal(hid.sends.filter(frame => frame[0] === 0x08 && frame[1] === 0x03)[0][2], 0x0a);
 });
 
-test('reports an unconfirmed SNAP write without claiming a state', async () => {
+test('reports an unconfirmed mode write without claiming a state', async () => {
   const hid = new Hid(false, 112);
-  const result = await writeJ2w68SnapOnOpenHidDevice(hid, true, undefined);
+  const result = await writeJ2w68ModeOnOpenHidDevice(hid, 'snap', undefined);
   assert.equal(result.applied, false);
-  assert.equal(result.offset, null);
-  assert.equal(result.value, null);
-  assert.deepEqual(result.changed, []);
+  assert.equal(result.state, 'off');
 });
 
-test('reads SNAP state only from the live key table', () => {
+test('confirms WASD DKS from the three bytes it sets', async () => {
+  const hid = new Hid(true, 120);
+  const result = await writeJ2w68ModeOnOpenHidDevice(hid, 'wasdDks', undefined);
+  assert.equal(result.applied, true);
+  assert.deepEqual(result.changed, [732, 1328, 1372]);
+  assert.equal(result.state, 'wasdDks');
+});
+
+test('reads the counter-strafe mode only from the live key table', () => {
   const body = new Uint8Array(1400);
   body[1328] = 0x05;
-  assert.equal(readSnapState(0x13, body), 0x05);
+  assert.equal(readCounterStrakeMode(0x13, body), 'snap');
+  body[1328] = 0x04;
+  assert.equal(readCounterStrakeMode(0x13, body), 'wasdDks');
   body[1328] = 0x00;
-  assert.equal(readSnapState(0x13, body), 0x00);
-  assert.equal(readSnapState(0x02, body), null, 'the second copy does not carry SNAP');
-  assert.equal(readSnapState(0x13, new Uint8Array(1328)), null, 'a short page cannot report state');
+  assert.equal(readCounterStrakeMode(0x13, body), 'off');
+  body[1328] = 0x07;
+  assert.equal(readCounterStrakeMode(0x13, body), 'unknown');
+  assert.equal(readCounterStrakeMode(0x02, body), null, 'the second copy does not carry the mode');
+  assert.equal(readCounterStrakeMode(0x13, new Uint8Array(1328)), null, 'a short page cannot report a mode');
 });
 
 test('encodes an FN record as a type-3 command with its constant flag', () => {

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { applyOwnedSu68Edit, isSu68SnapshotRestored, readOwnedSu68Info, readOwnedSu68Page, readOwnedSu68PageCrcs, readOwnedSu68Session, remapOwnedSu68Binding, setOwnedSu68Dks, setOwnedSu68Snap, setOwnedSu68Type, Su68RecoveryRequiredError,
+import { applyOwnedSu68Edit, isSu68SnapshotRestored, readOwnedSu68Info, readOwnedSu68Page, readOwnedSu68PageCrcs, readOwnedSu68Session, remapOwnedSu68Binding, setOwnedSu68Dks, setOwnedSu68Mode, setOwnedSu68Type, Su68RecoveryRequiredError,
   type LiveHid, type LiveSnapshot, type MagneticRecord } from './liveReadSession';
+import type { CounterStrakeMode } from '../../tools/encode_j2w68_remap';
 import type { J2w68Bank } from '../../tools/read_j2w68';
-import { readSnapState } from '../../tools/encode_j2w68_remap';
+import { readCounterStrakeMode } from '../../tools/encode_j2w68_remap';
 
 const traceLimit = 120;
 function hex(wire: Uint8Array) {
@@ -16,7 +17,7 @@ export function useLiveRead() {
   const [bank, setBank] = useState<J2w68Bank>(1);
   const [firmware, setFirmware] = useState<string | null>(null);
   const [pageCrcs, setPageCrcs] = useState<readonly { opcode: number; crc: number }[] | null>(null);
-  const [page, setPage] = useState<{ selector: number; fragments: number; head: string; bytes: number; snap: number | null } | null>(null);
+  const [page, setPage] = useState<{ selector: number; fragments: number; head: string; bytes: number; mode: CounterStrakeMode | 'unknown' | null } | null>(null);
   const [remap, setRemap] = useState<string | null>(null);
   const [trace, setTrace] = useState<readonly string[]>([]);
   function record(direction: 'tx' | 'rx', wire: Uint8Array) {
@@ -178,7 +179,7 @@ export function useLiveRead() {
       if (mounted.current) {
         setPage({ selector: result.selector, fragments: result.fragments, bytes: result.bytes.length,
           head: Array.from(result.bytes.slice(0, 32), value => value.toString(16).padStart(2, '0')).join(' '),
-          snap: readSnapState(result.selector, result.bytes) });
+          mode: readCounterStrakeMode(result.selector, result.bytes) });
         setStatus(snapshot ? 'ready' : 'idle');
       }
     } catch (failure) {
@@ -244,31 +245,6 @@ export function useLiveRead() {
       }
     } finally { active.current = null; }
   }
-  async function writeSnap(on: boolean) {
-    if (active.current) return;
-    const controller = new AbortController();
-    active.current = controller;
-    setStatus('reading');
-    setError(null);
-    setRemap(null);
-    const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
-    try {
-      if (!hid) throw new Error('Use desktop Chromium on HTTPS or localhost.');
-      const result = await setOwnedSu68Snap(hid, controller.signal, on, snapshot ?? undefined, { trace: record });
-      controller.signal.throwIfAborted();
-      if (mounted.current) {
-        setRemap(result.applied
-          ? `SNAP is now ${on ? 'on' : 'off'} (page[${result.offset}] = ${result.value}).`
-          : `SNAP was not confirmed: the page changed at ${result.changed.join(', ') || 'no offsets'}. Device state is unchanged from the last read.`);
-        setStatus(snapshot ? 'ready' : 'idle');
-      }
-    } catch (failure) {
-      if (mounted.current) {
-        setError(failure instanceof Error ? failure.message : String(failure));
-        setStatus(snapshot ? 'ready' : 'error');
-      }
-    } finally { active.current = null; }
-  }
   async function writeType(keyIndex: number, kind: 'fn' | 'media', mediaType: number, mediaIndex: number) {
     if (active.current) return;
     const controller = new AbortController();
@@ -285,8 +261,34 @@ export function useLiveRead() {
       if (mounted.current) {
         const label = kind === 'fn' ? 'FN' : 'Media';
         setRemap(result.applied
-          ? `Record ${keyIndex}: ${label} applied (page changed at ${result.changed.join(', ')} to ${result.values.map(v => `0x${v.toString(16)}`).join(', ')}).`
+          ? `Record ${keyIndex}: ${label} applied (page changed at ${result.changed.join(', ')} to ${result.values.map((v: number) => `0x${v.toString(16)}`).join(', ')}).`
           : `Record ${keyIndex}: the page did not confirm ${label} (changed bytes: ${result.changed.join(', ') || 'none'}). Nothing was restored automatically.`);
+        setStatus(snapshot ? 'ready' : 'idle');
+      }
+    } catch (failure) {
+      if (mounted.current) {
+        setError(failure instanceof Error ? failure.message : String(failure));
+        setStatus(snapshot ? 'ready' : 'error');
+      }
+    } finally { active.current = null; }
+  }
+  async function writeMode(mode: CounterStrakeMode) {
+    if (active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setStatus('reading');
+    setError(null);
+    setRemap(null);
+    const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
+    try {
+      if (!hid) throw new Error('Use desktop Chromium on HTTPS or localhost.');
+      const result = await setOwnedSu68Mode(hid, controller.signal, mode, snapshot ?? undefined, { trace: record });
+      controller.signal.throwIfAborted();
+      if (mounted.current) {
+        const label = mode === 'off' ? 'off' : mode === 'snap' ? 'SNAP' : 'WASD DKS';
+        setRemap(result.applied
+          ? `Counter-strafe mode is now ${label} (page changed at ${result.changed.join(', ')}).`
+          : `The mode change was not confirmed: the page changed at ${result.changed.join(', ') || 'no offsets'}. Device state is unchanged from the last read.`);
         setStatus(snapshot ? 'ready' : 'idle');
       }
     } catch (failure) {
@@ -303,5 +305,5 @@ export function useLiveRead() {
   function onRestore() { if (previous && canRestore) void apply(previous.record, true); }
   return { status, error, snapshot, bank, setBank, firmware, pageCrcs, page, remap, trace, recoveryBaseline: recovery?.baseline ?? null,
     restorePosition: canRestore && previous ? { row: previous.record.row, column: previous.record.column } : null,
-    onRead: read, onReadInfo: readInfo, onReadPageCrcs: readPageCrcs, onReadPage: readPage, onWriteRemap: writeRemap, onWriteDks: writeDks, onWriteSnap: writeSnap, onWriteType: writeType, onDisconnect: disconnect, onApply, onRestore, canRestore };
+    onRead: read, onReadInfo: readInfo, onReadPageCrcs: readPageCrcs, onReadPage: readPage, onWriteRemap: writeRemap, onWriteDks: writeDks, onWriteMode: writeMode, onWriteType: writeType, onDisconnect: disconnect, onApply, onRestore, canRestore };
 }

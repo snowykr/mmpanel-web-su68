@@ -29,7 +29,7 @@ type LiveSnapshotProps = {
   setBank: (bank: 1 | 2 | 3) => void;
   firmware: string | null;
   pageCrcs: readonly { opcode: number; crc: number }[] | null;
-  page: { selector: number; fragments: number; head: string; bytes: number; snap: number | null } | null;
+  page: { selector: number; fragments: number; head: string; bytes: number; mode: 'off' | 'wasdDks' | 'snap' | 'unknown' | null } | null;
   remap: string | null;
   trace: readonly string[];
   onReadInfo: () => void;
@@ -37,7 +37,7 @@ type LiveSnapshotProps = {
   onReadPage: (selector: number) => void;
   onWriteRemap: (keyIndex: number, row: number, column: number) => void;
   onWriteDks: (keyIndex: number, row: number | null, column: number, interval: number) => void;
-  onWriteSnap: (on: boolean) => void;
+  onWriteMode: (mode: 'off' | 'wasdDks' | 'snap') => void;
   onWriteType: (keyIndex: number, kind: 'fn' | 'media', mediaType: number, mediaIndex: number) => void;
   onRead: () => void;
   onDisconnect: () => void;
@@ -271,7 +271,7 @@ function LiveKeyEditor({ status, snapshot, recoveryBaseline, restorePosition, on
 
 export function LiveSnapshot({
   status, error, snapshot, recoveryBaseline, restorePosition, bank, setBank, firmware, pageCrcs, page, remap, trace,
-  onRead, onReadInfo, onReadPageCrcs, onReadPage, onWriteRemap, onWriteDks, onWriteSnap, onWriteType, onDisconnect, onApply, onRestore, canRestore,
+  onRead, onReadInfo, onReadPageCrcs, onReadPage, onWriteRemap, onWriteDks, onWriteMode, onWriteType, onDisconnect, onApply, onRestore, canRestore,
 }: LiveSnapshotProps) {
   const titleId = useId();
   const [remapKey, setRemapKey] = useState(0);
@@ -320,8 +320,8 @@ export function LiveSnapshot({
         <p className="status" role="status">{statusText}</p>
         {page && <p className="muted">Page 0x{page.selector.toString(16)}: {page.fragments} fragments, {page.bytes} bytes, first bytes{" "}
           <code className="count">{page.head}</code> (read-only; decoded meaning unknown).</p>}
-        {page?.snap != null && <p className="muted">SNAP from this read:{" "}
-          <code className="count">{page.snap === 0x05 ? 'on' : page.snap === 0x00 ? 'off' : `unknown value 0x${page.snap.toString(16)}`}</code>{" "}
+        {page?.mode != null && <p className="muted">Counter-strafe mode from this read:{" "}
+          <code className="count">{page.mode === 'off' ? 'off' : page.mode === 'snap' ? 'SNAP' : page.mode === 'wasdDks' ? 'WASD DKS' : 'unknown'}</code>{" "}
           (page[{1328}]).</p>}
         {firmware && <p className="muted">Device firmware: <code className="count">{firmware}</code> (read-only query).</p>}
         <div className="muted">
@@ -388,11 +388,13 @@ export function LiveSnapshot({
           (writes page 0x13 and confirms only the values that changed; the exact offsets differ per key, so nothing is computed)
         </div>
         <div className="muted">
-          <span>SNAP</span>{" "}
+          <span>Counter-strafe</span>{" "}
           <button className="quiet" type="button" disabled={status === 'reading'}
-            onClick={() => onWriteSnap(true)}>Turn SNAP on</button>{" "}
+            onClick={() => onWriteMode('off')}>Off</button>{" "}
           <button className="quiet" type="button" disabled={status === 'reading'}
-            onClick={() => onWriteSnap(false)}>Turn SNAP off</button>{" "}
+            onClick={() => onWriteMode('wasdDks')}>WASD DKS</button>{" "}
+          <button className="quiet" type="button" disabled={status === 'reading'}
+            onClick={() => onWriteMode('snap')}>SNAP</button>{" "}
           (one immediate mode frame; page 0x13 must report the new state or nothing is claimed)
         </div>
         {remap && <p className="status" role="status">{remap}</p>}

@@ -83,25 +83,6 @@ export function encodeJ2w68DksClearRecord({ keyIndex }: DksClear) {
   return frameJ2w68Output(logical);
 }
 
-// SNAP (counter-strafe assist) is an immediate global mode, not a per-key
-// record: the stock client sends one bare record that carries only a table
-// selector, with no begin/end wrapper and no payload. Verified on firmware
-// 1.5.7 by replaying the captured frames: table 0x0b moved page[1328] from 0x00
-// to 0x05 and table 0x0a moved it back to 0x00, with no other byte in page 0x13
-// changing. Because the whole payload is zero, the selector itself is the value.
-export const snapOnTable = 0x0b;
-export const snapOffTable = 0x0a;
-export const snapOnValue = 0x05;
-
-export function encodeJ2w68SnapFrame(on: boolean) {
-  const logical = new Uint8Array(20);
-  logical.set([0x08, 0x03, on ? snapOnTable : snapOffTable]);
-  return frameJ2w68Output(logical);
-}
-
-// A SNAP write is confirmed only when page 0x13 changed at exactly one offset
-// and that byte holds the requested state. The offset is discovered from the
-// diff because the packed layout has no address formula.
 // FN and media are two more command types in the same record family, captured
 // from the stock panel in one session and confirmed by replaying each one:
 // type 3 sets only the per-key type byte and carries no serialised payload,
@@ -144,27 +125,70 @@ export function encodeJ2w68MediaRecord({ keyIndex, mediaType, mediaIndex }: Medi
 export function readTypeWrite(before: Uint8Array, after: Uint8Array, expectedValues: number[]) {
   const command = expectedValues[0];
   const expected = [...expectedValues].sort((a, b) => a - b);
-  const values = bodyDiff(before, after).map(index => after[index]).sort((a, b) => a - b);
-  const applied = values.includes(command) && values.every(value => expected.includes(value));
-  return { applied, changed: bodyDiff(before, after), values, expected };
-}
-
-// SNAP's state byte is a fixed position in the live key table. Unlike the packed
-// per-key records, this offset is global and was confirmed by toggling the mode
-// twice, so it is safe to read directly after any page 0x13 read.
-export const snapPageSelector = 0x13;
-export const snapOffset = 1328;
-
-export function readSnapState(selector: number, body: Uint8Array) {
-  if (selector !== snapPageSelector || body.length <= snapOffset) return null;
-  return body[snapOffset];
-}
-
-export function readSnapWrite(before: Uint8Array, after: Uint8Array, on: boolean) {
   const changed = bodyDiff(before, after);
-  const expected = on ? snapOnValue : 0;
-  const offset = changed.length === 1 ? changed[0] : null;
-  return { applied: offset !== null && after[offset] === expected, offset, changed };
+  const values = changed.map(index => after[index]).sort((a, b) => a - b);
+  const applied = values.includes(command) && values.every(value => expected.includes(value));
+  return { applied, changed, values, expected };
+}
+
+// The counter-strafe segment is an immediate global mode, not a per-key record:
+// the stock client sends one bare record that carries only a table selector,
+// with no begin/end wrapper and no payload. The three selectors match the stock
+// command enum — WASD_DKS_ON, WASD_DKS_SNAP_OFF, SNAP_TAB_ON — and each was
+// replayed on firmware 1.5.7 with a page diff:
+//
+//   0x09 sets page[732], page[1328] and page[1372] to 0x04
+//   0x0b sets page[1328] to 0x05
+//   0x0a returns all three to 0x00
+//
+// Because the selector is the whole message, this is the one mode this client
+// can set *and* read back.
+export const modeOffTable = 0x0a;
+export const wasdDksTable = 0x09;
+export const snapOnTable = 0x0b;
+export const modeOffValue = 0x00;
+export const wasdDksValue = 0x04;
+export const snapOnValue = 0x05;
+
+export type CounterStrakeMode = 'off' | 'wasdDks' | 'snap';
+
+export const counterStrakeTables: Record<CounterStrakeMode, number> = {
+  off: modeOffTable, wasdDks: wasdDksTable, snap: snapOnTable,
+};
+
+export const counterStrakeValues: Record<CounterStrakeMode, number> = {
+  off: modeOffValue, wasdDks: wasdDksValue, snap: snapOnValue,
+};
+
+export function encodeJ2w68ModeFrame(mode: CounterStrakeMode) {
+  const logical = new Uint8Array(20);
+  logical.set([0x08, 0x03, counterStrakeTables[mode]]);
+  return frameJ2w68Output(logical);
+}
+
+// A mode write is confirmed by every byte it changed holding the requested
+// value: SNAP touches one byte, WASD DKS touches three, and off zeroes whichever
+// of them the previous mode had set.
+export function readModeWrite(before: Uint8Array, after: Uint8Array, mode: CounterStrakeMode) {
+  const changed = bodyDiff(before, after);
+  const expected = counterStrakeValues[mode];
+  const applied = changed.length > 0 && changed.every(index => after[index] === expected);
+  return { applied, changed, expected };
+}
+
+// The mode byte is a fixed position in the live key table. Unlike the packed
+// per-key records, this offset is global and was confirmed by toggling all three
+// modes, so it is safe to read directly after any page 0x13 read.
+export const modePageSelector = 0x13;
+export const modeOffset = 1328;
+
+export function readCounterStrakeMode(selector: number, body: Uint8Array): CounterStrakeMode | 'unknown' | null {
+  if (selector !== modePageSelector || body.length <= modeOffset) return null;
+  const value = body[modeOffset];
+  if (value === modeOffValue) return 'off';
+  if (value === wasdDksValue) return 'wasdDks';
+  if (value === snapOnValue) return 'snap';
+  return 'unknown';
 }
 
 export function encodeJ2w68DksSession(record: ReturnType<typeof frameJ2w68Output>) {

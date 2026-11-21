@@ -1,5 +1,5 @@
 import { readJ2w68M1, readJ2w68Page, readJ2w68PageCrc, readJ2w68Version, type J2w68Trace, type J2w68Bank } from './read_j2w68.ts';
-import { bodyDiff, dksCommand, fnCommand, mediaCommand, encodeJ2w68DksClearRecord, encodeJ2w68DksRecord, encodeJ2w68DksSession, encodeJ2w68RemapSession, encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68SnapFrame, previousRemapBinding, readDksWrite, readRemapWrite, readSnapWrite, readAssignmentClear, readTypeWrite, remapPageDiff, type DksAssignment, type DksClear, type FnAssignment, type MediaAssignment, type RemapBinding } from './encode_j2w68_remap.ts';
+import { bodyDiff, dksCommand, fnCommand, mediaCommand, encodeJ2w68DksClearRecord, encodeJ2w68DksRecord, encodeJ2w68DksSession, encodeJ2w68RemapSession, encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, previousRemapBinding, readDksWrite, readModeWrite, readRemapWrite, readAssignmentClear, readCounterStrakeMode, readTypeWrite, remapPageDiff, type DksAssignment, type DksClear, type CounterStrakeMode, type FnAssignment, type MediaAssignment, type RemapBinding } from './encode_j2w68_remap.ts';
 import type { J2w68PageCrcOpcode } from './decode_j2w68.ts';
 
 interface OpenHidDevice extends EventTarget {
@@ -216,18 +216,18 @@ export async function writeJ2w68TypeOnOpenHidDevice(
   return { applied: result.applied, kind, page: after.bytes, changed: result.changed, values: result.values };
 }
 
-// SNAP is the only mode this client can both set and read back: the stock
-// client sends one bare table-selector frame, and the device serialises the
-// resulting state into page 0x13. Success is that single byte reaching the
-// requested value; anything else is reported instead of assumed.
-export async function writeJ2w68SnapOnOpenHidDevice(
-  device: OpenHidDevice, on: boolean, signal?: AbortSignal, { trace }: SessionOptions = {},
+// The counter-strafe segment is the one mode this client can both set and read
+// back: the stock client sends one bare table-selector frame, and the device
+// serialises the result into page 0x13. Success is every changed byte holding
+// the requested value; anything else is reported instead of assumed.
+export async function writeJ2w68ModeOnOpenHidDevice(
+  device: OpenHidDevice, mode: CounterStrakeMode, signal?: AbortSignal, { trace }: SessionOptions = {},
 ) {
   const randomTail = () => crypto.getRandomValues(new Uint8Array(19));
   const readPage = () => withReportChannel(device, signal, (transport, session) =>
     readJ2w68Page(transport, remapPageSelector, { signal: session, trace, randomTail }));
   const write = () => withReportChannel(device, signal, async (transport, session) => {
-    const frame = encodeJ2w68SnapFrame(on);
+    const frame = encodeJ2w68ModeFrame(mode);
     trace?.('tx', frame.data);
     await transport.send(frame.reportId, frame.data, session, false);
     // The device answers this frame with a status report. Closing the channel
@@ -239,11 +239,10 @@ export async function writeJ2w68SnapOnOpenHidDevice(
   const before = await readPage();
   await write();
   const after = await readPage();
-  const result = readSnapWrite(before.bytes, after.bytes, on);
+  const result = readModeWrite(before.bytes, after.bytes, mode);
   return {
-    applied: result.applied, on, offset: result.offset,
-    value: result.offset === null ? null : after.bytes[result.offset],
-    page: after.bytes, changed: result.changed,
+    applied: result.applied, mode, changed: result.changed, expected: result.expected,
+    state: readCounterStrakeMode(after.selector, after.bytes), page: after.bytes,
   };
 }
 

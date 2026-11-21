@@ -226,29 +226,21 @@ All three families were replayed from this client and confirmed by readback in t
 
 Key 6 behaves differently from key 5 for the same records — a type-3 write there touched `page[264]` and `page[270]` rather than a type byte at the key-5 offsets — so the families are proven for key 5's slot only. Any client that writes them must discover the effect from the diff and treat an unexpected byte as unconfirmed.
 
-### SNAP is a bare mode frame, verified from this client
+### The counter-strafe modes are bare selector frames
 
-SNAP (counter-strafe assist) is the first advanced-key feature this client can both set **and** read back, because unlike DKS the device serialises its state. The stock client sends a single record with only a table selector and an otherwise zero payload, and no `08 e1`/`08 e2` wrapper:
-
-```
-OUT 08 03 0b 00*17    SNAP on
-OUT 08 03 0a 00*17    SNAP off
-```
-
-Both were captured from the stock panel (SNAP clicked, then OFF) and then replayed from this client's own frames, with page `0x13` read before and after each one:
+The panel's top-left segment is an immediate global mode, not a per-key record: the stock client sends one record that carries only a table selector, with no `08 e1`/`08 e2` wrapper and an otherwise zero payload. The three selectors line up exactly with the stock command enum — `WASD_DKS_ON`, `WASD_DKS_SNAP_OFF`, `SNAP_TAB_ON` — and each was replayed on firmware 1.5.7 with a page diff:
 
 | frame | page `0x13` |
 | --- | --- |
-| `08 03 0b` | `page[1328]` `0x00` → `0x05`, and nothing else changed |
-| `08 03 0a` | `page[1328]` `0x05` → `0x00`, and nothing else changed |
+| `08 03 09 00…` (WASD DKS) | `page[732]`, `page[1328]`, `page[1372]` `0x00` → `0x04` |
+| `08 03 0b 00…` (SNAP) | `page[1328]` → `0x05` |
+| `08 03 0a 00…` (off) | all three → `0x00` |
 
-The selector is the value: because the 17 payload bytes are all zero, the state lives entirely in `d[2]`. That makes SNAP the only mode where a client can verify its own write by readback and report the resulting state instead of inferring it.
+`page[1328]` is therefore the mode byte, with the observed values `0x00` off, `0x04` WASD DKS and `0x05` SNAP, and `0x0a` is the shared off for both modes. Because the selector is the whole message and the result is serialised, this is the one advanced mode this client can set **and** read back; the Studio shows the mode after any page `0x13` read and offers all three through one control.
 
-The stock code names the same family independently: `MMPanel.Keyboard.J2W68.full_key_prog_page_cmd` declares `WASD_DKS_ON`, `WASD_DKS_SNAP_OFF` and `SNAP_TAB_ON` as their own commands rather than as sub-fields of the DKS record, which matches a selector-only frame with no payload.
+Verified from this client in the served Studio page against the real device: `Counter-strafe mode is now WASD DKS (page changed at 732, 1328, 1372)`, then `now SNAP (page changed at 1328)`, then `now off (page changed at 732, 1328, 1372)`, leaving page `0x13` byte-identical to its pre-test content.
 
-Two facts about the stock UI matter for operators. SNAP applies immediately with no save step, so a client that only models saved records will miss it, and the panel's top-left segment indicator stays on DKS while SNAP is active, so the indicator is not state evidence — `page[1328]` is.
-
-The interval and most advanced-key families remain out of reach: a page byte only appears when a family has a serialised field on `0x13`. DKS has one command byte but no trigger; SNAP has its whole state. Nothing else has been observed yet, so tapping a family without its own capture would be guessing.
+Two facts about the stock UI matter for operators. These modes apply immediately with no save step, so a client that only models saved records will miss them, and the panel's segment indicator can stay on DKS while another mode is active, so the indicator is not state evidence — `page[1328]` is.
 
 ### Which selectors answer
 
