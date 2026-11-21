@@ -857,14 +857,17 @@ test('reports exact stock macro records and ordered steps without claiming store
       assignIndex: fixture.assignIndex,
       stepCount: fixture.stepCount,
       opaqueBytes: [0, 1, 0x1e, 0],
+      headerShape: 'measured',
+      recordLogicalHex: fixture.record,
       stepIndexes: fixture.expectedSteps.map(step => step.index),
-      steps: fixture.expectedSteps,
+      steps: fixture.expectedSteps.map((step, index) => ({ ...step, frame: index + 4 })),
       status: 'observed',
     }]);
     assert.deepEqual(capture.macroSequencePages, []);
     const record = capture.reports.find(entry => entry.macroRecord);
     assert.deepEqual(record.macroRecord, {
       assignIndex: fixture.assignIndex, stepCount: fixture.stepCount, opaqueBytes: [0, 1, 0x1e, 0],
+      headerShape: 'measured', recordLogicalHex: fixture.record,
     });
     const firstStep = capture.reports.find(entry => entry.macroStep);
     assert.deepEqual(firstStep.macroStep, {
@@ -873,6 +876,29 @@ test('reports exact stock macro records and ordered steps without claiming store
     assert.equal('bytes' in capture.macros[0], false);
     assert.equal('page' in capture.macros[0], false);
   }
+});
+
+test('retains opaque macro header variants with exact submission and step frames', () => {
+  const [fixture] = macroFixtures;
+  const record = Buffer.from(fixture.recordBytes);
+  record.set([1, 0, 0x34, 0x12], 11);
+  const steps = fixture.stepBytes.flatMap(bytes => [outFrame(bytes), inFrame([4])]);
+  const [variant] = inspectSu68Capture(pcap([...identity(), outFrame(record), ...steps])).macros;
+  assert.deepEqual(variant, {
+    requestFrame: 3,
+    assignIndex: fixture.assignIndex,
+    stepCount: fixture.stepCount,
+    opaqueBytes: [1, 0, 0x34, 0x12],
+    headerShape: 'variant',
+    recordLogicalHex: record.toString('hex'),
+    stepIndexes: fixture.expectedSteps.map(step => step.index),
+    steps: fixture.expectedSteps.map((step, index) => ({ ...step, frame: 4 + 2 * index })),
+    status: 'observed',
+  });
+  const [withoutSteps] = inspectSu68Capture(pcap([...identity(), outFrame(record)])).macros;
+  assert.equal(withoutSteps.headerShape, 'variant');
+  assert.equal(withoutSteps.status, 'partial');
+  assert.deepEqual(withoutSteps.steps, []);
 });
 
 test('rejects macro lookalikes, malformed shapes, and non-target directions', () => {
@@ -894,7 +920,6 @@ test('rejects macro lookalikes, malformed shapes, and non-target directions', ()
     changed(stock.recordBytes, 8, 0x02),            // media type
     changed(stock.recordBytes, 8, 0x03),            // FN type
     changed(stock.recordBytes, 7, 75),              // outside the 5x15 matrix
-    changed(stock.recordBytes, 12, 0x02),           // unknown opaque bytes
     changed(stock.recordBytes, 15, 0x01),           // nonzero trailing byte
   ].map(bytes => outFrame(bytes));
   for (const capture of [

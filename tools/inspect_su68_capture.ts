@@ -172,6 +172,8 @@ interface MacroRecordFacts {
   assignIndex: number;
   stepCount: number;
   opaqueBytes: number[];
+  headerShape: 'measured' | 'variant';
+  recordLogicalHex: string;
 }
 
 interface MacroStepFacts {
@@ -184,20 +186,19 @@ interface MacroStepFacts {
   edge: 'press' | 'release';
 }
 
-interface MacroObservation {
+type CapturedMacroStep = MacroStepFacts & { frame: number };
+
+interface MacroObservation extends MacroRecordFacts {
   requestFrame: number;
-  assignIndex: number;
-  stepCount: number;
-  opaqueBytes: number[];
   stepIndexes: number[];
-  steps: Array<Omit<MacroStepFacts, 'assignIndex' | 'stepCount'>>;
+  steps: Array<Omit<CapturedMacroStep, 'assignIndex' | 'stepCount'>>;
   status: 'observed' | 'partial' | 'invalid';
 }
 
 interface MacroAccumulator {
   record: MacroRecordFacts;
   requestFrame: number;
-  steps: MacroStepFacts[];
+  steps: CapturedMacroStep[];
   invalid: boolean;
 }
 
@@ -303,8 +304,9 @@ function settingsLayerIndexes(logical: Uint8Array) {
 
 // Captured stock macro record: `08 03 01` followed by 17 payload bytes. The
 // step count appears at logical bytes 4 and 9, the assigned key at 7, and the
-// macro type at 8. Logical bytes 11–14 stay opaque: they are not interpreted
-// as Hold or Repeat state, only compared with the captured bytes.
+// macro type at 8. Keep logical bytes 11–14 opaque, but do not discard a
+// structurally matching header just because those bytes differ from stock
+// examples. Report it as a variant, not as a verified toggle encoding.
 const macroRecordOpaqueBytes = Uint8Array.of(0x00, 0x01, 0x1e, 0x00);
 
 function macroRecordFacts(logical: Uint8Array): MacroRecordFacts | null {
@@ -316,9 +318,9 @@ function macroRecordFacts(logical: Uint8Array): MacroRecordFacts | null {
   if (logical[3] !== 0 || logical[5] !== 0 || logical[6] !== 0 || logical[8] !== 0x01 ||
       logical[9] !== stepCount || logical[10] !== 0 || stepCount === 0 ||
       assignIndex >= keyRows * keyColumns ||
-      opaqueBytes.some((byte, i) => byte !== macroRecordOpaqueBytes[i]) ||
       logical.subarray(15).some(byte => byte !== 0)) return null;
-  return { assignIndex, stepCount, opaqueBytes };
+  const headerShape = opaqueBytes.every((byte, i) => byte === macroRecordOpaqueBytes[i]) ? 'measured' : 'variant';
+  return { assignIndex, stepCount, opaqueBytes, headerShape, recordLogicalHex: hex(logical) };
 }
 
 // Captured stock macro step: `08 04 01` with the count repeated at logical
@@ -537,7 +539,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
                 step.index !== openMacro.steps.length) {
               openMacro.invalid = true;
             } else {
-              openMacro.steps.push(step);
+              openMacro.steps.push({ ...step, frame: p.frame });
             }
           }
         } else if (openMacro) {
@@ -727,11 +729,9 @@ export function inspectSu68Capture(bytes: Uint8Array) {
   ).map(summarizeFixedPage);
   const macros: MacroObservation[] = macroAccumulators.map(({ record, requestFrame, steps, invalid }) => ({
     requestFrame,
-    assignIndex: record.assignIndex,
-    stepCount: record.stepCount,
-    opaqueBytes: record.opaqueBytes,
+    ...record,
     stepIndexes: steps.map(step => step.index),
-    steps: steps.map(({ index, delayMs, column, row, edge }) => ({ index, delayMs, column, row, edge })),
+    steps: steps.map(({ frame, index, delayMs, column, row, edge }) => ({ frame, index, delayMs, column, row, edge })),
     status: invalid ? 'invalid' : steps.length !== record.stepCount ? 'partial' : 'observed',
   }));
   const programmingByRequest = new Map(programmingPages.map(page => [page.requestFrame, page]));
