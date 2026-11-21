@@ -26,7 +26,7 @@ export async function verifyLiveKeyEditor(page) {
       restorePosition: null, bank: 1, firmware: null, pageCrcs: null, page: null, remap: null,
       lighting: null, fpsSpeed: null, trace: [], canRestore: false, onApply: () => { applyCalls++; },
     };
-    const render = snapshot => act(() => root.render(React.createElement(LiveSnapshot, { ...props, snapshot })));
+    const render = (snapshot, options = {}) => act(() => root.render(React.createElement(LiveSnapshot, { ...props, snapshot, ...options })));
     const select = () => [...host.querySelectorAll('label')].find(label => label.firstElementChild?.textContent === 'Matrix key').querySelector('select');
     const field = () => [...host.querySelectorAll('label')].find(label => label.firstElementChild?.textContent === 'Fixed press (raw)').querySelector('input');
     const apply = () => [...host.querySelectorAll('button')].find(button => button.textContent === 'Apply key edit');
@@ -60,7 +60,17 @@ export async function verifyLiveKeyEditor(page) {
       const draftBeforeRefresh = capture();
       await render(matrix(220));
       const refreshed = capture();
-      return { initial, draftBeforeGrid, grid, returned, draftBeforeDropdown, dropdown, draftBeforeRefresh, refreshed, applyCalls,
+      const outcomes = [{ row: 2, column: 1, state: 'verified' }, { row: 4, column: 5, state: 'stopped' },
+        { row: 0, column: 0, state: 'skipped' }, { row: 0, column: 1, state: 'not-attempted' }];
+      const batch = { field: 'fixedPress', value: 220, applied: 1, skipped: 1, failure: { message: 'Stopped', outcomes }, readback: null };
+      const readbackRows = () => [...host.querySelectorAll('caption')].find(caption => caption.textContent === 'Partial batch outcomes')
+        .closest('table').tBodies[0].rows;
+      await render(null, { batch, status: 'error' });
+      const unresolved = [...readbackRows()].map(row => row.cells[2].textContent);
+      await render(matrix(220), { batch: { ...batch, readback: { records: outcomes.map((outcome, i) => ({ ...outcome, changedBytes: i === 1 ? 1 : 0 })), outsideChangedBytes: 2 } } });
+      const reconciliation = [...readbackRows()].map(row => [...row.cells].slice(1).map(cell => cell.textContent));
+      const collateral = host.textContent.includes('2 changed byte(s) outside the selected records.');
+      return { initial, draftBeforeGrid, grid, returned, draftBeforeDropdown, dropdown, draftBeforeRefresh, refreshed, unresolved, reconciliation, collateral, applyCalls,
         width: innerWidth, height: innerHeight };
     } finally {
       await act(() => root.unmount());
@@ -71,7 +81,10 @@ export async function verifyLiveKeyEditor(page) {
   assert.deepEqual(result, {
     initial: ['2:1', 180, true], draftBeforeGrid: ['2:1', 190, false], grid: ['4:5', 240, true],
     returned: ['2:1', 180, true], draftBeforeDropdown: ['2:1', 191, false], dropdown: ['4:5', 240, true],
-    draftBeforeRefresh: ['2:1', 192, false], refreshed: ['2:1', 220, true], applyCalls: 0,
+    draftBeforeRefresh: ['2:1', 192, false], refreshed: ['2:1', 220, true],
+    unresolved: Array(4).fill('Not compared'),
+    reconciliation: [['Applied and verified', 'Matches verified edit'], ['Stopped here (edit unverified)', '1 byte(s) differ from pre-batch record'],
+      ['Skipped (already at requested value)', 'Matches pre-batch record'], ['Not attempted', 'Matches pre-batch record']], collateral: true, applyCalls: 0,
     width: 1280, height: 720,
   });
   return result;

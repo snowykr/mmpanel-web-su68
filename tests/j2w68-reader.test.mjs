@@ -913,6 +913,43 @@ test('stops at the first failed hop and leaves the verified prefix without a lat
   assertEditHandles(fixture, 3);
 });
 
+test('reconciles a partial batch only against a fresh original-device active M1 read', async () => {
+  let activeLayer = 0;
+  const { hid, bank, settings, baseline: first } = await editFixture({ activeLayer: () => activeLayer, alterReadback(raw, count) {
+    if (count === 2) raw[1051] ^= 1;
+  } });
+  const signal = new AbortController().signal;
+  bank.writeUInt16LE(editedFixedPress, 2 * 14 + 8); // A selected record skipped before the forward loop.
+  const baseline = await readOwnedSu68Session(hid, signal, first);
+  const positions = [0, 2, 1, 3].map(column => ({ row: 0, column }));
+  let receipt;
+  await assert.rejects(applyOwnedSu68MagneticBatch(hid, baseline, positions,
+    { field: 'fixedPress', value: editedFixedPress }, signal), error => {
+    assert.ok(error instanceof Su68BatchEditError);
+    receipt = error;
+    return true;
+  });
+  const outcomes = positions.map((position, index) => ({ ...position, state: ['verified', 'skipped', 'stopped', 'not-attempted'][index] }));
+  assert.deepEqual(receipt.outcomes, outcomes);
+  assert.equal(receipt.baseline, baseline);
+  assert.equal(receipt.skipped, 1);
+  const current = await readOwnedSu68Session(hid, signal, receipt.baseline);
+  assert.deepEqual(receipt.compareReadback(current), { records: outcomes.map(outcome => ({ ...outcome, changedBytes: 0 })), outsideChangedBytes: 0 });
+  assert.equal(receipt.compareReadback({ ...current }), null, 'a copied snapshot has no device identity');
+  const other = await editFixture();
+  assert.equal(receipt.compareReadback(other.baseline), null);
+  activeLayer = 2;
+  assert.equal(receipt.compareReadback(await readOwnedSu68Session(hid, signal, receipt.baseline)), null);
+  activeLayer = 0;
+  bank[15] ^= 1; // Uninterpreted byte of the failed record.
+  bank[1050] ^= 1; // Uninterpreted trailer outside the selection.
+  const drifted = await readOwnedSu68Session(hid, signal, receipt.baseline);
+  assert.deepEqual(receipt.compareReadback(drifted), {
+    records: outcomes.map(outcome => ({ ...outcome, changedBytes: outcome.state === 'stopped' ? 1 : 0 })), outsideChangedBytes: 1,
+  });
+  assert.equal(settings.length, 3, 'follow-up readback never sends another edit or restoration');
+});
+
 test('preserves a recovery-required failure as the batch cause', async () => {
   const fixture = await editFixture({ alterReadback(raw, settingCount) {
     if (settingCount >= 2) raw[1051] ^= 1;

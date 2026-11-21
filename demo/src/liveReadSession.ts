@@ -1,6 +1,6 @@
 import { readJ2w68M1OnOpenHidDevice, readJ2w68PageCrcOnOpenHidDevice, readJ2w68PageOnOpenHidDevice, readJ2w68VersionOnOpenHidDevice, remapJ2w68BindingOnOpenHidDevice, selectJ2w68LayerOnOpenHidDevice, writeJ2w68BacklightBrightnessOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68FpsSpeedOnOpenHidDevice, writeJ2w68LightingZoneOnOpenHidDevice, writeJ2w68LightOnOpenHidDevice, writeJ2w68ModeOnOpenHidDevice, writeJ2w68TypeOnOpenHidDevice } from '../../tools/read_j2w68_webhid.ts';
 import { lightPageSelector, lightingZonePageSelector, readFpsSpeed, type BacklightBrightness, type CounterStrakeMode, type LightingZone, type DksAssignment, type DksClear, type FnAssignment, type FpsSpeed, type J2w68Layer, type MediaAssignment, type RemapBinding } from '../../tools/encode_j2w68_remap.ts';
-import { j2w68PageCrcOpcodes } from '../../tools/decode_j2w68.ts';
+import { j2w68BankBytes, j2w68MagneticRecordBytes, j2w68PageCrcOpcodes } from '../../tools/decode_j2w68.ts';
 import type { J2w68Bank, J2w68Trace } from '../../tools/read_j2w68.ts';
 import { encodeJ2w68KeyEdit } from '../../tools/encode_j2w68_edit.ts';
 import { writeJ2w68KeyOnOpenHidDevice } from '../../tools/write_j2w68_webhid.ts';
@@ -46,14 +46,45 @@ export type Su68BatchChange =
   | { field: 'fixedPress' | 'rtHead' | 'rtPress' | 'rtRelease'; value: number }
   | { field: 'rtFlag'; value: 0 | 1 };
 
+type BatchOutcome = Su68BatchPosition & { state: 'verified' | 'skipped' | 'stopped' | 'not-attempted' };
+
 export class Su68BatchEditError extends Error {
   readonly applied: readonly Su68BatchPosition[];
   readonly skipped: number;
-  constructor(applied: readonly Su68BatchPosition[], skipped: number, cause: unknown) {
+  readonly baseline: LiveSnapshot;
+  readonly outcomes: readonly BatchOutcome[];
+  #expectedBank: Uint8Array;
+
+  constructor(baseline: LiveSnapshot, lastVerified: LiveSnapshot, outcomes: readonly BatchOutcome[], cause: unknown) {
+    const applied = outcomes.filter(({ state }) => state === 'verified').map(({ row, column }) => ({ row, column }));
+    const skipped = outcomes.filter(({ state }) => state === 'skipped').length;
     super(`SU68 batch edit failed after ${applied.length} completed and ${skipped} skipped edit(s). ${String(cause)}`, { cause });
     this.applied = applied;
     this.skipped = skipped;
+    this.baseline = baseline;
+    this.outcomes = outcomes;
+    this.#expectedBank = lastVerified.rawBank.slice();
     this.name = 'Su68BatchEditError';
+  }
+
+  compareReadback(snapshot: LiveSnapshot) {
+    const device = snapshotDevices.get(this.baseline);
+    if (!device || snapshotDevices.get(snapshot) !== device || snapshot.bank !== 1 || snapshot.activeMagneticLayer !== 0 ||
+        snapshot.rawBank.length !== j2w68BankBytes || this.#expectedBank.length !== j2w68BankBytes) return null;
+    let outsideChangedBytes = 0;
+    for (let i = 0; i < j2w68BankBytes; i++) {
+      if (snapshot.rawBank[i] !== this.#expectedBank[i]) outsideChangedBytes++;
+    }
+    const records = this.outcomes.map(outcome => {
+      const offset = (outcome.row * 15 + outcome.column) * j2w68MagneticRecordBytes;
+      let changedBytes = 0;
+      for (let i = offset; i < offset + j2w68MagneticRecordBytes; i++) {
+        if (snapshot.rawBank[i] !== this.#expectedBank[i]) changedBytes++;
+      }
+      outsideChangedBytes -= changedBytes;
+      return { ...outcome, changedBytes };
+    });
+    return { records, outsideChangedBytes };
   }
 }
 
@@ -625,7 +656,8 @@ export async function applyOwnedSu68MagneticBatch(
     if (!stockMatrixPositions.has(position)) throw new Error(`Matrix position ${position} is not in the stock layout.`);
   }
 
-  const work: Su68BatchPosition[] = [];
+  const work: BatchOutcome[] = [];
+  const outcomes: BatchOutcome[] = [];
   for (const { row, column } of positions) {
     const record = baseline.records.find(r => r.row === row && r.column === column);
     if (!record) throw new Error(`Matrix position ${row},${column} is missing from the snapshot.`);
@@ -633,7 +665,9 @@ export async function applyOwnedSu68MagneticBatch(
       throw new Error(`Matrix position ${row},${column} has an unsupported RT flag.`);
     }
     encodeJ2w68KeyEdit(0, record); // Validate the preimage needed for restoration.
-    if (record[field] !== value) work.push({ row, column });
+    const outcome: BatchOutcome = { row, column, state: record[field] === value ? 'skipped' : 'not-attempted' };
+    outcomes.push(outcome);
+    if (outcome.state !== 'skipped') work.push(outcome);
   }
   const skipped = positions.length - work.length;
   if (work.length === 0) return { snapshot: baseline, applied: [], skipped };
@@ -646,9 +680,11 @@ export async function applyOwnedSu68MagneticBatch(
       if (!record) throw new Error(`Matrix position ${position.row},${position.column} is missing from the verified snapshot.`);
       const result = await applyOwnedSu68Edit(hid, current, { ...record, [field]: value }, signal);
       current = result.snapshot;
-      applied.push(position);
+      position.state = 'verified';
+      applied.push({ row: position.row, column: position.column });
     } catch (failure) {
-      throw new Su68BatchEditError(applied, skipped, failure);
+      position.state = 'stopped';
+      throw new Su68BatchEditError(baseline, current, outcomes, failure);
     }
   }
   return { snapshot: current, applied, skipped };

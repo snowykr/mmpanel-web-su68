@@ -23,6 +23,9 @@ export type LivePageSummary = {
   bindings: ReturnType<typeof readProgrammingBindings>;
 };
 
+type BatchResult = Su68BatchChange & { applied: number; skipped: number; failure: Su68BatchEditError | null };
+export type LiveBatchSummary = BatchResult & { readback: ReturnType<Su68BatchEditError['compareReadback']> };
+
 export function useLiveRead() {
   const [status, setStatus] = useState<'idle' | 'reading' | 'ready' | 'error'>('idle');
   const [error, setError] = useState<string | null>(null);
@@ -51,7 +54,7 @@ export function useLiveRead() {
     if (mounted.current) setTrace(lines => [...lines.slice(-(traceLimit - 1)), line]);
   }
   const [previous, setPrevious] = useState<{ record: MagneticRecord; baseline: LiveSnapshot } | null>(null);
-  const [batch, setBatch] = useState<(Su68BatchChange & { applied: number; skipped: number; failure: string | null }) | null>(null);
+  const [batch, setBatch] = useState<BatchResult | null>(null);
   const [m2SpaceHead, setM2SpaceHead] = useState<{ target: M2SpaceHeadTarget; note: string } | null>(null);
   const [recovery, setRecovery] = useState<Su68RecoveryRequiredError | null>(null);
   const recoveryRef = useRef<Su68RecoveryRequiredError | null>(null);
@@ -95,7 +98,7 @@ export function useLiveRead() {
     active.current?.abort(new DOMException('Session disconnected', 'AbortError'));
     setSnapshot(null);
     setPrevious(null);
-    setBatch(null);
+    setBatch(current => current?.failure ? current : null);
     setM2SpaceHead(null);
     setFirmware(null);
     setPageCrcs(null);
@@ -123,8 +126,8 @@ export function useLiveRead() {
     const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
     try {
       if (!hid) throw new Error('Use desktop Chromium on HTTPS or localhost.');
-      const result = await readOwnedSu68Session(hid, controller.signal, pendingRecovery?.baseline ?? snapshot ?? undefined,
-        { bank, trace: record });
+      const bound = pendingRecovery?.baseline ?? snapshot ?? (bank === 1 ? batch?.failure?.baseline : undefined);
+      const result = await readOwnedSu68Session(hid, controller.signal, bound, { bank, trace: record });
       controller.signal.throwIfAborted();
       if (mounted.current) {
         setSnapshot(result);
@@ -214,7 +217,7 @@ export function useLiveRead() {
       if (mounted.current) {
         setLightingReadback(null);
         if (failure instanceof Su68BatchEditError) {
-          setBatch({ ...change, applied: failure.applied.length, skipped: failure.skipped, failure: failure.message });
+          setBatch({ ...change, applied: failure.applied.length, skipped: failure.skipped, failure });
         }
         const recoveryFailure = failure instanceof Su68BatchEditError && failure.cause instanceof Su68RecoveryRequiredError
           ? failure.cause
@@ -584,7 +587,10 @@ export function useLiveRead() {
   }
   const canRestore = previous !== null && snapshot !== null && !recovery && isSu68SnapshotRestored(snapshot, previous.baseline);
   function onRestore() { if (previous && canRestore) void apply(previous.record, true); }
-  return { status, error, snapshot, batch, m2SpaceHead, bank, setBank, firmware, pageCrcs, page, remap, lighting, fpsSpeed, trace, recoveryBaseline: recovery?.baseline ?? null,
+  const batchSummary: LiveBatchSummary | null = batch && { ...batch,
+    readback: status !== 'reading' && snapshot && batch.failure ? batch.failure.compareReadback(snapshot) : null,
+  };
+  return { status, error, snapshot, batch: batchSummary, m2SpaceHead, bank, setBank, firmware, pageCrcs, page, remap, lighting, fpsSpeed, trace, recoveryBaseline: recovery?.baseline ?? null,
     restorePosition: canRestore && previous ? { row: previous.record.row, column: previous.record.column } : null,
     onRead: read, onReadInfo: readInfo, onReadPageCrcs: readPageCrcs, onReadPage: readPage, onReadLightingZones: readLightingZones, onWriteRemap: writeRemap, onWriteLight: writeLight, onWriteFpsSpeed: writeFpsSpeed, onWriteLightingZone: writeLightingZone, onWriteBacklightBrightness: writeBacklightBrightness, onWriteDks: writeDks, onWriteMode: writeMode, onWriteType: writeType, onDisconnect: disconnect, onApply, onRestore, canRestore, onApplyMagneticBatch: applyMagneticBatch, onWriteM2SpaceHead: writeM2SpaceHead };
 }

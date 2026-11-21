@@ -3,7 +3,7 @@ import { su68Labels, su68Matrix } from './su68Matrix';
 import { lightingZonePageSelector, lightingZones, layerPage, lightEffects, remapPairOffset, type BacklightBrightness, type FpsSpeed, type LightingZone } from '../../tools/encode_j2w68_remap';
 import { advancedAssignmentKeyIndex } from '../../tools/read_j2w68_webhid';
 import { m2SpaceHeadTarget, type M2SpaceHeadTarget, type Su68BatchChange } from './liveReadSession';
-import { su68BatchValueMax, type LivePageSummary } from './useLiveRead';
+import { su68BatchValueMax, type LiveBatchSummary, type LivePageSummary } from './useLiveRead';
 import { compareBankSnapshots, exportSnapshot, readStoredProfile, type BankSnapshot, type SnapshotExport, type StoredProfile } from './snapshotProfile';
 
 const rawFields = [
@@ -28,7 +28,7 @@ type LiveSnapshotProps = {
   error: string | null;
   snapshot: Snapshot | null;
   recoveryBaseline: Snapshot | null;
-  batch: (Su68BatchChange & { applied: number; skipped: number; failure: string | null }) | null;
+  batch: LiveBatchSummary | null;
   m2SpaceHead: { target: M2SpaceHeadTarget; note: string } | null;
   restorePosition: MatrixPosition | null;
   bank: 1 | 2 | 3;
@@ -358,6 +358,39 @@ function batchFieldLabel(field: Su68BatchChange['field']) {
   return field === 'fixedPress' ? label.toLowerCase() : label;
 }
 
+const batchOutcomeLabels = {
+  verified: 'Applied and verified',
+  skipped: 'Skipped (already at requested value)',
+  stopped: 'Stopped here (edit unverified)',
+  'not-attempted': 'Not attempted',
+} as const;
+
+function BatchReadback({ failure, readback }: LiveBatchSummary) {
+  if (!failure) return null;
+  const expectedBankMatches = readback && readback.outsideChangedBytes === 0 && readback.records.every(record => record.changedBytes === 0);
+  return (
+    <div>
+      <p className="muted">{!readback ? 'Read active M1 on the original device to compare the complete bank.'
+        : expectedBankMatches ? 'Current bank matches the expected bytes after the verified edits.'
+          : `Current bank differs from the expected bytes after the verified edits. ${readback.outsideChangedBytes} changed byte(s) outside the selected records.`}</p>
+      <div className="key-scroll">
+        <table>
+          <caption>Partial batch outcomes</caption>
+          <thead><tr><th scope="col">Key</th><th scope="col">Transaction</th><th scope="col">Current readback</th></tr></thead>
+          <tbody>{failure.outcomes.map(({ row, column, state }, index) => {
+            const count = readback?.records[index].changedBytes;
+            const expected = state === 'verified' ? 'verified edit' : 'pre-batch record';
+            return <tr key={positionId({ row, column })}>
+              <th scope="row">{su68Labels[row][column]} ({row}, {column})</th><td>{batchOutcomeLabels[state]}</td>
+              <td>{count === undefined ? 'Not compared' : count === 0 ? `Matches ${expected}` : `${count} byte(s) differ from ${expected}`}</td>
+            </tr>;
+          })}</tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 function LiveMagneticBatch({ status, snapshot, recoveryBaseline, batch, onApplyMagneticBatch }: Pick<LiveSnapshotProps, 'status' | 'snapshot' | 'recoveryBaseline' | 'batch' | 'onApplyMagneticBatch'>) {
   const [selection, setSelection] = useState<ReadonlySet<string>>(() => new Set());
   const [field, setField] = useState<Su68BatchChange['field']>('fixedPress');
@@ -450,8 +483,9 @@ function LiveMagneticBatch({ status, snapshot, recoveryBaseline, batch, onApplyM
         </div>
         <p className="muted">Unlabelled stock-layout positions and records whose RT flag is outside 0/1 are not selectable. Applied and skipped counts use the core batch result; skipped records already held the requested value.</p>
         {batch && <p className="status" role={batch.failure ? 'alert' : 'status'}>
-          Last batch at {lastBatchFieldLabel} {batch.value}: {batch.applied} applied, {batch.skipped} skipped (already at that value).{batch.failure ? ` ${batch.failure}` : ''}
+          Last batch at {lastBatchFieldLabel} {batch.value}: {batch.applied} applied, {batch.skipped} skipped (already at that value).{batch.failure ? ` ${batch.failure.message}` : ''}
         </p>}
+        {batch?.failure && <BatchReadback {...batch} />}
       </div>
     </details>
   );
