@@ -64,6 +64,19 @@ modes, host requests, or revisions. The keyboard collection was absent from
 the recorded WebHID chooser result below; the bitmap was observed by USBPcap,
 not by this WebHID client.
 
+A separate offline scan checked both vendor endpoint pairs after each matched normal-mode device descriptor in six attributed USBPcap captures. It counted complete, data-bearing interrupt OUT submissions and IN completions at the SU68 bus/address; zero-length completions and control transfers are excluded.
+
+| Capture | `MI_02` OUT / IN (`0x03` / `0x83`) | `MI_03` OUT / IN (`0x04` / `0x84`) |
+| --- | ---: | ---: |
+| `prog-current-baseline.pcap` | 1258 / 1254 | 0 / 0 |
+| `settings-stock-navigation.pcap` | 185 / 167 | 0 / 0 |
+| `fps-speed-stock-drag.pcap` | 206 / 186 | 0 / 0 |
+| `zones-stock-matrix.pcap` | 217 / 167 | 0 / 0 |
+| `m1-rt-threshold-studio-roundtrip.pcap` | 4205 / 4003 | 0 / 0 |
+| `m3-space-rt-navigation.pcap` | 740 / 698 | 0 / 0 |
+
+This extends the absence of observed `MI_03` data to these specific stock settings, lighting, layer-navigation and Studio read/write intervals. None is a monitor-mode or `MI_03` command test. The interface remains unidentified, and no report was sent to it.
+
 ## Browser observations
 
 On 2026-11-20, the user selected `SU68` in the WebHID chooser in Ego Browser (Chromium 156, as reported by its user agent) on macOS. The localhost probe received three `HIDDevice` objects with VID/PID `2233:0061`; `navigator.hid.getDevices()` independently confirmed their metadata after the grant.
