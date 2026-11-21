@@ -102,6 +102,10 @@ type MacroSequenceSelector = keyof typeof macroSequenceLayers;
 const macroSequenceBufferBytes = 24_576;
 const keyRows = 5;
 const keyColumns = 15;
+const programmingRecordBytes = 64;
+const programmingHeaderBytes = 8;
+const macroStepCountOffset = 20;
+const macroSequenceBytesPerStep = 7;
 
 interface FragmentExchange {
   requestFrame: number;
@@ -146,6 +150,7 @@ interface MacroSequenceExchange {
   requestFrame: number;
   requestLogicalHex: string;
   precedingDescriptorRequestFrame: number | null;
+  interveningBarrier: boolean;
   fragments: MacroSequenceFragment[];
   invalid: boolean;
 }
@@ -216,6 +221,46 @@ function isMacroSequenceSelector(selector: number): selector is MacroSequenceSel
 
 function isCompleteMacroSequence(exchange: MacroSequenceExchange): boolean {
   return !exchange.invalid && exchange.fragments.length === exchange.fragments[0]?.total;
+}
+
+interface MacroDescriptorRecord {
+  recordIndex: number;
+  stepCount: number;
+}
+
+function layer1DescriptorRecords(candidate: Uint8Array, allStepCount: number): MacroDescriptorRecord[] | null {
+  const view = new DataView(candidate.buffer, candidate.byteOffset, candidate.byteLength);
+  const records: MacroDescriptorRecord[] = [];
+  let total = 0;
+  for (let recordIndex = 0; recordIndex < keyRows * keyColumns; recordIndex++) {
+    const offset = programmingHeaderBytes + recordIndex * programmingRecordBytes;
+    if (view.getUint8(offset) !== 1) continue;
+    const stepCount = view.getUint16(offset + macroStepCountOffset, true);
+    total += stepCount;
+    records.push({ recordIndex, stepCount });
+  }
+  return total === allStepCount ? records : null;
+}
+
+// Pinned HidRcvProc Layer-1 branch (0x0600623b). Each key consumes six
+// consecutive field arrays. Preserve raw values; there is no positive device
+// fixture that verifies their meanings, coordinate numbering, or timing units.
+function decodeLayer1HostCandidate(sequenceHex: string, allStepCount: number, records: MacroDescriptorRecord[]) {
+  if (sequenceHex.length !== allStepCount * macroSequenceBytesPerStep * 2) return null;
+  const byte = (offset: number) => Number.parseInt(sequenceHex.slice(offset * 2, offset * 2 + 2), 16);
+  let base = 0;
+  return records.map(({ recordIndex, stepCount }) => {
+    const steps = Array.from({ length: stepCount }, (_, i) => ({
+      interval: byte(base + 2 * i) | (byte(base + 2 * i + 1) << 8),
+      type: byte(base + 2 * stepCount + i),
+      keyColumn: byte(base + 3 * stepCount + i),
+      keyRow: byte(base + 4 * stepCount + i),
+      mouseButton: byte(base + 5 * stepCount + i),
+      status: byte(base + 6 * stepCount + i),
+    }));
+    base += macroSequenceBytesPerStep * stepCount;
+    return { recordIndex, steps };
+  });
 }
 
 function hex(bytes: Uint8Array): string {
@@ -523,7 +568,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
               ? descriptor.requestFrame : null;
             const exchange: MacroSequenceExchange = {
               selector, layer, requestFrame: p.frame, requestLogicalHex: hex(logical),
-              precedingDescriptorRequestFrame, fragments: [], invalid: overlaps,
+              precedingDescriptorRequestFrame, interveningBarrier: false, fragments: [], invalid: overlaps,
             };
             macroSequenceExchanges.push(exchange);
             pendingMacroSequences.set(selector, exchange);
@@ -545,6 +590,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
                 pendingSequence.invalid = true;
                 ignored.push({ frame: p.frame, reason: 'Invalid, duplicate, or out-of-order macro sequence fragment' });
               }
+              pendingSequence.interveningBarrier ||= lastDescriptorBarrier > pendingSequence.requestFrame;
               pendingSequence.fragments.push({ frame: p.frame, index, total, advertisedLength, logicalHex: hex(logical) });
             }
           }
@@ -564,6 +610,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
   const programmingExchanges = pageExchanges.filter(
     (exchange): exchange is PageExchange<ProgrammingPageSelector> => programmingPageSelector(exchange.selector) !== null,
   );
+  const layer1RecordsByRequest = new Map<number, MacroDescriptorRecord[]>();
   const programmingPages = programmingExchanges.map(({ selector, requestFrame, fragments, indexes, invalid, total, advertisedLength }) => {
     const status = invalid ? 'invalid'
       : total !== programmingPageFragmentCount ? 'unknown'
@@ -591,11 +638,17 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     for (let key = 0; key < keyRows * keyColumns; key++) {
       const row = Math.floor(key / keyColumns) + 1;
       const column = key % keyColumns;
-      if (candidate[key * 64 + 17] === row && candidate[key * 64 + 18] === column) coordinateMatches++;
+      const offset = key * programmingRecordBytes;
+      if (candidate[offset + 17] === row && candidate[offset + 18] === column) coordinateMatches++;
     }
     // Stock HidRcvProc reads the LE16 descriptor count at logical reply bytes
     // 12–13 (candidate bytes 4–5). This does not establish an inbound step stream.
     const descriptorAllStepCount = candidate[4] | (candidate[5] << 8);
+    if (selector === 0x02 && descriptorAllStepCount > 0 &&
+        descriptorAllStepCount * macroSequenceBytesPerStep <= macroSequenceBufferBytes) {
+      const records = layer1DescriptorRecords(candidate, descriptorAllStepCount);
+      if (records) layer1RecordsByRequest.set(requestFrame, records);
+    }
     return {
       selector, requestFrame, fragmentIndexes: [...indexes].sort((a, b) => a - b), status,
       projectedBytes: fragments.reduce((sum, payload) => sum + payload[7], 0),
@@ -622,10 +675,10 @@ export function inspectSu68Capture(bytes: Uint8Array) {
   }));
   const programmingByRequest = new Map(programmingPages.map(page => [page.requestFrame, page]));
   const macroSequencePages = macroSequenceExchanges.map(exchange => {
-    const { invalid, fragments, precedingDescriptorRequestFrame, ...request } = exchange;
+    const { invalid, fragments, precedingDescriptorRequestFrame, interveningBarrier, ...request } = exchange;
     const descriptor = !invalid && precedingDescriptorRequestFrame !== null
       ? programmingByRequest.get(precedingDescriptorRequestFrame) : undefined;
-    const precedingDescriptor = descriptor?.status === 'complete' ? {
+    const precedingDescriptor = descriptor?.status === 'complete' && descriptor.descriptorAllStepCount !== null ? {
       selector: descriptor.selector, requestFrame: descriptor.requestFrame, allStepCount: descriptor.descriptorAllStepCount,
     } : null;
     const status = invalid ? 'invalid'
@@ -638,7 +691,10 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       const length = index === total ? advertisedLength : pageCandidateFragmentBytes;
       return logicalHex.slice(8 * 2, (8 + length) * 2);
     }).join('') : null;
-    return { ...request, precedingDescriptor, fragments, status, candidateFullHex };
+    const records = precedingDescriptor && layer1RecordsByRequest.get(precedingDescriptor.requestFrame);
+    const layer1HostCandidate = !interveningBarrier && candidateFullHex !== null && precedingDescriptor && records
+      ? decodeLayer1HostCandidate(candidateFullHex, precedingDescriptor.allStepCount, records) : null;
+    return { ...request, precedingDescriptor, fragments, status, candidateFullHex, layer1HostCandidate };
   });
   return { device, reports, banks, deviceConfigPages, settingsWrites, programmingPages, lightingPages, lightingWrites, comboPages, comboWrites, macroSequencePages, macros, ignored };
 }

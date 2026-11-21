@@ -541,7 +541,7 @@ test('retains exact macro sequence requests and replies independently for all Pr
       { frame: i + 6, index: 1, total: 2, advertisedLength: 3, logicalHex: firstHex(selector) },
       { frame: i + 9, index: 2, total: 2, advertisedLength: 2, logicalHex: finalHex(selector) },
     ],
-    status: 'complete', candidateFullHex: '0102030405060708090a0b0ce1e2',
+    status: 'complete', candidateFullHex: '0102030405060708090a0b0ce1e2', layer1HostCandidate: null,
   })));
   const names = selectors.map((_, i) => `KEY_M${i + 1}_SEQ_INIT`);
   assert.deepEqual(capture.reports.map(entry => entry.name), [...names, ...names, ...names]);
@@ -595,6 +595,57 @@ test('does not link a stale, incomplete, or contradicted macro descriptor', () =
     const [page] = inspectSu68Capture(pcap([...identity(), ...frames])).macroSequencePages;
     assert.equal(page.precedingDescriptor, null);
   }
+});
+
+test('decodes field-wise layer-one macro data only from an exact write-free capture pair', () => {
+  const descriptor = (count, selector = 0x02) => {
+    const candidate = Buffer.alloc(4808);
+    candidate.writeUInt16LE(count, 4);
+    candidate[328] = 1;
+    candidate.writeUInt16LE(2, 348);
+    candidate[1992] = 1;
+    candidate.writeUInt16LE(1, 2012);
+    // A stale step value in a non-macro record does not advance the cursor.
+    candidate.writeUInt16LE(0x1234, 412);
+    return [pageRequest(selector), ...pageFragments(selector, candidate)];
+  };
+  const sequence = Buffer.from('3412cdab0102030405060708090aefbe0b0c0d0e0f', 'hex');
+  const reply = (selector, bytes) => [
+    pageFragment(selector, 1, bytes.subarray(0, 12), { total: 2, length: 12 }),
+    pageFragment(selector, 2, bytes.subarray(12), { total: 2, length: bytes.length - 12 }),
+  ];
+  const read = (frames) => inspectSu68Capture(pcap([...identity(), ...frames])).macroSequencePages[0];
+  const request = pageRequest(0x03);
+  const parts = reply(0x03, sequence);
+  const base = descriptor(3);
+  const complete = read([...base, request, ...parts, outFrame(settingsShape)]);
+  assert.deepEqual(complete.layer1HostCandidate, [
+    { recordIndex: 5, steps: [
+      { interval: 0x1234, type: 1, keyColumn: 3, keyRow: 5, mouseButton: 7, status: 9 },
+      { interval: 0xabcd, type: 2, keyColumn: 4, keyRow: 6, mouseButton: 8, status: 10 },
+    ] },
+    { recordIndex: 31, steps: [
+      { interval: 0xbeef, type: 11, keyColumn: 12, keyRow: 13, mouseButton: 14, status: 15 },
+    ] },
+  ]);
+  assert.equal(complete.candidateFullHex, sequence.toString('hex'));
+
+  for (const frames of [
+    [request, ...parts],
+    [...descriptor(0), request, ...parts],
+    [...descriptor(4), request, ...parts],
+    [...base, request, outFrame(settingsShape), ...parts],
+    [...base, request, parts[0], outFrame(Buffer.of(0xff)), parts[1]],
+    [...base, request, ...reply(0x03, sequence.subarray(0, -1))],
+    [...base, request, ...reply(0x03, Buffer.concat([sequence, Buffer.of(0xff)]))],
+    [...descriptor(3, 0x04), pageRequest(0x05), ...reply(0x05, sequence)],
+  ]) {
+    const result = read(frames);
+    assert.equal(result.status, 'complete');
+    assert.notEqual(result.candidateFullHex, null);
+    assert.equal(result.layer1HostCandidate, null);
+  }
+  assert.equal(read([...base, request, parts[0]]).layer1HostCandidate, null);
 });
 
 test('distinguishes no macro sequence reply, missing indexes, and contradictory framing', () => {

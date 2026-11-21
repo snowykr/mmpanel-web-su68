@@ -158,6 +158,8 @@ EQ style, speed, mode and direction have task-marking setters; EQ gain setters u
 
 For selector `0x06` (`MB_INIT`), `HidRcvProc` (`0x0600623b`, case 6 at `IL_33ff`) copies into `mixButtom` at `12 × (index − 1)`. It copies 12 bytes in nonfinal fragments (`IL_b4db`–`IL_b4e6`) and the advertised length in the last (`IL_6e0e`–`IL_6e1c`). The recovered 218-byte layout places Ripple's ten-byte record at 68; projected offsets 12–13 therefore map to full offsets 72–73, candidate Ripple green/blue bytes. This is a static location and not isolated color-write or rollback evidence.
 
+The sequential `mix_buttom` record (`0x02000dd7`) has an eight-byte prefix: one mode byte, one `mb_associate` byte, and the six-byte `mb_eq` record. The following `mb_light` records (`0x02000dd8`) each have six bytes before the two `UInt16` speed fields, for ten bytes per preset. `gradient` (`0x040060e9`) is third, after `normally` and `breath`: its candidate full record starts at `0x06[28]`, with `speed1` (`0x04006102`) at `[34..36)`. The stock Gradient preset submission in `fx1-e33.pcap` (SHA-256 prefix `4779c09a874e0ae0`, frame 27705) carries `10 27` at logical bytes 4–5. All 73 complete preset reads in the audited corpus carried `10 27` at `[34..36)`, but none had Gradient active. The stock submission and stable inactive baseline support the field location; they do not demonstrate an isolated speed change or restoration on hardware.
+
 FPS speed is a separate parameter verified for the exact raw pair `10000 ↔ 10426` on the measured active-preset image. In the pinned layout, `view/keyboard/j2w68/mixbuttom/mb_fpsview.baml` (SHA-256 prefix `cdc7f51fb930782c`) binds its slider to `FpsSpeed` and sets `Minimum=6000`, `Maximum=14000`, and `SmallChange=1`. These are host UI limits, not verified firmware bounds. The setter (`0x06005f4f`) compares and stores `fps.speed1` (`IL_007f`–`IL_0085`, `IL_00d7`–`IL_00d9`) and increments `newTaskID` (`IL_0049`–`IL_0050`). The worker (`0x06005f57`) writes `08 05 16` and serializes speed little-endian at logical offsets 4 and 5 (`IL_050d`–`IL_051a`, `IL_0180`–`IL_018f`). The corresponding storage offsets are `0x06[204..206)`. The [stock slider capture and native reversal](PROTOCOL.md#isolated-fps-speed-on-the-active-preset) isolated exactly those two bytes (`10 27 ↔ ba 28`) on complete page reads. That trial does not verify firmware bounds or physical animation timing.
 
 ### Magnetic RT open, save, and reset
@@ -176,7 +178,20 @@ The stock J2W68 `HidRcvProc` (`0x0600623b`) handles Programming descriptor selec
 
 Stock startup can skip acquiring a descriptor entirely. Its earlier token switch (`IL_1eae`) routes `0xc1`, `0xc2`, and `0xc6` through the cache comparison helper `0x0600623d`, which can deserialize the saved host model instead of acquiring the descriptor. For example, the layer-2 cache decision at `IL_bb19`–`IL_bb25` either proceeds to the next token `0xc6` at `IL_4782`–`IL_478e` or sets `IsFirstLoad` at `IL_7263`–`IL_7275` and queues `0x04` at `IL_53e4`–`IL_53eb`. This host shortcut does not explain a zero count in a complete hardware descriptor and does not establish a firmware token prerequisite.
 
-After sequence acquisition, the layer-1 consumer checks `key.mode == 1` (`IL_bb05`–`IL_bb14`) and allocates the interval array from `prog.step` (`IL_7b8f`–`IL_7bcc`). It reads ordered LE16 intervals (`IL_4923`–`IL_4942`, cursor increment `IL_2dd8`–`IL_2ddc`) and populates separate type, column, row, mouse button and status fields. This is a receive-side layout candidate, not the layout of the outgoing `08 04` reports. No captured nonempty sequence verifies it.
+The layer-1 descriptor's 4,808-byte candidate image fits an eight-byte header (`crc_value` and `all_step` in `full_key_prog_t`, `0x02000dea`) followed by the 75 sequential 64-byte `key_t` records (`0x02000de6`). `key_t` begins with `mode` (`0x0400614e`); the two leading bytes, two-byte media record, four-byte layer record and 12-byte modifier record place `prog_key_t.step` (`0x0400613c`, `UInt16`) at record offset 20. The receiver copies it to `prog_key.step` at `IL_19a1`–`IL_19d8`. These offsets refer to the full image, not the 3,208-byte projection.
+
+The traced layer-1 sequence path initializes a single buffer cursor to zero (`IL_2c39`–`IL_2c3a`), traverses the 5×15 table in row-major order, and skips records whose `mode` is not `1` (`IL_bb05`–`IL_bb14`). Each eligible record with `N = prog.step` consumes six contiguous arrays, not interleaved seven-byte tuples:
+
+| Field | Offset of step `i` from the record's sequence base | Read instructions |
+| --- | --- | --- |
+| Interval, LE16 | `2i` | `IL_4923`–`IL_4942` |
+| Type | `2N + i` | `IL_9c27`–`IL_9c37` |
+| Column | `3N + i` | `IL_bb63`–`IL_bb73` |
+| Row | `4N + i` | `IL_62ab`–`IL_62bb` |
+| Mouse button | `5N + i` | `IL_84a6`–`IL_84b6` |
+| Status | `6N + i` | `IL_5de2`–`IL_5df2` |
+
+Each read loops to its own `i < prog.step` condition before the next field initializes its index. For example, case 249 advances the cursor by two (`IL_2dd8`–`IL_2ddc`), then the interval loop returns to `IL_9700`. On exhaustion `IL_4dcd`–`IL_4dd9` enters the type pass at `IL_31a0`. The column, row, button and status passes start at `IL_36f1`, `IL_7d64`, `IL_8adc` and `IL_5bbf`; after status, `IL_50e2`–`IL_50e4` reaches the next key without resetting the cursor. The path consumes `7N` bytes per eligible key. It follows the `0x06006249=true` and `0x0600624a=false` edges where these predicates are called; it does not resolve every obfuscated exit. No captured nonempty reply verifies this receive layout, its raw values' meanings or units, whether the reply has trailing bytes, or the behavior of layers 2 and 3. The outgoing `08 04` reports have a different layout.
 
 The `0x08` branch instead handles `ME_INIT` (enum field `0x04005efd`): `IL_4098`–`IL_40b0` addresses `mix_enter_t.key`, and `IL_40f7`–`IL_40fc` projects per-key mode into `mixEnter`. The host structure's 12-byte header and 75 eight-byte entries match the observed 612-byte response length. This does not make `0x08` a macro sequence page or verify every MixEnter field in hardware.
 
