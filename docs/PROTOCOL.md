@@ -294,7 +294,19 @@ The panel listed the six steps as `1`, `94 A`, `2345 B`, `156 B` (and, below the
 
 Saving that list changed four things on layer 1's page: `page 0x02[220]` became `0x01` (the type byte for this family, alongside `0x02` media, `0x03` FN and `0x04` DKS), `page 0x02[232]` became the target key, and `page 0x02[240..256)` received four 4-byte groups — `e0 35 00 20`, `f0 35 00 20`, `10 36 00 20`, `20 36 00 20`. Those groups are not the step data: none of `94`, `2345`, `2597` or `156` appears anywhere in the page.
 
-Replaying the seven frames from this client does not work. Sent bare, sent inside `08 e1`/`08 e2`, and paced 80 ms apart, every frame came back with no reply and the page diff was empty, while the same probe sends the remap, FN, media and rapid-trigger families successfully. The macro write needs context this client does not produce, and even a successful write would not be verifiable from page `0x02`, so the family stays documentation; the probe grew a `RunBare` entry point so the attempt is repeatable instead of folklore.
+Replaying only the record and step frames from this client gets no reply and changes nothing. The missing piece turned out to be the transaction's bookends: the panel opens a program session with a bare `08 e1` and `08 e2` pair, then sends the record and the steps, then reads the layer's checksum, then closes with `08 e2 ff`. With those bookends the same frames do land, and the page proves it:
+
+| frame set | page `0x02` |
+| --- | --- |
+| `08 e1`, `08 e2`, record, two steps, `08 c1 00`, `08 e2 ff` | `[4]` `0x00`→`0x02`, `[348]` `0x00`→`0x01`, `[360]` `0x00`→`0x02`, four words in the block at `[368..384)` |
+
+Pressing the assigned key afterwards typed the macro, so the write is real in behaviour as well as in the page. Clearing uses the same bookends and a `08 03 02` record with `d[4]` set to the assigned key: that turned `[4]` back to `0x00`, `[348]` back to `0x00` and `[360]` back to `0x00`.
+
+The step frame's key fields are the panel's own matrix coordinates, not HID usages: bytes 17 and 18 are the typed key's column and row **plus one**, which the three recorded letters confirm — `A` is row 3 column 1, `B` is row 4 column 5, `C` is row 4 column 3, and the captured frames carry exactly `(03, 01)`, `(04, 05)` and `(04, 03)`.
+
+What is still unmapped is the record's assigned-key byte (`d[4]`), and it is the reason no writer ships. The two keys exercised from the panel carry `5` and `8`, which are also their zero-based positions on the number row, so the byte cannot be distinguished between "matrix index", "column" and "key number" yet. Sending an unvalidated value is not harmless: a record with `d[4] = 0x1f` wrote a macro block near the end of the page and flipped `page[1328]`, the counter-strafe state byte, until the matching clear put it back. A writer would therefore need the exact assigned-key table before it could be trusted with a real key.
+
+A reset or a clear leaves the block bytes behind — `[240..256)` after the first macro, `[368..384)` after the second — which is why a cleared key is not byte-identical to a key that never had a macro. Only the type byte and the key field return to zero.
 
 The first capture of this family had one weakness: the steps were produced by clicking the panel's own on-screen keys, so they could not show how a physically pressed key is encoded. The second capture closes that — every step in it came from a real key press on the keyboard, and the physical presses appear in the same capture as `0x01` report traffic from the device — and the three keys differ only in byte 17.
 
@@ -333,7 +345,7 @@ A preset's parameters are not modelled yet, so a write applies the parameters th
 
 ### Key Range writes per-key rapid-trigger thresholds to page `0x19`
 
-The sidebar's `Key Range` view is the panel's rapid-trigger editor, not a bulk remap. Selecting a key paints two badges on it — a green press threshold above and a red release threshold below — and the `RT` button opens a panel with `Head`, `Trig` and `Release` sliders, a note reading `When the top is 0, it is in full RT mode`, and a separate `Apply to all, and restart.` control that restarts the keyboard. Only the per-key save was exercised here; the restart path is out of scope.
+The sidebar's `Key Range` view is the panel's rapid-trigger editor, not a bulk remap. Selecting a key paints two badges on it — a green badge above the key label and a red one below — and the `RT` button opens a panel with `Head`, `Trig` and `Release` sliders, a note reading `When the top is 0, it is in full RT mode`, and a separate `Apply to all, and restart.` control that restarts the keyboard. The operator checked the colours against the sliders: **green is the release depth and red is the trigger depth**, so the badge above the key is release and the badge below is trigger; `Head` is the initial press depth the panel shows separately. Only the per-key save was exercised here; the restart path is out of scope.
 
 Saving that panel sends one bare frame:
 
