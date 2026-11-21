@@ -310,6 +310,16 @@ That index is why no writer ships. A record for key 31 wrote a macro block that 
 
 A reset or a clear leaves the block bytes behind — `[240..256)` after the first macro, `[368..384)` after the second — which is why a cleared key is not byte-identical to a key that never had a macro. Only the type byte and the key field return to zero.
 
+### Macro repeat is panel-local and never reaches the device
+
+A macro written this way repeats without end while the key is held, and the panel offers two toggles for that — `press hold` and `press repeat` — so the repeat looked like a frame we had not found. It is not.
+
+Clicking either toggle sends **no frame at all**. In a capture of one panel session, all 179 configuration frames arrive in the first three seconds as the panel synchronises, then nothing is written until the panel closes with `08 e2 ff` at 28 s, even though both toggles were clicked four times in between.
+
+The value is not carried inside the macro either. A macro recorded and saved with `press repeat` off produced a record byte-identical to one saved with it on — `08 03 01 00 04 00 00 07 01 04 00 00 01 1e …`, same `01 1e` at bytes 12 and 13, same step frames. Only the step count and delays differed, because they describe different keys.
+
+So the toggle is a panel-side preference with no protocol representation on this firmware. A client can neither read it nor change it, and the device repeats macros by default. That is the second reason the macro family stays documentation: writing one is possible, but writing one that plays a single time is not.
+
 The first capture of this family had one weakness: the steps were produced by clicking the panel's own on-screen keys, so they could not show how a physically pressed key is encoded. The second capture closes that — every step in it came from a real key press on the keyboard, and the physical presses appear in the same capture as `0x01` report traffic from the device — and the three keys differ only in byte 17.
 
 ### The backlight preset is one bare frame
