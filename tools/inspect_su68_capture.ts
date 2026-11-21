@@ -83,14 +83,130 @@ function identify(bytes: Uint8Array) {
   return targets[0];
 }
 
-interface BankExchange {
-  bank: Bank;
+const programmingPageSelectors = [0x02, 0x04, 0x13] as const;
+type ProgrammingPageSelector = typeof programmingPageSelectors[number];
+const programmingPageFragmentCount = 401;
+const programmingPageAdvertisedBytes = 8;
+const programmingPageCandidateFragmentBytes = 12;
+const programmingPageFinalBytes = 8;
+const keyRows = 5;
+const keyColumns = 15;
+
+interface FragmentExchange {
   requestFrame: number;
   fragments: Uint8Array[];
   indexes: Set<number>;
   handCountAtLastFragment: number;
   gapsWithOneHand: number;
   invalid: boolean;
+  total: number | null;
+  advertisedLength: number | null;
+}
+
+interface BankExchange extends FragmentExchange { bank: Bank }
+interface ProgrammingPageExchange extends FragmentExchange { selector: ProgrammingPageSelector }
+
+interface MacroRecordFacts {
+  assignIndex: number;
+  stepCount: number;
+  opaqueBytes: number[];
+}
+
+interface MacroStepFacts {
+  assignIndex: number;
+  stepCount: number;
+  index: number;
+  delayMs: number;
+  column: number;
+  row: number;
+  edge: 'press' | 'release';
+}
+
+interface MacroObservation {
+  requestFrame: number;
+  assignIndex: number;
+  stepCount: number;
+  opaqueBytes: number[];
+  stepIndexes: number[];
+  steps: Array<Omit<MacroStepFacts, 'assignIndex' | 'stepCount'>>;
+  status: 'observed' | 'partial' | 'invalid';
+}
+
+interface MacroAccumulator {
+  record: MacroRecordFacts;
+  requestFrame: number;
+  steps: MacroStepFacts[];
+  invalid: boolean;
+}
+
+function programmingPageSelector(selector: number): ProgrammingPageSelector | null {
+  return (programmingPageSelectors as readonly number[]).includes(selector)
+    ? selector as ProgrammingPageSelector : null;
+}
+
+// Captured stock layer settings command. Only logical byte 4 (Programming
+// layer) and byte 13 (magnetic layer) are known to vary, each measured 0..2.
+const settingsCommandShape = Uint8Array.from([
+  0x08, 0x02, 0x05, 0x00, 0x00, 0x01, 0x01, 0x00, 0x01, 0x0a,
+  0x01, 0x37, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00,
+]);
+const settingsProgrammingLayerByte = 4;
+const settingsMagneticLayerByte = 13;
+
+function settingsLayerIndexes(logical: Uint8Array) {
+  if (logical.length !== settingsCommandShape.length) return null;
+  for (let byte = 0; byte < settingsCommandShape.length; byte++) {
+    if (byte === settingsProgrammingLayerByte || byte === settingsMagneticLayerByte) continue;
+    if (logical[byte] !== settingsCommandShape[byte]) return null;
+  }
+  const programmingLayerIndex = logical[settingsProgrammingLayerByte];
+  const magneticLayerIndex = logical[settingsMagneticLayerByte];
+  if (programmingLayerIndex > 2 || magneticLayerIndex > 2) return null;
+  return { programmingLayerIndex, magneticLayerIndex };
+}
+
+// Captured stock macro record: `08 03 01` followed by 17 payload bytes. The
+// step count appears at logical bytes 4 and 9, the assigned key at 7, and the
+// macro type at 8. Logical bytes 11–14 stay opaque: they are not interpreted
+// as Hold or Repeat state, only compared with the captured bytes.
+const macroRecordOpaqueBytes = Uint8Array.of(0x00, 0x01, 0x1e, 0x00);
+
+function macroRecordFacts(logical: Uint8Array): MacroRecordFacts | null {
+  if (logical.length !== 20 ||
+      logical[0] !== 0x08 || logical[1] !== 0x03 || logical[2] !== 0x01) return null;
+  const stepCount = logical[4];
+  const assignIndex = logical[7];
+  const opaqueBytes = [...logical.subarray(11, 15)];
+  if (logical[3] !== 0 || logical[5] !== 0 || logical[6] !== 0 || logical[8] !== 0x01 ||
+      logical[9] !== stepCount || logical[10] !== 0 || stepCount === 0 ||
+      assignIndex >= keyRows * keyColumns ||
+      opaqueBytes.some((byte, i) => byte !== macroRecordOpaqueBytes[i]) ||
+      logical.subarray(15).some(byte => byte !== 0)) return null;
+  return { assignIndex, stepCount, opaqueBytes };
+}
+
+// Captured stock macro step: `08 04 01` with the count repeated at logical
+// bytes 3–4 and 10, a zero-based step index at 5–6, the assigned key at 8, the
+// little-endian delay at 12–13, column-then-row at 17–18, and the 0/1 edge at
+// 19. Column is zero-based; row is one-based.
+function macroStepFacts(logical: Uint8Array): MacroStepFacts | null {
+  if (logical.length !== 20 ||
+      logical[0] !== 0x08 || logical[1] !== 0x04 || logical[2] !== 0x01) return null;
+  const view = new DataView(logical.buffer, logical.byteOffset, logical.byteLength);
+  const stepCount = view.getUint16(3, true);
+  const index = view.getUint16(5, true);
+  const assignIndex = logical[8];
+  const delayMs = view.getUint16(12, true);
+  const column = logical[17];
+  const row = logical[18];
+  const event = logical[19];
+  if (stepCount === 0 || logical[10] !== stepCount || index >= stepCount ||
+      logical[7] !== 0x01 || logical[9] !== 0 || logical[11] !== 0 ||
+      logical[14] !== 0 || logical[15] !== 0 || logical[16] !== 0 ||
+      assignIndex >= keyRows * keyColumns ||
+      column >= keyColumns || row < 1 || row > keyRows ||
+      (event !== 0 && event !== 1)) return null;
+  return { assignIndex, stepCount, index, delayMs, column, row, edge: event === 1 ? 'press' : 'release' };
 }
 
 export function inspectSu68Capture(bytes: Uint8Array) {
@@ -98,20 +214,69 @@ export function inspectSu68Capture(bytes: Uint8Array) {
   const reports: Array<{
     frame: number; direction: 'in' | 'out'; head: number; command?: number; init?: number; name?: string;
     version?: string; fragment?: { index: number; total: number }; crc?: number;
+    activeMagneticLayer?: number; programmingLayerIndex?: number; magneticLayerIndex?: number;
+    macroRecord?: MacroRecordFacts; macroStep?: MacroStepFacts;
   }> = [];
   const ignored: Array<{ frame: number; reason: string }> = [];
   const exchanges: BankExchange[] = [];
-  const pending = new Map<Bank, BankExchange>();
-  const bankSubmissions = new Map<bigint, BankExchange>();
+  const pageExchanges: ProgrammingPageExchange[] = [];
+  const macroAccumulators: MacroAccumulator[] = [];
+  let openMacro: MacroAccumulator | null = null;
+  const pending = new Map<number, FragmentExchange>();
+  const submissions = new Map<bigint, FragmentExchange>();
   let handSubmissions = 0;
+
+  function beginExchange(selector: number, exchange: FragmentExchange, expectedTotal: number | null, irp: bigint) {
+    const previous = pending.get(selector);
+    const overlaps = previous !== undefined &&
+      (previous.invalid || previous.fragments.length !== (expectedTotal ?? previous.total));
+    if (overlaps && previous) previous.invalid = true;
+    exchange.invalid = overlaps;
+    pending.set(selector, exchange);
+    submissions.set(irp, exchange);
+  }
+
+  // Both bank and page replies are fragment streams. The caller supplies the
+  // fixed bank shape; a page learns its total and advertised size from its
+  // first fragment and rejects any later change.
+  function acceptFragment(
+    exchange: FragmentExchange, logical: Uint8Array,
+    expectedTotal: number | null, expectedFinalLength: number | null,
+  ) {
+    const view = new DataView(logical.buffer, logical.byteOffset, logical.byteLength);
+    const total = view.getUint16(3, true);
+    const index = view.getUint16(5, true);
+    const length = logical[7];
+    let valid = total > 0 && index >= 1 && index <= total && !exchange.indexes.has(index);
+    if (expectedTotal === null) {
+      if (exchange.total !== null) valid = valid && total === exchange.total;
+      if (exchange.advertisedLength !== null) valid = valid && length === exchange.advertisedLength;
+    } else {
+      valid = valid && total === expectedTotal;
+    }
+    if (expectedFinalLength !== null && index === total) valid = valid && length === expectedFinalLength;
+    if (!valid) {
+      exchange.invalid = true;
+      return false;
+    }
+    if (exchange.total === null) exchange.total = total;
+    if (exchange.advertisedLength === null) exchange.advertisedLength = length;
+    if (exchange.fragments.length && handSubmissions - exchange.handCountAtLastFragment === 1) {
+      exchange.gapsWithOneHand++;
+    }
+    exchange.handCountAtLastFragment = handSubmissions;
+    exchange.indexes.add(index);
+    exchange.fragments.push(logical);
+    return true;
+  }
 
   for (const p of packets(bytes)) {
     if (p.frame <= device.frame || p.bus !== device.bus || p.address !== device.address) continue;
     if (p.transfer !== 1 || (p.endpoint !== 0x83 && p.endpoint !== 0x03)) continue;
     const direction = p.endpoint === 0x83 ? 'in' : 'out';
     if (direction === 'out' && p.completion) {
-      const exchange = bankSubmissions.get(p.irp);
-      bankSubmissions.delete(p.irp);
+      const exchange = submissions.get(p.irp);
+      submissions.delete(p.irp);
       if (p.status !== 0) {
         if (exchange) exchange.invalid = true;
         ignored.push({ frame: p.frame, reason: 'Output completion failed' });
@@ -119,16 +284,25 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       continue;
     }
     if ((direction === 'in') !== p.completion) continue;
-    if (direction === 'out') bankSubmissions.delete(p.irp);
+    if (direction === 'out') submissions.delete(p.irp);
     if (p.payload.length === 0 && p.status === 0 && !p.truncated) continue;
     if (p.truncated || p.payload.length !== 21 || p.payload[0] !== 0x04 || (p.completion && p.status !== 0)) {
       ignored.push({ frame: p.frame, reason: 'Invalid or incomplete MI_02 report' });
       // A lost report may be part of an open settings transfer.
       for (const exchange of pending.values()) exchange.invalid = true;
+      if (direction === 'out' && openMacro) {
+        openMacro.invalid = true;
+        openMacro = null;
+      }
       continue;
     }
     const wire = new DataView(p.payload.buffer, p.payload.byteOffset + 1, 20);
     const logical = (direction === 'in' ? decodeJ2w68Input : decodeJ2w68Output)(0x04, wire);
+    // Group only adjacent outbound steps. A later session with the same
+    // assignment and count must not fill in steps missing from an earlier one.
+    if (direction === 'out' && !(logical[0] === 0x08 && logical[1] === 0x04 && logical[2] === 0x01)) {
+      openMacro = null;
+    }
     const entry: typeof reports[number] = { frame: p.frame, direction, head: logical[0] };
     if (logical[0] === 0x10) {
       entry.name = 'DEV_INFO';
@@ -140,42 +314,89 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       entry.command = logical[1];
       if (logical[1] === 0x31) entry.name = 'MAG_CFG';
       if (logical[1] === 0xdd) entry.name = 'IAP_MODE';
+      if (direction === 'out' && logical[1] === 0x03 && logical[2] === 0x01) {
+        const record = macroRecordFacts(logical);
+        if (record) {
+          entry.macroRecord = record;
+          openMacro = { record, requestFrame: p.frame, steps: [], invalid: false };
+          macroAccumulators.push(openMacro);
+        }
+      }
+      if (direction === 'out' && logical[1] === 0x04 && logical[2] === 0x01) {
+        const step = macroStepFacts(logical);
+        if (step) {
+          entry.macroStep = step;
+          if (openMacro) {
+            const { record } = openMacro;
+            if (step.assignIndex !== record.assignIndex || step.stepCount !== record.stepCount ||
+                step.index !== openMacro.steps.length) {
+              openMacro.invalid = true;
+            } else {
+              openMacro.steps.push(step);
+            }
+          }
+        } else if (openMacro) {
+          openMacro.invalid = true;
+          openMacro = null;
+        }
+      }
+      if (logical[1] === 0x02 && direction === 'out') {
+        const layers = settingsLayerIndexes(logical);
+        if (layers) {
+          entry.programmingLayerIndex = layers.programmingLayerIndex;
+          entry.magneticLayerIndex = layers.magneticLayerIndex;
+        }
+      }
       if (logical[1] === 0) {
-        const init = logical[2];
-        entry.init = init;
-        entry.name = initNames[init];
+        const selector = logical[2];
+        const bank = selector >= 0x19 && selector <= 0x1b ? (selector - 0x18) as Bank : null;
+        const page = programmingPageSelector(selector);
         const view = new DataView(logical.buffer, logical.byteOffset, logical.byteLength);
-        if (direction === 'in' && init >= 0xc7 && init <= 0xc9) entry.crc = view.getUint32(8, true);
-        if (init >= 0x19 && init <= 0x1b) {
-          const bank = (init - 0x18) as Bank;
+        entry.init = selector;
+        entry.name = initNames[selector];
+        if (direction === 'in' && selector >= 0xc7 && selector <= 0xc9) entry.crc = view.getUint32(8, true);
+        // The measured DEV_INIT first reply advertises two 2-byte fragments;
+        // the active magnetic layer is the trailing logical byte.
+        if (direction === 'in' && selector === 0x01 && view.getUint16(3, true) === 2 &&
+            view.getUint16(5, true) === 1 && logical[7] === 2 && logical[19] <= 2) {
+          entry.activeMagneticLayer = logical[19];
+        }
+        if (bank !== null) {
           if (direction === 'out') {
-            const previous = pending.get(bank);
-            const overlaps = previous !== undefined && (previous.invalid || previous.fragments.length !== j2w68BankFragmentCount);
-            if (overlaps) previous.invalid = true;
             const exchange: BankExchange = {
               bank, requestFrame: p.frame, fragments: [], indexes: new Set(),
-              handCountAtLastFragment: handSubmissions, gapsWithOneHand: 0, invalid: overlaps,
+              handCountAtLastFragment: handSubmissions, gapsWithOneHand: 0, invalid: false,
+              total: j2w68BankFragmentCount, advertisedLength: null,
             };
             exchanges.push(exchange);
-            pending.set(bank, exchange);
-            bankSubmissions.set(p.irp, exchange);
+            beginExchange(selector, exchange, j2w68BankFragmentCount, p.irp);
           } else {
             const total = view.getUint16(3, true);
             const index = view.getUint16(5, true);
             entry.fragment = { index, total };
-            const exchange = pending.get(bank);
+            const exchange = pending.get(selector);
             if (!exchange) ignored.push({ frame: p.frame, reason: 'Bank fragment without a captured request' });
-            else if (total !== j2w68BankFragmentCount || index < 1 || index > total || exchange.indexes.has(index) ||
-                (index === total && logical[7] !== j2w68BankFinalWireBytes)) {
-              exchange.invalid = true;
+            else if (!acceptFragment(exchange, logical, j2w68BankFragmentCount, j2w68BankFinalWireBytes)) {
               ignored.push({ frame: p.frame, reason: 'Invalid or duplicate bank fragment' });
-            } else {
-              if (exchange.fragments.length && handSubmissions - exchange.handCountAtLastFragment === 1) {
-                exchange.gapsWithOneHand++;
-              }
-              exchange.handCountAtLastFragment = handSubmissions;
-              exchange.indexes.add(index);
-              exchange.fragments.push(logical);
+            }
+          }
+        } else if (page !== null) {
+          if (direction === 'out') {
+            const exchange: ProgrammingPageExchange = {
+              selector: page, requestFrame: p.frame, fragments: [], indexes: new Set(),
+              handCountAtLastFragment: handSubmissions, gapsWithOneHand: 0, invalid: false,
+              total: null, advertisedLength: null,
+            };
+            pageExchanges.push(exchange);
+            beginExchange(selector, exchange, null, p.irp);
+          } else {
+            const total = view.getUint16(3, true);
+            const index = view.getUint16(5, true);
+            entry.fragment = { index, total };
+            const exchange = pending.get(selector);
+            if (!exchange) ignored.push({ frame: p.frame, reason: 'Page fragment without a captured request' });
+            else if (!acceptFragment(exchange, logical, null, null)) {
+              ignored.push({ frame: p.frame, reason: 'Invalid or duplicate page fragment' });
             }
           }
         }
@@ -189,5 +410,51 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       status: invalid ? 'invalid' : records ? 'complete' : 'incomplete', recordCount: records,
       handPacing: { observedGaps: Math.max(0, fragments.length - 1), gapsWithOneHand } };
   });
-  return { device, reports, banks, ignored };
+  // Only the observed 401 × 8-byte shape is projected. Other counts and
+  // advertised sizes stay unknown; a short 401 stream stays partial.
+  const programmingPages = pageExchanges.map(({ selector, requestFrame, fragments, indexes, invalid, total, advertisedLength }) => {
+    const status = invalid ? 'invalid'
+      : total !== programmingPageFragmentCount ? 'unknown'
+        : fragments.length !== programmingPageFragmentCount ? 'partial'
+          : advertisedLength !== programmingPageAdvertisedBytes ? 'unknown'
+            : 'complete';
+    if (status !== 'complete') {
+      return { selector, requestFrame, fragmentIndexes: [...indexes].sort((a, b) => a - b),
+        status, projectedBytes: null, candidateFullPrefixBytes: null, coordinateMatches: null };
+    }
+    // A page advertises eight bytes per fragment but each nonfinal report still
+    // carries the bank-sized twelve-byte payload. The projected page is the
+    // advertised bytes; the candidate prefix keeps those unadvertised tails.
+    const candidate = new Uint8Array(
+      (programmingPageFragmentCount - 1) * programmingPageCandidateFragmentBytes + programmingPageFinalBytes,
+    );
+    for (const payload of fragments) {
+      const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+      const index = view.getUint16(5, true);
+      const length = index === programmingPageFragmentCount
+        ? programmingPageFinalBytes : programmingPageCandidateFragmentBytes;
+      candidate.set(payload.subarray(8, 8 + length), (index - 1) * programmingPageCandidateFragmentBytes);
+    }
+    let coordinateMatches = 0;
+    for (let key = 0; key < keyRows * keyColumns; key++) {
+      const row = Math.floor(key / keyColumns) + 1;
+      const column = key % keyColumns;
+      if (candidate[key * 64 + 17] === row && candidate[key * 64 + 18] === column) coordinateMatches++;
+    }
+    return {
+      selector, requestFrame, fragmentIndexes: [...indexes].sort((a, b) => a - b), status,
+      projectedBytes: fragments.reduce((sum, payload) => sum + payload[7], 0),
+      candidateFullPrefixBytes: candidate.length, coordinateMatches,
+    };
+  });
+  const macros: MacroObservation[] = macroAccumulators.map(({ record, requestFrame, steps, invalid }) => ({
+    requestFrame,
+    assignIndex: record.assignIndex,
+    stepCount: record.stepCount,
+    opaqueBytes: record.opaqueBytes,
+    stepIndexes: steps.map(step => step.index),
+    steps: steps.map(({ index, delayMs, column, row, edge }) => ({ index, delayMs, column, row, edge })),
+    status: invalid ? 'invalid' : steps.length !== record.stepCount ? 'partial' : 'observed',
+  }));
+  return { device, reports, banks, programmingPages, macros, ignored };
 }

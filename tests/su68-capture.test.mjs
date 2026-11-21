@@ -56,6 +56,118 @@ function pcap(packets) {
 const m1 = () => packet({ endpoint: 0x03, complete: false, data: m1Tx });
 const fragment = index => packet({ data: report([8, 0, 0x19, 88, 0, index, 0, 8], rxMask) });
 
+function pageRequest(selector) {
+  return packet({ endpoint: 0x03, complete: false, data: report([8, 0, selector], txMask) });
+}
+
+function pageFragment(selector, index, data, { address = 2, total = 401, length = 8 } = {}) {
+  return packet({ address, data: report([
+    8, 0, selector, total & 0xff, total >> 8, index & 0xff, (index >> 8) & 0xff, length, ...data,
+  ], rxMask) });
+}
+
+function candidatePrefix() {
+  const candidate = Buffer.alloc(4808, 0x7c);
+  for (let key = 0; key < 75; key++) {
+    candidate[key * 64 + 17] = Math.floor(key / 15) + 1;
+    candidate[key * 64 + 18] = key % 15;
+  }
+  return candidate;
+}
+
+function pageFragments(selector, candidate, options = {}) {
+  const total = options.total ?? 401;
+  return Array.from({ length: total }, (_, i) => {
+    const index = i + 1;
+    const data = Buffer.alloc(12, 0x6b);
+    candidate.copy(data, 0, (index - 1) * 12, Math.min(index * 12, candidate.length));
+    return pageFragment(selector, index, data, options);
+  });
+}
+
+const settingsShape = Buffer.from('0802050000010100010a01370001010000000000', 'hex');
+
+function devInitBytes(layer, { selector = 1, total = 2, index = 1, length = 2 } = {}) {
+  return [8, 0, selector, total & 0xff, total >> 8, index & 0xff, (index >> 8) & 0xff, length,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, layer];
+}
+
+function devInitReply(layer, options = {}) {
+  return packet({ data: report(devInitBytes(layer, options), rxMask) });
+}
+
+function devInitRequest(layer, options = {}) {
+  return packet({ endpoint: 0x03, complete: false, data: report(devInitBytes(layer, options), txMask) });
+}
+
+function layerSettings({ programming = 0, magnetic = 0, endpoint = 0x03, mutate } = {}) {
+  const logical = Buffer.from(settingsShape);
+  logical[4] = programming;
+  logical[13] = magnetic;
+  if (mutate) mutate(logical);
+  return packet({ endpoint, complete: endpoint === 0x83, data: report(logical, endpoint === 0x83 ? rxMask : txMask) });
+}
+
+function outFrame(bytes) {
+  return packet({ endpoint: 0x03, complete: false, data: report(bytes, txMask) });
+}
+
+function inFrame(bytes) {
+  return packet({ data: report(bytes, rxMask) });
+}
+
+// Exact stock macro transactions from macro2-e37.pcap and repof-e54.pcap.
+const macroFixtures = [
+  {
+    record: '080301000600000501060000011e000000000000',
+    steps: [
+      '0804010600000001050006000100000000010301',
+      '0804010600010001050006005e00000000010300',
+      '0804010600020001050006002909000000050401',
+      '0804010600030001050006009c00000000050400',
+      '080401060004000105000600250a000000030401',
+      '0804010600050001050006007c00000000030400',
+    ],
+    assignIndex: 5,
+    stepCount: 6,
+    expectedSteps: [
+      { index: 0, delayMs: 1, column: 1, row: 3, edge: 'press' },
+      { index: 1, delayMs: 94, column: 1, row: 3, edge: 'release' },
+      { index: 2, delayMs: 2345, column: 5, row: 4, edge: 'press' },
+      { index: 3, delayMs: 156, column: 5, row: 4, edge: 'release' },
+      { index: 4, delayMs: 2597, column: 3, row: 4, edge: 'press' },
+      { index: 5, delayMs: 124, column: 3, row: 4, edge: 'release' },
+    ],
+  },
+  {
+    record: '080301000400000701040000011e000000000000',
+    steps: [
+      '0804010400000001070004000100000000010301',
+      '0804010400010001070004007000000000010300',
+      '080401040002000107000400da01000000050401',
+      '0804010400030001070004009600000000050400',
+    ],
+    assignIndex: 7,
+    stepCount: 4,
+    expectedSteps: [
+      { index: 0, delayMs: 1, column: 1, row: 3, edge: 'press' },
+      { index: 1, delayMs: 112, column: 1, row: 3, edge: 'release' },
+      { index: 2, delayMs: 474, column: 5, row: 4, edge: 'press' },
+      { index: 3, delayMs: 150, column: 5, row: 4, edge: 'release' },
+    ],
+  },
+].map(fixture => ({
+  ...fixture,
+  recordBytes: Buffer.from(fixture.record, 'hex'),
+  stepBytes: fixture.steps.map(step => Buffer.from(step, 'hex')),
+}));
+
+function changed(bytes, offset, value) {
+  const copy = Buffer.from(bytes);
+  copy[offset] = value;
+  return copy;
+}
+
 test('attributes an MI_02 transcript to a matched USB device, not other endpoints or addresses', () => {
   const transcript = inspectSu68Capture(pcap([
     ...identity(), packet(),
@@ -113,6 +225,235 @@ test('counts only gaps containing exactly one outbound HAND submission', () => {
   ]));
   assert.deepEqual(banks[0].handPacing, { observedGaps: 3, gapsWithOneHand: 1 });
   assert.equal(banks[0].status, 'incomplete');
+});
+
+test('reports a complete 401×8 programming page from the full candidate prefix', () => {
+  const candidate = candidatePrefix();
+  // Key 1 starts at candidate byte 81, inside a nonfinal fragment's four
+  // unadvertised tail bytes, so the count depends on them.
+  assert.ok((1 * 64 + 17) % 12 >= 8);
+  for (const selector of [0x02, 0x04, 0x13]) {
+    const capture = inspectSu68Capture(pcap([
+      ...identity(), pageRequest(selector), ...pageFragments(selector, candidate),
+    ]));
+    const [page] = capture.programmingPages;
+    assert.equal(page.selector, selector);
+    assert.equal(page.requestFrame, 3);
+    assert.equal(page.status, 'complete');
+    assert.equal(page.projectedBytes, 3208);
+    assert.equal(page.candidateFullPrefixBytes, 4808);
+    assert.equal(page.coordinateMatches, 75);
+    assert.equal(page.fragmentIndexes.length, 401);
+    assert.deepEqual(page.fragmentIndexes.slice(0, 3), [1, 2, 3]);
+    assert.equal(page.fragmentIndexes.at(-1), 401);
+    assert.equal('bytes' in page, false);
+  }
+});
+
+test('rejects unattributed page fragments and marks repeat, partial, and non-401 streams', () => {
+  const candidate = candidatePrefix();
+  const complete = pageFragments(0x13, candidate);
+  const inspect = packets => inspectSu68Capture(pcap(packets)).programmingPages;
+
+  const [wrongAddress] = inspect([
+    ...identity(), pageRequest(0x13), ...pageFragments(0x13, candidate, { address: 9 }),
+  ]);
+  assert.equal(wrongAddress.status, 'unknown');
+  assert.deepEqual(wrongAddress.fragmentIndexes, []);
+
+  const [repeated] = inspect([
+    ...identity(), pageRequest(0x13), ...complete.slice(0, -1), complete[0],
+  ]);
+  assert.equal(repeated.status, 'invalid');
+  assert.equal(repeated.projectedBytes, null);
+  assert.equal(repeated.candidateFullPrefixBytes, null);
+  assert.equal(repeated.coordinateMatches, null);
+
+  const [partial] = inspect([
+    ...identity(), pageRequest(0x13), ...complete.slice(1),
+  ]);
+  assert.equal(partial.status, 'partial');
+  assert.deepEqual(partial.fragmentIndexes, Array.from({ length: 400 }, (_, i) => i + 2));
+  assert.equal(partial.projectedBytes, null);
+
+  const [otherCount] = inspect([
+    ...identity(), pageRequest(0x02), ...pageFragments(0x02, candidate, { total: 400 }),
+  ]);
+  assert.equal(otherCount.status, 'unknown');
+  assert.equal(otherCount.projectedBytes, null);
+
+  const [otherSize] = inspect([
+    ...identity(), pageRequest(0x04), ...pageFragments(0x04, candidate, { length: 12 }),
+  ]);
+  assert.equal(otherSize.status, 'unknown');
+  assert.equal(otherSize.coordinateMatches, null);
+});
+
+test('reports measured DEV_INIT and layer-setting indices only for exact known shapes', () => {
+  const reports = frames => inspectSu68Capture(pcap([...identity(), ...frames])).reports;
+  const settings = [];
+  for (let programming = 0; programming <= 2; programming++) {
+    for (let magnetic = 0; magnetic <= 2; magnetic++) {
+      settings.push(layerSettings({ programming, magnetic }));
+    }
+  }
+
+  const positive = reports([devInitReply(2), ...settings, devInitReply(0)]);
+  assert.equal(positive[0].name, 'DEV_INIT');
+  assert.equal(positive[0].activeMagneticLayer, 2);
+  assert.equal('programmingLayerIndex' in positive[0], false);
+  assert.equal('magneticLayerIndex' in positive[0], false);
+  positive.slice(1, 10).forEach((entry, i) => {
+    assert.deepEqual(
+      [entry.direction, entry.command, entry.programmingLayerIndex, entry.magneticLayerIndex],
+      ['out', 0x02, Math.floor(i / 3), i % 3],
+    );
+    assert.equal(entry.name, undefined);
+    assert.equal('activeMagneticLayer' in entry, false);
+  });
+  assert.equal(positive.at(-1).name, 'DEV_INIT');
+  assert.equal(positive.at(-1).activeMagneticLayer, 0);
+
+  const negatives = reports([
+    // A request, a non-first/short fragment, and an out-of-range active layer.
+    devInitRequest(2),
+    devInitReply(2, { total: 3 }),
+    devInitReply(2, { index: 2 }),
+    devInitReply(2, { length: 3 }),
+    devInitReply(2, { selector: 0x02 }),
+    devInitReply(3),
+    // Inbound settings, out-of-range candidates, and shapes that differ from
+    // the measured command or its invariant bytes.
+    layerSettings({ programming: 1, magnetic: 2, endpoint: 0x83 }),
+    layerSettings({ programming: 3 }),
+    layerSettings({ magnetic: 3 }),
+    layerSettings({ mutate: logical => { logical[2] = 0x04; } }),
+    layerSettings({ mutate: logical => { logical[5] = 0x02; } }),
+    // Generic 0x02 payload stays an unannotated command.
+    packet({ endpoint: 0x03, complete: false, data: report([8, 2], txMask) }),
+  ]);
+  assert.equal(negatives.length, 12);
+  for (const entry of negatives) {
+    assert.equal('activeMagneticLayer' in entry, false);
+    assert.equal('programmingLayerIndex' in entry, false);
+    assert.equal('magneticLayerIndex' in entry, false);
+  }
+  assert.equal(negatives.at(-1).command, 0x02);
+  assert.equal(negatives.at(-1).name, undefined);
+});
+
+test('reports exact stock macro records and ordered steps without claiming stored pages', () => {
+  for (const fixture of macroFixtures) {
+    assert.equal(fixture.recordBytes.length, 20);
+    fixture.stepBytes.forEach(step => assert.equal(step.length, 20));
+    const capture = inspectSu68Capture(pcap([
+      ...identity(), outFrame(fixture.recordBytes), ...fixture.stepBytes.map(outFrame),
+    ]));
+    assert.deepEqual(capture.macros, [{
+      requestFrame: 3,
+      assignIndex: fixture.assignIndex,
+      stepCount: fixture.stepCount,
+      opaqueBytes: [0, 1, 0x1e, 0],
+      stepIndexes: fixture.expectedSteps.map(step => step.index),
+      steps: fixture.expectedSteps,
+      status: 'observed',
+    }]);
+    const record = capture.reports.find(entry => entry.macroRecord);
+    assert.deepEqual(record.macroRecord, {
+      assignIndex: fixture.assignIndex, stepCount: fixture.stepCount, opaqueBytes: [0, 1, 0x1e, 0],
+    });
+    const firstStep = capture.reports.find(entry => entry.macroStep);
+    assert.deepEqual(firstStep.macroStep, {
+      assignIndex: fixture.assignIndex, stepCount: fixture.stepCount, ...fixture.expectedSteps[0],
+    });
+    assert.equal('bytes' in capture.macros[0], false);
+    assert.equal('page' in capture.macros[0], false);
+  }
+});
+
+test('rejects macro lookalikes, malformed shapes, and non-target directions', () => {
+  const stock = macroFixtures[0];
+  const steps = stock.stepBytes;
+  const inspect = frames => inspectSu68Capture(pcap([...identity(), ...frames]));
+
+  // Remap, DKS and clear records share the 08 03 01 prefix but not the macro
+  // type or counts. Inbound copies of the same bytes are not writes.
+  const lookalikes = [
+    '0803010000000005000003050000000001000000',
+    '0803010000000005040004010000000000140000',
+    '0803010000000005100000000000000000000000',
+    '080a000b00000000000000000000000000000000',
+  ].map(hex => outFrame(Buffer.from(hex, 'hex')));
+  const malformedRecords = [
+    changed(stock.recordBytes, 9, 5),               // repeated count differs
+    changed(stock.recordBytes, 4, 0),               // zero steps
+    changed(stock.recordBytes, 8, 0x02),            // media type
+    changed(stock.recordBytes, 8, 0x03),            // FN type
+    changed(stock.recordBytes, 7, 75),              // outside the 5x15 matrix
+    changed(stock.recordBytes, 12, 0x02),           // unknown opaque bytes
+    changed(stock.recordBytes, 15, 0x01),           // nonzero trailing byte
+  ].map(bytes => outFrame(bytes));
+  for (const capture of [
+    inspect([inFrame(stock.recordBytes), ...steps.map(inFrame)]),
+    inspect([...lookalikes, ...malformedRecords]),
+  ]) {
+    assert.deepEqual(capture.macros, []);
+    for (const entry of capture.reports) {
+      assert.equal('macroRecord' in entry, false);
+      assert.equal('macroStep' in entry, false);
+    }
+  }
+
+  // Individual malformed steps stay unannotated, including a bad index, a
+  // non-0/1 edge, and coordinates outside the observed zero-based column and
+  // one-based row encoding.
+  const malformedSteps = [
+    changed(steps[0], 5, 6),                          // index == count
+    changed(steps[0], 10, 7),                         // repeated count differs
+    changed(steps[0], 8, 75),                         // outside the matrix
+    changed(steps[0], 7, 0),                          // missing step constant
+    changed(steps[0], 17, 15),                        // column out of range
+    changed(steps[0], 18, 0),                         // zero-based row is not observed
+    changed(steps[0], 18, 6),                         // row out of range
+    changed(steps[0], 19, 2),                         // edge must be 0 or 1
+  ];
+  const capture = inspect([...malformedSteps.map(outFrame)]);
+  assert.deepEqual(capture.macros, []);
+  for (const entry of capture.reports) assert.equal('macroStep' in entry, false);
+});
+
+test('keeps macro step counts ordered and does not infer a write from wrappers alone', () => {
+  const [fixture] = macroFixtures;
+  const inspect = frames => inspectSu68Capture(pcap([...identity(), ...frames]));
+
+  const partial = inspect([outFrame(fixture.recordBytes), ...fixture.stepBytes.slice(0, -1).map(outFrame)]);
+  assert.deepEqual(partial.macros[0].stepIndexes, [0, 1, 2, 3, 4]);
+  assert.equal(partial.macros[0].status, 'partial');
+
+  const outOfOrder = inspect([
+    outFrame(fixture.recordBytes), outFrame(fixture.stepBytes[0]), outFrame(fixture.stepBytes[2]),
+  ]);
+  assert.deepEqual(outOfOrder.macros[0].stepIndexes, [0]);
+  assert.equal(outOfOrder.macros[0].status, 'invalid');
+
+  const separated = inspect([
+    outFrame(fixture.recordBytes), outFrame(fixture.stepBytes[0]),
+    outFrame(Buffer.from('08e2ff0000000000000000000000000000000000', 'hex')),
+    ...fixture.stepBytes.slice(1).map(outFrame),
+  ]);
+  assert.deepEqual(separated.macros[0].stepIndexes, [0]);
+  assert.equal(separated.macros[0].status, 'partial');
+
+  // 08 e1 / 08 e2 are only the record wrapper; they imply no macro write.
+  const wrapper = inspect([
+    outFrame(Buffer.from('08e1000000000000000000000000000000000000', 'hex')),
+    outFrame(Buffer.from('08e2000000000000000000000000000000000000', 'hex')),
+  ]);
+  assert.deepEqual(wrapper.macros, []);
+  for (const entry of wrapper.reports) {
+    assert.equal('macroRecord' in entry, false);
+    assert.equal('macroStep' in entry, false);
+  }
 });
 
 test('rejects false, ambiguous, and truncated attribution', () => {
