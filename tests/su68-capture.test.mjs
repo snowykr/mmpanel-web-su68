@@ -859,8 +859,11 @@ test('reports exact stock macro records and ordered steps without claiming store
       opaqueBytes: [0, 1, 0x1e, 0],
       headerShape: 'measured',
       recordLogicalHex: fixture.record,
+      outputCompletion: null,
       stepIndexes: fixture.expectedSteps.map(step => step.index),
-      steps: fixture.expectedSteps.map((step, index) => ({ ...step, frame: index + 4 })),
+      steps: fixture.expectedSteps.map((step, index) => ({
+        ...step, frame: index + 4, logicalHex: fixture.stepBytes[index].toString('hex'), outputCompletion: null,
+      })),
       status: 'observed',
     }]);
     assert.deepEqual(capture.macroSequencePages, []);
@@ -891,14 +894,41 @@ test('retains opaque macro header variants with exact submission and step frames
     opaqueBytes: [1, 0, 0x34, 0x12],
     headerShape: 'variant',
     recordLogicalHex: record.toString('hex'),
+    outputCompletion: null,
     stepIndexes: fixture.expectedSteps.map(step => step.index),
-    steps: fixture.expectedSteps.map((step, index) => ({ ...step, frame: 4 + 2 * index })),
+    steps: fixture.expectedSteps.map((step, index) => ({
+      ...step, frame: 4 + 2 * index, logicalHex: fixture.stepBytes[index].toString('hex'), outputCompletion: null,
+    })),
     status: 'observed',
   });
   const [withoutSteps] = inspectSu68Capture(pcap([...identity(), outFrame(record)])).macros;
   assert.equal(withoutSteps.headerShape, 'variant');
   assert.equal(withoutSteps.status, 'partial');
   assert.deepEqual(withoutSteps.steps, []);
+});
+
+test('pairs macro header and step USB completions by IRP without claiming device acceptance', () => {
+  const fixture = macroFixtures[1];
+  const out = (bytes, irp) => packet({ endpoint: 0x03, complete: false, irp, data: report(bytes, txMask) });
+  const [first, second, third] = fixture.stepBytes;
+  const capture = inspectSu68Capture(pcap([
+    ...identity(), out(fixture.recordBytes, 3n), out(first, 4n),
+    packet({ endpoint: 0x03, irp: 3n, address: 9 }),
+    packet({ endpoint: 0x83, irp: 4n }),
+    packet({ endpoint: 0x03, irp: 4n, status: 1 }),
+    packet({ endpoint: 0x03, irp: 3n }),
+    out(second, 4n), out(third, 4n),
+    ...fixture.stepBytes.slice(3).map((bytes, index) => out(bytes, BigInt(5 + index))),
+    pageRequest(2), packet({ endpoint: 0x03, irp: 4n }),
+  ]));
+  const [macro] = capture.macros;
+  assert.equal(macro.status, 'observed');
+  assert.deepEqual(macro.outputCompletion, { frame: 8, status: 0 });
+  assert.deepEqual(macro.steps.map(step => step.outputCompletion), [
+    { frame: 7, status: 1 }, null, { frame: 12 + fixture.stepCount - 3, status: 0 },
+    ...fixture.stepBytes.slice(3).map(() => null),
+  ]);
+  assert.deepEqual(capture.ignored, [{ frame: 7, reason: 'Output completion failed' }]);
 });
 
 test('rejects macro lookalikes, malformed shapes, and non-target directions', () => {

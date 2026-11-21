@@ -132,11 +132,14 @@ interface FixedPageObservation<Selector extends FixedPageSelector> {
   candidateFullHex: string | null;
 }
 
-interface MagneticWriteObservation {
+interface OutputSubmission {
+  outputCompletion: { frame: number; status: number } | null;
+}
+
+interface MagneticWriteObservation extends OutputSubmission {
   frame: number;
   subtype: number;
   logicalHex: string;
-  outputCompletion: { frame: number; status: number } | null;
   replyWindow: {
     end: { frame: number; reason: 'next-output' | 'invalid-transfer' } | null;
     replies: Array<{ frame: number; logicalHex: string; matchesKnownType1Receipt: boolean }>;
@@ -186,16 +189,16 @@ interface MacroStepFacts {
   edge: 'press' | 'release';
 }
 
-type CapturedMacroStep = MacroStepFacts & { frame: number };
+type CapturedMacroStep = MacroStepFacts & OutputSubmission & { frame: number; logicalHex: string };
 
-interface MacroObservation extends MacroRecordFacts {
+interface MacroObservation extends MacroRecordFacts, OutputSubmission {
   requestFrame: number;
   stepIndexes: number[];
   steps: Array<Omit<CapturedMacroStep, 'assignIndex' | 'stepCount'>>;
   status: 'observed' | 'partial' | 'invalid';
 }
 
-interface MacroAccumulator {
+interface MacroAccumulator extends OutputSubmission {
   record: MacroRecordFacts;
   requestFrame: number;
   steps: CapturedMacroStep[];
@@ -359,7 +362,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
   const ignored: Array<{ frame: number; reason: string }> = [];
   const exchanges: BankExchange[] = [];
   const magneticWrites: MagneticWriteObservation[] = [];
-  const magneticSubmissions = new Map<bigint, MagneticWriteObservation>();
+  const writeSubmissions = new Map<bigint, OutputSubmission>();
   let openMagneticWrite: { write: MagneticWriteObservation; layer: number } | null = null;
   const pageExchanges: PageExchange<ProgrammingPageSelector | FixedPageSelector>[] = [];
   const settingsWrites: Array<{ frame: number; logicalHex: string }> = [];
@@ -439,9 +442,9 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     if (direction === 'out' && p.completion) {
       const exchange = submissions.get(p.irp);
       submissions.delete(p.irp);
-      const magnetic = magneticSubmissions.get(p.irp);
-      magneticSubmissions.delete(p.irp);
-      if (magnetic) magnetic.outputCompletion = { frame: p.frame, status: p.status };
+      const write = writeSubmissions.get(p.irp);
+      writeSubmissions.delete(p.irp);
+      if (write) write.outputCompletion = { frame: p.frame, status: p.status };
       if (p.truncated || p.status !== 0) closeMagneticWindow(p.frame, 'invalid-transfer');
       if (p.status !== 0) {
         if (exchange) exchange.invalid = true;
@@ -453,7 +456,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     if ((direction === 'in') !== p.completion) continue;
     if (direction === 'out') {
       submissions.delete(p.irp);
-      magneticSubmissions.delete(p.irp);
+      writeSubmissions.delete(p.irp);
     }
     if (p.payload.length === 0 && p.status === 0 && !p.truncated) continue;
     if (p.truncated || p.payload.length !== 21 || p.payload[0] !== 0x04 || (p.completion && p.status !== 0)) {
@@ -516,7 +519,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
             replyWindow: { end: null, replies: [] },
           };
           magneticWrites.push(write);
-          magneticSubmissions.set(p.irp, write);
+          writeSubmissions.set(p.irp, write);
           openMagneticWrite = { write, layer: logical[3] };
         }
       }
@@ -525,8 +528,9 @@ export function inspectSu68Capture(bytes: Uint8Array) {
         const record = macroRecordFacts(logical);
         if (record) {
           entry.macroRecord = record;
-          openMacro = { record, requestFrame: p.frame, steps: [], invalid: false };
+          openMacro = { record, requestFrame: p.frame, outputCompletion: null, steps: [], invalid: false };
           macroAccumulators.push(openMacro);
+          writeSubmissions.set(p.irp, openMacro);
         }
       }
       if (direction === 'out' && logical[1] === 0x04 && logical[2] === 0x01) {
@@ -539,7 +543,9 @@ export function inspectSu68Capture(bytes: Uint8Array) {
                 step.index !== openMacro.steps.length) {
               openMacro.invalid = true;
             } else {
-              openMacro.steps.push({ ...step, frame: p.frame });
+              const captured = { ...step, frame: p.frame, logicalHex: hex(logical), outputCompletion: null };
+              openMacro.steps.push(captured);
+              writeSubmissions.set(p.irp, captured);
             }
           }
         } else if (openMacro) {
@@ -727,11 +733,13 @@ export function inspectSu68Capture(bytes: Uint8Array) {
   const comboPages = pageExchanges.filter(
     (exchange): exchange is PageExchange<0x0d> => exchange.selector === 0x0d,
   ).map(summarizeFixedPage);
-  const macros: MacroObservation[] = macroAccumulators.map(({ record, requestFrame, steps, invalid }) => ({
+  const macros: MacroObservation[] = macroAccumulators.map(({ record, requestFrame, outputCompletion, steps, invalid }) => ({
     requestFrame,
     ...record,
+    outputCompletion,
     stepIndexes: steps.map(step => step.index),
-    steps: steps.map(({ frame, index, delayMs, column, row, edge }) => ({ frame, index, delayMs, column, row, edge })),
+    steps: steps.map(({ frame, logicalHex, index, delayMs, column, row, edge, outputCompletion }) =>
+      ({ frame, logicalHex, index, delayMs, column, row, edge, outputCompletion })),
     status: invalid ? 'invalid' : steps.length !== record.stepCount ? 'partial' : 'observed',
   }));
   const programmingByRequest = new Map(programmingPages.map(page => [page.requestFrame, page]));
