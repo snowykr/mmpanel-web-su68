@@ -229,7 +229,7 @@ const capabilityRows = [
   ['Layered remap', 'target pair readback for record 5 on layers 1–3 and record 6 on layer 1 only'],
   ['DKS, FN, media and clear', 'record 5 on layer 3 only; DKS trigger cannot be read back'],
   ['Counter-strafe', 'Off, WASD DKS and SNAP; checks known markers on the layer 3 page'],
-  ['Backlight presets', 'stock presets only; confirmed at page 0x06, no custom parameters'],
+  ['Backlight presets', 'captured stock frames; confirmation requires an index-only change on the full page 0x06'],
   ['FPS speed', 'stock values 10000 and 10426 only; requires the exact active FPS and all-on brightness-255 preimages'],
   ['Lighting zones', `read the 16 stock switch combinations at brightness 255 on page 0x${lightingZonePageSelector.toString(16)} and toggle one switch per write; physical LED output is unverified`],
   ['Backlight brightness', 'raw 216 or 255 only, on exact page 0x11 readback with all four zones on'],
@@ -620,7 +620,7 @@ export function LiveSnapshot({
           </select>{" "}
           <button className="quiet" type="button" disabled={writingBlocked}
             onClick={() => onWriteLight(lightIndex)}>Apply preset</button>{" "}
-          (sends the preset frame the stock panel sent and confirms it on page 0x6; preset 13 is not used by any tile)
+          (replays captured parameters; confirmation requires only the index to change on the full page 0x06)
         </div>
         <div className="muted">
           <span>FPS speed</span>{" "}

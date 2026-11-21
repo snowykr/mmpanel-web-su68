@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readJ2w68PageOnOpenHidDevice, remapJ2w68BindingOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68BacklightBrightnessOnOpenHidDevice, writeJ2w68FpsSpeedOnOpenHidDevice, writeJ2w68LightingZoneOnOpenHidDevice, writeJ2w68ModeOnOpenHidDevice, writeJ2w68TypeOnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
+import { readJ2w68PageOnOpenHidDevice, remapJ2w68BindingOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68BacklightBrightnessOnOpenHidDevice, writeJ2w68FpsSpeedOnOpenHidDevice, writeJ2w68LightingZoneOnOpenHidDevice, writeJ2w68LightOnOpenHidDevice, writeJ2w68ModeOnOpenHidDevice, writeJ2w68TypeOnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
 import { encodeJ2w68FnRecord, encodeJ2w68LayerFrame, encodeJ2w68LightingZoneFrame, lightEffect, lightEffects, lightingZonePageSelector, lightingZones, readBacklightBrightness, readFpsSpeed, readLightingZoneStates, readLightWrite, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, layerPage, readCounterStrakeMode, readDksWrite, readProgrammingBindings } from '../tools/encode_j2w68_remap.ts';
 
 
@@ -510,9 +510,11 @@ test('carries the preset index the stock panel sent for each backlight tile', ()
   }
 });
 
-test('confirms a backlight preset only when page 0x06 holds the index', () => {
-  const before = Uint8Array.from([0x01, 0x0d, 0xff, 0xff, 0x58, 0x1b]);
-  const after = Uint8Array.from([0x08, 0x0d, 0xff, 0xff, 0x58, 0x1b]);
+test('confirms a preset only when the complete page changes at the requested index', () => {
+  const before = new Uint8Array(218);
+  before.set([0x01, 0x0d, 0xff, 0xff, 0x58, 0x1b]);
+  const after = before.slice();
+  after[0] = 8;
   const applied = readLightWrite(before, after, 8);
   assert.equal(applied.applied, true);
   assert.equal(applied.before, 1);
@@ -522,6 +524,7 @@ test('confirms a backlight preset only when page 0x06 holds the index', () => {
   assert.equal(wrong.applied, false);
   const unchanged = readLightWrite(before, before, 8);
   assert.equal(unchanged.applied, false);
+  assert.equal(readLightWrite(before.subarray(0, 38), after.subarray(0, 38), 8).applied, false);
 });
 
 // Only the four switch offsets differ across the sixteen stock page 0x11
@@ -1000,6 +1003,34 @@ class FpsSpeedHid extends EventTarget {
 
 const fpsRead = [[8, 0, 0x06, ...Array(17).fill(0)], ...Array(19).fill([4])];
 const fpsZoneRead = [expectedLightingRead, [4], [4]];
+
+test('checks the full preset page and does not confirm a change hidden from the projection', async () => {
+  const initial = stockFpsPage.slice();
+  initial[0] = 8;
+  for (const drift of [false, true]) {
+    const hid = new FpsSpeedHid({ fps: initial, afterWrite(pages) {
+      const full = pages.get(0x06);
+      full[0] = 22;
+      if (drift) full[74] ^= 1; // Ripple speed byte omitted from the advertised projection.
+    } });
+    assert.deepEqual(await writeJ2w68LightOnOpenHidDevice(hid, 22), {
+      index: 22, before: 8, after: 22, applied: !drift, changed: drift ? [0, 74] : [0],
+    });
+    assert.deepEqual(hid.sends, [...fpsRead, stockFpsFrame, ...fpsRead]);
+    assert.equal(hid.listeners, 0);
+  }
+});
+
+test('requires the full preset shape before writing and does not retry after incomplete readback', async () => {
+  const badPreimage = new FpsSpeedHid({ malformedRead: 1 });
+  await assert.rejects(writeJ2w68LightOnOpenHidDevice(badPreimage, 22), /requires the complete 218-byte page 0x06; no write was sent/);
+  assert.deepEqual(badPreimage.sends, fpsRead);
+  assert.equal(badPreimage.listeners, 0);
+  const badReadback = new FpsSpeedHid({ malformedRead: 2 });
+  await assert.rejects(writeJ2w68LightOnOpenHidDevice(badReadback, 22), /not confirmed by complete page 0x06 readback.*nothing was restored/);
+  assert.deepEqual(badReadback.sends, [...fpsRead, stockFpsFrame, ...fpsRead]);
+  assert.equal(badReadback.listeners, 0);
+});
 
 function assertFpsPage({ speed, changed, page }, target, expectedChanged) {
   assert.equal(speed, target === stockFpsPage ? 10000 : 10426);

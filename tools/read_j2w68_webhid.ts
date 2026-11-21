@@ -132,27 +132,29 @@ export async function readJ2w68PageCrcOnOpenHidDevice(
     readJ2w68PageCrc(transport, opcode, { signal: session, trace }));
 }
 
-// A backlight preset is one bare frame that carries the preset index and that
-// preset's parameters, exactly as the stock client sends it. The write is judged
-// only by re-reading page 0x06 and checking its index byte, because every other
-// byte on that page belongs to parameters this client does not model yet.
+// Preset selection replays one captured bare frame. Require a complete page
+// before sending it and never accept a projected readback as confirmation.
 export async function writeJ2w68LightOnOpenHidDevice(
   device: OpenHidDevice, index: number, signal?: AbortSignal, { trace }: SessionOptions = {},
 ) {
   const effect = lightEffect(index);
   const frame = frameJ2w68Output(Uint8Array.from(effect.frame));
-  const randomTail = () => crypto.getRandomValues(new Uint8Array(19));
-  const readPage = () => withReportChannel(device, signal, (transport, session) =>
-    readJ2w68Page(transport, lightPageSelector, { signal: session, trace, randomTail }));
-  const before = await readPage();
+  const readPage = () => readJ2w68PageOnOpenHidDevice(device, lightPageSelector, signal, { trace });
+  const { candidateFullBytes: before } = await readPage();
+  if (before === null) throw new Error('Preset selection requires the complete 218-byte page 0x06; no write was sent.');
   await withReportChannel(device, signal, async (transport, session) => {
     trace?.('tx', frame.data);
     await transport.send(frame.reportId, frame.data, session, false);
   }, { tolerateUnsolicited: true });
-  const after = await readPage();
-  const result = readLightWrite(before.bytes, after.bytes, index);
-  return { applied: result.applied, index, before: result.before, after: result.after,
-    page: after.bytes, changed: result.changed };
+  let after: Uint8Array;
+  try {
+    const page = await readPage();
+    if (page.candidateFullBytes === null) throw new Error('Expected the complete 218-byte page 0x06');
+    after = page.candidateFullBytes;
+  } catch (cause) {
+    throw new Error('Preset write was not confirmed by complete page 0x06 readback. The keyboard may have changed; nothing was restored.', { cause });
+  }
+  return { ...readLightWrite(before, after, index), index };
 }
 
 function sameBytes(first: Uint8Array, second: Uint8Array) {

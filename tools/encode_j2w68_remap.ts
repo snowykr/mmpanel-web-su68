@@ -359,16 +359,14 @@ export function readLightEffect(body: Uint8Array): number | null {
   return body.length > lightOffset ? body[lightOffset] : null;
 }
 
-// Applying a preset is judged the same way as the record families: the page must
-// move and its index byte must end up holding the preset that was sent. The
-// preset's own parameters are not restored automatically — the captured frame
-// carries the parameters the stock panel used, and inventing a rollback for a
-// frame whose field layout is still partial would be a blind write.
+// Confirm only an index-only change in the complete preset page; the 38-byte
+// projection can hide other changed parameters. No rollback is inferred.
 export function readLightWrite(before: Uint8Array, after: Uint8Array, index: number) {
   // Page 0x06 keeps its index in byte 0, so this page has no leading token to
   // skip; every offset on it is content.
   const changed = remapPageDiff(before, after);
-  const applied = before.length === after.length && changed.length === 1 && changed[0] === 0 && readLightEffect(after) === index;
+  const applied = before.length === 218 && after.length === 218 &&
+    changed.length === 1 && changed[0] === lightOffset && readLightEffect(after) === index;
   return { applied, changed, before: readLightEffect(before), after: readLightEffect(after) };
 }
 
