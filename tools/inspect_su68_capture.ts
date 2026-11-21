@@ -90,11 +90,12 @@ const programmingPageFragmentCount = 401;
 const programmingPageAdvertisedBytes = 8;
 const pageCandidateFragmentBytes = 12;
 const programmingPageFinalBytes = 8;
-const lightingPageProfiles = {
+const fixedPageProfiles = {
+  0x01: { count: 2, advertised: 2 },
   0x06: { count: 19, advertised: 2 },
   0x11: { count: 2, advertised: 6 },
 } as const;
-type LightingPageSelector = keyof typeof lightingPageProfiles;
+type FixedPageSelector = keyof typeof fixedPageProfiles;
 const macroSequenceLayers = { 0x03: 1, 0x05: 2, 0x14: 3 } as const;
 type MacroSequenceSelector = keyof typeof macroSequenceLayers;
 const macroSequenceBufferBytes = 24_576;
@@ -115,8 +116,8 @@ interface FragmentExchange {
 interface BankExchange extends FragmentExchange { bank: Bank }
 interface PageExchange<Selector extends number> extends FragmentExchange { selector: Selector }
 
-interface LightingPageObservation {
-  selector: LightingPageSelector;
+interface FixedPageObservation<Selector extends FixedPageSelector> {
+  selector: Selector;
   requestFrame: number;
   fragmentIndexes: number[];
   status: 'complete' | 'partial' | 'unknown' | 'invalid';
@@ -185,8 +186,26 @@ function programmingPageSelector(selector: number): ProgrammingPageSelector | nu
     ? selector as ProgrammingPageSelector : null;
 }
 
-function lightingPageSelector(selector: number): LightingPageSelector | null {
-  return selector === 0x06 || selector === 0x11 ? selector : null;
+function isFixedPageSelector(selector: number): selector is FixedPageSelector {
+  return selector === 0x01 || selector === 0x06 || selector === 0x11;
+}
+
+function summarizeFixedPage<Selector extends FixedPageSelector>(
+  { selector, requestFrame, fragments, indexes, invalid, total, advertisedLength }: PageExchange<Selector>,
+): FixedPageObservation<Selector> {
+  const { count, advertised } = fixedPageProfiles[selector];
+  const status = invalid ? 'invalid'
+    : total !== count || advertisedLength !== advertised ? 'unknown'
+      : fragments.length !== count ? 'partial'
+      : 'complete';
+  return {
+    selector, requestFrame, fragmentIndexes: [...indexes], status,
+    advertisedProjectionHex: status === 'complete' ? fragments.map(payload => hex(payload.subarray(8, 8 + advertised))).join('') : null,
+    // Ordered fragments retain the nonfinal tails but stop at the last advertised length.
+    candidateFullHex: status === 'complete' ? fragments.map((payload, i) =>
+      hex(payload.subarray(8, 8 + (i === count - 1 ? advertised : pageCandidateFragmentBytes))),
+    ).join('') : null,
+  };
 }
 
 function isMacroSequenceSelector(selector: number): selector is MacroSequenceSelector {
@@ -276,7 +295,8 @@ export function inspectSu68Capture(bytes: Uint8Array) {
   }> = [];
   const ignored: Array<{ frame: number; reason: string }> = [];
   const exchanges: BankExchange[] = [];
-  const pageExchanges: PageExchange<ProgrammingPageSelector | LightingPageSelector>[] = [];
+  const pageExchanges: PageExchange<ProgrammingPageSelector | FixedPageSelector>[] = [];
+  const settingsWrites: Array<{ frame: number; logicalHex: string }> = [];
   const lightingWrites: LightingWriteObservation[] = [];
   const macroSequenceExchanges: MacroSequenceExchange[] = [];
   const pendingMacroSequences = new Map<MacroSequenceSelector, MacroSequenceExchange>();
@@ -413,6 +433,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
         }
       }
       if (logical[1] === 0x02 && direction === 'out') {
+        settingsWrites.push({ frame: p.frame, logicalHex: hex(logical) });
         const layers = settingsLayerIndexes(logical);
         if (layers) {
           entry.programmingLayerIndex = layers.programmingLayerIndex;
@@ -422,8 +443,8 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       if (logical[1] === 0) {
         const selector = logical[2];
         const bank = selector >= 0x19 && selector <= 0x1b ? (selector - 0x18) as Bank : null;
-        const lighting = lightingPageSelector(selector);
-        const page = programmingPageSelector(selector) ?? lighting;
+        const fixed = isFixedPageSelector(selector);
+        const page = programmingPageSelector(selector) ?? (fixed ? selector : null);
         const view = new DataView(logical.buffer, logical.byteOffset, logical.byteLength);
         entry.init = selector;
         entry.name = initNames[selector];
@@ -468,9 +489,10 @@ export function inspectSu68Capture(bytes: Uint8Array) {
             entry.fragment = { index, total };
             const exchange = pending.get(selector);
             if (!exchange) ignored.push({ frame: p.frame, reason: 'Page fragment without a captured request' });
-            else if (!acceptFragment(exchange, logical, null, null, lighting !== null)) {
-              ignored.push({ frame: p.frame, reason: lighting !== null
-                ? 'Invalid, duplicate, or out-of-order lighting page fragment' : 'Invalid or duplicate page fragment' });
+            else if (!acceptFragment(exchange, logical, null, null, fixed)) {
+              ignored.push({ frame: p.frame, reason: selector === 0x01
+                ? 'Invalid, duplicate, or out-of-order device configuration fragment'
+                : fixed ? 'Invalid, duplicate, or out-of-order lighting page fragment' : 'Invalid or duplicate page fragment' });
             }
           }
         } else if (isMacroSequenceSelector(selector)) {
@@ -559,29 +581,12 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       candidateFullPrefixBytes: candidate.length, coordinateMatches, descriptorAllStepCount,
     };
   });
-  const lightingExchanges = pageExchanges.filter(
-    (exchange): exchange is PageExchange<LightingPageSelector> => lightingPageSelector(exchange.selector) !== null,
-  );
-  const lightingPages = lightingExchanges.map(({ selector, requestFrame, fragments, indexes, invalid, total, advertisedLength }): LightingPageObservation => {
-    const { count, advertised } = lightingPageProfiles[selector];
-    const status = invalid ? 'invalid'
-      : total !== count || advertisedLength !== advertised ? 'unknown'
-        : fragments.length !== count ? 'partial'
-          : 'complete';
-    const entry: LightingPageObservation = {
-      selector, requestFrame, fragmentIndexes: [...indexes], status,
-      advertisedProjectionHex: null, candidateFullHex: null,
-    };
-    if (status === 'complete') {
-      // Replies are already in index order. The full candidate includes each
-      // nonfinal payload's tail but stops at the final advertised length.
-      entry.advertisedProjectionHex = fragments.map(payload => hex(payload.subarray(8, 8 + advertised))).join('');
-      entry.candidateFullHex = fragments.map((payload, i) =>
-        hex(payload.subarray(8, 8 + (i === count - 1 ? advertised : pageCandidateFragmentBytes))),
-      ).join('');
-    }
-    return entry;
-  });
+  const deviceConfigPages = pageExchanges.filter(
+    (exchange): exchange is PageExchange<0x01> => exchange.selector === 0x01,
+  ).map(summarizeFixedPage);
+  const lightingPages = pageExchanges.filter(
+    (exchange): exchange is PageExchange<0x06 | 0x11> => exchange.selector === 0x06 || exchange.selector === 0x11,
+  ).map(summarizeFixedPage);
   const macros: MacroObservation[] = macroAccumulators.map(({ record, requestFrame, steps, invalid }) => ({
     requestFrame,
     assignIndex: record.assignIndex,
@@ -605,5 +610,5 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     }).join('') : null;
     return { ...request, fragments, status, candidateFullHex };
   });
-  return { device, reports, banks, programmingPages, lightingPages, lightingWrites, macroSequencePages, macros, ignored };
+  return { device, reports, banks, deviceConfigPages, settingsWrites, programmingPages, lightingPages, lightingWrites, macroSequencePages, macros, ignored };
 }

@@ -402,6 +402,47 @@ test('retains exact stock lighting submissions separately from readback', () => 
   assert.deepEqual(capture.lightingPages, []);
 });
 
+test('retains full DEV_INIT pages and raw settings submissions without asserting device effects', () => {
+  const before = Buffer.from('050000010100010a013700000100', 'hex');
+  const after = Buffer.from(before);
+  after[11] = 2;
+  const read = bytes => [pageRequest(1), ...pageFragments(1, bytes, { total: 2, length: 2 })];
+  const sent = Buffer.from(settingsShape);
+  sent[13] = 2;
+  const unknownSettings = Buffer.from(sent);
+  unknownSettings[14] = 0;
+  const capture = inspectSu68Capture(pcap([
+    ...identity(), ...read(before), outFrame(sent), inFrame(sent), ...read(after),
+    outFrame(unknownSettings), packet({ endpoint: 3, status: 1 }),
+  ]));
+  assert.deepEqual(capture.deviceConfigPages, [before, after].map((bytes, index) => ({
+    selector: 1, requestFrame: index === 0 ? 3 : 8, fragmentIndexes: [1, 2], status: 'complete',
+    advertisedProjectionHex: '05000100', candidateFullHex: bytes.toString('hex'),
+  })));
+  assert.deepEqual(capture.settingsWrites, [{ frame: 6, logicalHex: sent.toString('hex') }, { frame: 11, logicalHex: unknownSettings.toString('hex') }]);
+  assert.equal(capture.reports.find(r => r.frame === 11).magneticLayerIndex, undefined);
+  assert.deepEqual(capture.ignored, [{ frame: 12, reason: 'Output completion failed' }]);
+  assert.deepEqual(capture.lightingPages, []);
+});
+
+test('withholds full configuration bytes without a complete ordered attributed exchange', () => {
+  const first = devInitReply(0);
+  const second = devInitReply(0, { index: 2 });
+  const request = pageRequest(1);
+  const inspect = frames => inspectSu68Capture(pcap([...identity(), ...frames])).deviceConfigPages;
+  assert.deepEqual(inspect([first, second]), []);
+  for (const [frames, expected] of [
+    [[request], ['unknown']], [[request, first], ['partial']], [[request, second, first], ['invalid']],
+    [[request, first, devInitReply(0, { index: 2, length: 3 })], ['invalid']],
+    [[request, first, request, first, second], ['invalid', 'invalid']],
+    [[request, first, second, packet({ endpoint: 3, status: 1 })], ['invalid']],
+  ]) {
+    const pages = inspect(frames);
+    assert.deepEqual(pages.map(p => p.status), expected);
+    assert.ok(pages.every(p => p.candidateFullHex === null && p.advertisedProjectionHex === null));
+  }
+});
+
 test('reports measured DEV_INIT and layer-setting indices only for exact known shapes', () => {
   const reports = frames => inspectSu68Capture(pcap([...identity(), ...frames])).reports;
   const settings = [];
