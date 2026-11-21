@@ -232,7 +232,7 @@ export function useLiveRead() {
       if (mounted.current) {
         setRemap(result.applied
           ? row === null
-            ? `Record ${keyIndex}: the DKS assignment was cleared (command byte at page[${result.typeOffset}] went to 0).`
+            ? `Record ${keyIndex}: the assignment was cleared (command byte at page[${result.typeOffset}] went to 0).`
             : `Record ${keyIndex}: DKS now triggers row ${row}, column ${column} for ${interval} ms (command byte at page[${result.typeOffset}] confirmed). The trigger cannot be read back.`
           : `Record ${keyIndex}: the page did not confirm the write (changed bytes: ${result.changed.join(', ') || 'none'}). Nothing was restored because the trigger is not readable — use MMPanel to set it back.`);
         setStatus(snapshot ? 'ready' : 'idle');

@@ -208,13 +208,17 @@ Three distinct record families were captured from the stock panel in one session
 | family | payload | page effect for key 5 |
 | --- | --- | --- |
 | binding | `d[5]=00`, `d[7]=row`, `d[8]=col`, `d[13]=01` | `page[225]` = row, `page[226]` = col |
-| type 3 | `d[5]=03`, `d[6]=<any>` | `page[220]` = `0x03` only |
-| type 2 | `d[5]=02`, `d[6]=n`, `d[7]=n` | `page[220]` = `0x02`, `page[222]` = `d[6]`, `page[223]` = `d[7]` |
+| FN (type 3) | `d[5]=03`, `d[6]=01` | `page[220]` = `0x03` only |
+| media (type 2) | `d[5]=02`, `d[6]=type`, `d[7]=index` | `page[220]` = `0x02`, `page[222]` = `d[6]`, `page[223]` = `d[7]` |
 | DKS | `d[5]=04`, `d[7]`/`d[8]` = trigger, `d[14]` = ms | `page[220]` = `0x04`, `page[262]` = ms |
 
 Every family clears with the same table-`0x02` record that carries only the key index, and each clear returned the page to its exact previous content, token included.
 
-Two negative results bound the fields. For type 3, `d[6]` is a constant: writing `0`, `1` and `2` all produced `page[220] = 0x03` and nothing else, so type 3 has no serialised payload of its own. For type 2 the payload is `d[6]` and `d[7]` only: writing `d[6]=4` moved `page[222]` from its baseline `0x01` to `0x04`, and writing `d[7]=5` moved `page[223]` to `0x05`.
+The labels come from the operator's own sequence in that captured session, MOD then FN then MEDIA, which is also the order the three set/clear pairs appear in the capture.
+
+Two negative results bound the fields. For FN (type 3), `d[6]` is a constant: writing `0`, `1` and `2` all produced `page[220] = 0x03` and nothing else, so FN has no serialised payload of its own. For media (type 2) the payload is `d[6]` and `d[7]` only: writing `d[6]=4` moved `page[222]` from its baseline `0x01` to `0x04`, and writing `d[7]=5` moved `page[223]` to `0x05`.
+
+All three families were replayed from this client and confirmed by readback in the served Studio page: `Record 5: FN applied (page changed at 220 to 0x3)`, then cleared back to zero, then `Record 5: Media applied (page changed at 220, 223 to 0x2, 0x2)`, then cleared again, leaving page `0x13` byte-identical to its pre-test content, token included.
 
 Key 6 behaves differently from key 5 for the same records — a type-3 write there touched `page[264]` and `page[270]` rather than a type byte at the key-5 offsets — so the families are proven for key 5's slot only. Any client that writes them must discover the effect from the diff and treat an unexpected byte as unconfirmed.
 

@@ -135,13 +135,15 @@ export function encodeJ2w68MediaRecord({ keyIndex, mediaType, mediaIndex }: Medi
 }
 
 // FN and media are confirmed by the values the write left behind, because the
-// packed layout puts each key's fields at its own offsets.
+// packed layout puts each key's fields at its own offsets. A field that already
+// held the requested value cannot appear in the diff, so the check accepts a
+// subset but requires the command's own type value to be present.
 export function readTypeWrite(before: Uint8Array, after: Uint8Array, expectedValues: number[]) {
-  const changed = bodyDiff(before, after);
-  const actual = changed.map(index => after[index]).sort((a, b) => a - b);
-  const want = [...expectedValues].sort((a, b) => a - b);
-  const applied = changed.length === want.length && actual.every((value, index) => value === want[index]);
-  return { applied, changed, values: actual };
+  const command = expectedValues[0];
+  const expected = [...expectedValues].sort((a, b) => a - b);
+  const values = bodyDiff(before, after).map(index => after[index]).sort((a, b) => a - b);
+  const applied = values.includes(command) && values.every(value => expected.includes(value));
+  return { applied, changed: bodyDiff(before, after), values, expected };
 }
 
 // SNAP's state byte is a fixed position in the live key table. Unlike the packed

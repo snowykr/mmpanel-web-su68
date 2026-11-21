@@ -270,3 +270,11 @@ test('reports an unconfirmed FN write', async () => {
   assert.equal(result.applied, false);
   assert.deepEqual(result.changed, []);
 });
+
+test('confirms a media write whose payload byte already held the requested value', async () => {
+  const hid = new Hid(true);
+  hid.page[222] = 0x01;
+  const result = await writeJ2w68TypeOnOpenHidDevice(hid, { keyIndex: 5, mediaType: 1, mediaIndex: 2 }, 'media', undefined);
+  assert.equal(result.applied, true);
+  assert.deepEqual(result.changed, [220, 223], 'the payload byte did not need to change');
+});

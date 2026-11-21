@@ -363,8 +363,8 @@ export function LiveSnapshot({
           <button className="quiet" type="button" disabled={status === 'reading'}
             onClick={() => onWriteDks(dksKey, dksRow, dksColumn, dksInterval)}>Set DKS</button>{" "}
           <button className="quiet" type="button" disabled={status === 'reading'}
-            onClick={() => onWriteDks(dksKey, null, 0, dksInterval)}>Clear DKS</button>{" "}
-          (writes page 0x13 and confirms only the command byte; the device never serialises the trigger key, so an assignment cannot be read back or undone here)
+            onClick={() => onWriteDks(dksKey, null, 0, dksInterval)}>Clear assignment</button>{" "}
+          (DKS confirms only the command byte; the device never serialises the trigger key. Clear assignment sends the same table-0x02 record and also clears an FN or media record)
         </div>
         <div className="muted">
           <span>FN / Media record</span>{" "}
