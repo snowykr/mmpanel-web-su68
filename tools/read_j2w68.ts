@@ -52,6 +52,7 @@ export async function readJ2w68PageCrc(
 // advertised bytes of the final one.
 const programmingPageProfile = { fragments: 401, advertised: 8 };
 const candidateProfiles = new Map([
+  [0x01, { fragments: 2, advertised: 2 }],
   [0x02, programmingPageProfile], [0x04, programmingPageProfile], [0x13, programmingPageProfile],
   [0x06, { fragments: 19, advertised: 2 }],
   [0x11, { fragments: 2, advertised: 6 }],

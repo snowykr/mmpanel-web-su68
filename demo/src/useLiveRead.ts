@@ -21,6 +21,7 @@ export type LivePageSummary = {
   candidateBytes: number | null;
   mode: CounterStrakeMode | 'unknown' | null;
   bindings: ReturnType<typeof readProgrammingBindings>;
+  deviceLayers?: { programming: number; magnetic: number };
 };
 
 type BatchResult = Su68BatchChange & { applied: number; skipped: number; failure: Su68BatchEditError | null };
@@ -334,7 +335,9 @@ export function useLiveRead() {
         setPage({ selector: result.selector, fragments: result.fragments, bytes: result.bytes.length,
           candidateBytes: result.candidateFullBytes?.length ?? null,
           head: Array.from(result.bytes.slice(0, 32), value => value.toString(16).padStart(2, '0')).join(' '),
-          mode: readCounterStrakeMode(result.selector, result.bytes), bindings: readProgrammingBindings(result) });
+          mode: readCounterStrakeMode(result.selector, result.bytes), bindings: readProgrammingBindings(result),
+          deviceLayers: result.selector === 0x01 && result.candidateFullBytes?.length === 14
+            ? { programming: result.candidateFullBytes[2], magnetic: result.candidateFullBytes[11] } : undefined });
         if (result.selector === lightingZonePageSelector) setLightingReadback({ page: result });
         if (result.selector === lightPageSelector) {
           if (recoveryRef.current) invalidateOwnedSu68FpsSpeedPage(hid);

@@ -1277,6 +1277,17 @@ test('reconstructs the witnessed 18-byte page 0x11 candidate from twelve bytes p
   assert.deepEqual([...page.candidateFullBytes], [...first, ...final.subarray(0, 6)]);
 });
 
+test('reads all fourteen DEV_INIT bytes without sending a layer selector', async () => {
+  const configuration = Buffer.from('050002010100010a013700010100','hex');
+  const replies = [packedReply(1, 2, 1, 2, configuration.subarray(0, 12)), packedReply(1, 2, 2, 2, configuration.subarray(12))];
+  const session = mockSession(transcript([[1, replies]]));
+  const page = await readJ2w68Page(session.transport, 1, { randomTail: session.randomTail });
+  assert.deepEqual(page.bytes, Uint8Array.of(5, 0, 1, 0));
+  assert.deepEqual(page.candidateFullBytes, Uint8Array.from(configuration));
+  const malformed = mockSession(transcript([[1, [replies[0], packedReply(1, 2, 2, 3, [1, 0, 0xff])]]]));
+  assert.equal((await readJ2w68Page(malformed.transport, 1, { randomTail: malformed.randomTail })).candidateFullBytes, null);
+});
+
 test('reconstructs the witnessed 218-byte page 0x06 candidate without changing the advertised projection', async () => {
   const payloads = Array.from({ length: 19 }, (_, index) =>
     Array.from({ length: 12 }, (_, offset) => index * 12 + offset + 1));

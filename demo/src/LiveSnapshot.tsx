@@ -563,6 +563,7 @@ export function LiveSnapshot({
         <div className="button-row">
           <button className="primary" type="button" disabled={status === 'reading'} onClick={onRead}>Read M{bank} snapshot</button>
           <button className="quiet" type="button" disabled={status === 'reading'} onClick={onReadInfo}>Read device info</button>
+          <button className="quiet" type="button" disabled={status === 'reading'} onClick={() => onReadPage(0x01)}>Read active layers</button>
           <button className="quiet" type="button" disabled={status === 'reading'} onClick={onReadPageCrcs}>Read page checksums</button>
           <button className="quiet" type="button" disabled={status === 'reading'} onClick={onReadLightingZones}>Read lighting zones</button>
           {pageCandidates.map(selector => (
@@ -576,6 +577,9 @@ export function LiveSnapshot({
         {snapshot?.bank === 2 && <LiveM2SpaceHead {...{ status, snapshot, recoveryBaseline, m2SpaceHead, onWriteM2SpaceHead }} />}
         {page && <p className="muted">Last page read, 0x{page.selector.toString(16)}: {page.fragments} fragments, {page.bytes} advertised bytes{page.candidateBytes !== null ? `, ${page.candidateBytes} candidate bytes` : ''}, first advertised bytes{" "}
           <code className="count">{page.head}</code>.</p>}
+        {page?.selector === 0x01 && <p className="muted" role="status">{page.deviceLayers
+          ? `Active Programming layer: ${page.deviceLayers.programming <= 2 ? page.deviceLayers.programming + 1 : 'unknown'}. Active magnetic bank: ${page.deviceLayers.magnetic <= 2 ? `M${page.deviceLayers.magnetic + 1}` : 'unknown'}.`
+          : 'Active layers unknown: the device configuration did not match the measured fragment shape.'}</p>}
         {page && <ProgrammingReadback {...page} />}
         {page?.mode != null && <p className="muted">Counter-strafe marker from the last page read:{" "}
           <code className="count">{page.mode === 'off' ? 'off' : page.mode === 'snap' ? 'SNAP' : page.mode === 'wasdDks' ? 'WASD DKS' : 'unknown'}</code>{" "}
