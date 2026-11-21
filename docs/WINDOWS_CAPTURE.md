@@ -30,3 +30,14 @@ Four conditions decide whether a HID-action capture contains anything. All four 
 Verify with our own traffic first: read one page through the probe while capturing and look for the masked request bytes. If they are absent, fix the four conditions before asking the operator to repeat a manual step; repeating the same user action against a broken capture produces nothing and costs an operator round.
 
 `tools/inspect_su68_capture.mjs` reports frames for a capture with exactly one SU68 descriptor. For a capture whose descriptors were injected before the device attached, decode the frames directly: the 20-byte payload after report ID `0x04` is XOR-masked, `0x08`-headed frames with the transmit mask and status frames with the receive mask.
+
+## Replaying a captured bare frame
+
+The stock panel does not wrap every write in `08 e1`/`08 e2`; the backlight-preset, rapid-trigger and macro frames are single bare records. `windows-page-crc-probe.cs` therefore exposes `RunBare(framesHex, pageHex)`: it comma-splits a list of 20-byte logical frames, sends each one exactly as the panel did, paces them 80 ms apart, and reads the named page before and after so the caller judges the result by the diff alone.
+
+```powershell
+Add-Type -Path page-crc-probe.cs
+[Su68PageCrcProbe]::RunBare('083101000201010a000a000a00b4001e00000000','19')
+```
+
+That call is the restore of one rapid-trigger save, and it reports `changed=292:14->0a`. A bare frame that the device ignores reports `tx:no-reply` and `changed=none` — which is what every macro frame does today, so an empty diff is evidence about the device's acceptance, not about the frame's spelling.

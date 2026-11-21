@@ -278,9 +278,25 @@ OUT 08 03 01 | 00 00 00 00 | 05 | 10 00 00 00 00 00 00 00 00 00 00 00
 
 A page diff after that reset shows the reset is partial: the record's type byte and binding returned to their defaults (`page[220] = 0x00`, `page[225]/[226] = 01/05`), but four step records stayed behind at `page[240..256)` — `78 35 00 20`, `88 35 00 20`, `a8 35 00 20`, `b8 35 00 20` where the pre-macro page was all zero. So a macro reset clears the assignment but not the stored steps, and the residue is inert while the type byte stays zero. Any client that later replays a macro record must clear those bytes itself rather than assume the reset did.
 
-Only the framing is established. The payload bytes of the `08 04` frames are not decoded and nothing was replayed from this client, so this family stays read-only documentation: a macro assignment has no known recovery path from our own frames, unlike the record families above.
+Only the framing is established by that earlier capture. A second capture recorded a real three-key macro from the physical keyboard — `A`, then `B`, then `C`, with the operator leaving a pause between them — and it decodes cleanly, because the panel's own list showed the same numbers:
 
-One limit matters for anyone reusing this capture: the operator recorded the macro with the panel's own on-screen keys rather than by pressing the physical keyboard. The step payloads are therefore whatever the panel generates for a UI click, and they do not prove how a recorded physical key is encoded. Repeating this capture from physical presses — and a second one with two different keys — is the cheapest way to separate key codes from the timing values, because the bytes left at `page[240..256)` after the reset increase by 16 and 32 between entries and look like per-step timings rather than key codes.
+```
+08 03 01 00 06 00 00 05 01 06 00 00 01 1e 00 …
+08 04 01 06 00 00 00 01 05 00 06 00 01 00 00 00 00 01 03 01
+08 04 01 06 00 01 00 01 05 00 06 00 5e 00 00 00 00 01 03 00
+08 04 01 06 00 02 00 01 05 00 06 00 29 09 00 00 00 05 04 01
+08 04 01 06 00 03 00 01 05 00 06 00 9c 00 00 00 00 05 04 00
+08 04 01 06 00 04 00 01 05 00 06 00 25 0a 00 00 00 03 04 01
+08 04 01 06 00 05 00 01 05 00 06 00 7c 00 00 00 00 03 04 00
+```
+
+The panel listed the six steps as `1`, `94 A`, `2345 B`, `156 B` (and, below the fold, `2597 C`, `124 C`). Bytes 12–13 of each `08 04` frame are exactly those numbers little-endian — `01 00`, `5e 00`, `29 09`, `9c 00`, `25 0a`, `7c 00` — so a step carries a delay or hold in milliseconds and the press/release kind sits in byte 19 (`01` then `00`). The only byte that differs between the three keys is byte 17 (`01`, `05`, `03`), which is therefore the key code the protocol uses here; it is not the HID usage, not ASCII, and not the key index the remap family uses.
+
+Saving that list changed four things on layer 1's page: `page 0x02[220]` became `0x01` (the type byte for this family, alongside `0x02` media, `0x03` FN and `0x04` DKS), `page 0x02[232]` became the target key, and `page 0x02[240..256)` received four 4-byte groups — `e0 35 00 20`, `f0 35 00 20`, `10 36 00 20`, `20 36 00 20`. Those groups are not the step data: none of `94`, `2345`, `2597` or `156` appears anywhere in the page.
+
+Replaying the seven frames from this client does not work. Sent bare, sent inside `08 e1`/`08 e2`, and paced 80 ms apart, every frame came back with no reply and the page diff was empty, while the same probe sends the remap, FN, media and rapid-trigger families successfully. The macro write needs context this client does not produce, and even a successful write would not be verifiable from page `0x02`, so the family stays documentation; the probe grew a `RunBare` entry point so the attempt is repeatable instead of folklore.
+
+The first capture of this family had one weakness: the steps were produced by clicking the panel's own on-screen keys, so they could not show how a physically pressed key is encoded. The second capture closes that — every step in it came from a real key press on the keyboard, and the physical presses appear in the same capture as `0x01` report traffic from the device — and the three keys differ only in byte 17.
 
 ### The backlight preset is one bare frame
 
@@ -314,6 +330,30 @@ Index 13 belongs to no tile on this firmware. Two presets were confirmed a secon
 The Studio now writes each preset by replaying the frame the panel itself sent for that preset, then reading page `0x06` and requiring its byte 0 to hold the index. The served page reported `Backlight preset 8 is applied (page 0x6 index 8).` and then `Backlight preset 22 is applied (page 0x6 index 22).`, and a final page read was byte-identical to the state before the test.
 
 A preset's parameters are not modelled yet, so a write applies the parameters that were captured with that frame rather than whatever the keyboard currently holds. No automatic rollback is attempted on a failed preset write, because restoring a page whose field layout is only partially known would be a blind write.
+
+### Key Range writes per-key rapid-trigger thresholds to page `0x19`
+
+The sidebar's `Key Range` view is the panel's rapid-trigger editor, not a bulk remap. Selecting a key paints two badges on it — a green press threshold above and a red release threshold below — and the `RT` button opens a panel with `Head`, `Trig` and `Release` sliders, a note reading `When the top is 0, it is in full RT mode`, and a separate `Apply to all, and restart.` control that restarts the keyboard. Only the per-key save was exercised here; the restart path is out of scope.
+
+Saving that panel sends one bare frame:
+
+```
+08 31 01 00 <key> 01 01 <head> <trig> <release> b4 00 1e 00 00 00 00
+```
+
+with every threshold in units of 1/200 mm, so `0.050` is `0x0a` and `0.100` is `0x14`. Two saves of key `A` prove it:
+
+| action | frame bytes 7–12 | page `0x19` |
+| --- | --- | --- |
+| save unchanged (`Head` `0.050`) | `0a 00 0a 00 0a 00` | no change at all |
+| raise `Head` to `0.100`, save | `14 00 0a 00 0a 00` | `[292]` `0x0a` → `0x14` |
+| replay `0a 00 0a 00 0a 00` from this client | — | `[292]` `0x14` → `0x0a` |
+
+That last row is the important one: unlike the macro family, this client can send the frame and the device applies it. The device answered each write with a `08 c9` status record, and the page readback is a real verification.
+
+The per-key fields are not fully mapped yet. Probing with `[4] = 0x03` and distinct thresholds moved `page 0x19[432]` and `[434]` instead of `[292]`, which means the byte at offset 4 selects a field group as well as a key, and per-key defaults differ (`0.150`/`0.900` on most keys, `0.050` on `A`, `0.250` on `SPACE`). Both offsets were restored to `0x1e` by resending the old values, and the final read of page `0x19` was byte-identical to the read taken before the experiment.
+
+So the transaction shape and its verification are established, but a writer must read page `0x19` first, change one field, and prove the change landed at the offset it expected. Shipping a knob that guesses the offset would be a blind write, so the Studio exposes nothing for this family yet.
 
 ### The counter-strafe modes are bare selector frames
 
