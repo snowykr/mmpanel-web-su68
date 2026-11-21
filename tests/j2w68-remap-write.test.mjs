@@ -1059,12 +1059,20 @@ test('confirms a preset switch only without collateral on either complete lighti
       if (collateral === 0x11) pages.get(0x11)[7] ^= 1;
     } });
     assert.deepEqual(await writeJ2w68LightOnOpenHidDevice(hid, 22), {
-      index: 22, before: 8, after: 22, applied: collateral === null,
+      alreadyActive: false, index: 22, before: 8, after: 22, applied: collateral === null,
       changed: collateral === 0x06 ? [0, 74] : [0], zonesChanged: collateral === 0x11,
     });
     assert.deepEqual(hid.sends, [...fpsRead, ...fpsZoneRead, stockFpsFrame, ...fpsRead, ...fpsZoneRead]);
     assert.equal(hid.listeners, 0);
   }
+});
+
+test('leaves edited parameters alone when the requested preset is already active', async () => {
+  const hid = new FpsSpeedHid({ fps: draggedFpsPage });
+  assert.deepEqual(await writeJ2w68LightOnOpenHidDevice(hid, 22), { alreadyActive: true });
+  assert.deepEqual(hid.sends, [...fpsRead, ...fpsZoneRead]);
+  assert.deepEqual(hid.pages.get(0x06), draggedFpsPage);
+  assert.equal(hid.listeners, 0);
 });
 
 test('requires both complete lighting preimages and never retries after incomplete readback', async () => {
@@ -1075,7 +1083,9 @@ test('requires both complete lighting preimages and never retries after incomple
     [[...fpsRead, ...fpsZoneRead, stockFpsFrame, ...fpsRead, ...fpsZoneRead], /complete readback of pages 0x06 and 0x11.*nothing was restored/],
   ];
   for (const [index, [sends, message]] of attempts.entries()) {
-    const hid = new FpsSpeedHid({ malformedRead: index + 1 });
+    const before = stockFpsPage.slice();
+    before[0] = 8;
+    const hid = new FpsSpeedHid({ fps: before, malformedRead: index + 1 });
     await assert.rejects(writeJ2w68LightOnOpenHidDevice(hid, 22), message);
     assert.deepEqual(hid.sends, sends);
     assert.equal(hid.listeners, 0);
@@ -1084,7 +1094,9 @@ test('requires both complete lighting preimages and never retries after incomple
 
 test('treats a rejected preset submission as uncertain without a retry or restore', async () => {
   const failure = new Error('HID transport lost');
-  const hid = new FpsSpeedHid({ afterWrite() { throw failure; } });
+  const before = stockFpsPage.slice();
+  before[0] = 8;
+  const hid = new FpsSpeedHid({ fps: before, afterWrite() { throw failure; } });
   await assert.rejects(writeJ2w68LightOnOpenHidDevice(hid, 22), error => {
     assert.match(error.message, /may have changed; nothing was restored/);
     assert.equal(error.cause, failure);

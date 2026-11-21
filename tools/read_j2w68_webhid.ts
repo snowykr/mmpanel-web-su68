@@ -1,5 +1,5 @@
 import { readJ2w68M1, readJ2w68Page, readJ2w68PageCrc, readJ2w68Version, type J2w68Trace, type J2w68Bank } from './read_j2w68.ts';
-import { dksCommand, encodeJ2w68BacklightBrightnessFrame, encodeJ2w68FpsSpeedFrame, encodeJ2w68LayerFrame, encodeJ2w68LightingZoneFrame, layerPage, programmingLayerConfigImage, lightEffect, lightPageSelector, lightingZonePageSelector, lightingZones, readBacklightBrightness, readFpsSpeed, readLightingZoneStates, readLightWrite, fnCommand, mediaCommand, encodeJ2w68DksClearRecord, encodeJ2w68DksRecord, encodeJ2w68DksSession, encodeJ2w68RemapSession, encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, key5TypeOffset, modeOffset, remapPairOffset, readDksWrite, readModeWrite, readRemapWrite, readAssignmentClear, readCounterStrakeMode, readTypeWrite, type BacklightBrightness, type DksAssignment, type DksClear, type CounterStrakeMode, type FnAssignment, type FpsSpeed, type J2w68Layer, type LightingZone, type MediaAssignment, type RemapBinding } from './encode_j2w68_remap.ts';
+import { dksCommand, encodeJ2w68BacklightBrightnessFrame, encodeJ2w68FpsSpeedFrame, encodeJ2w68LayerFrame, encodeJ2w68LightingZoneFrame, layerPage, programmingLayerConfigImage, lightEffect, lightOffset, lightPageSelector, lightingZonePageSelector, lightingZones, readBacklightBrightness, readFpsSpeed, readLightingZoneStates, readLightWrite, fnCommand, mediaCommand, encodeJ2w68DksClearRecord, encodeJ2w68DksRecord, encodeJ2w68DksSession, encodeJ2w68RemapSession, encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, key5TypeOffset, modeOffset, remapPairOffset, readDksWrite, readModeWrite, readRemapWrite, readAssignmentClear, readCounterStrakeMode, readTypeWrite, type BacklightBrightness, type DksAssignment, type DksClear, type CounterStrakeMode, type FnAssignment, type FpsSpeed, type J2w68Layer, type LightingZone, type MediaAssignment, type RemapBinding } from './encode_j2w68_remap.ts';
 import { frameJ2w68Output, type J2w68PageCrcOpcode } from './decode_j2w68.ts';
 
 interface OpenHidDevice extends EventTarget {
@@ -132,19 +132,20 @@ export async function readJ2w68PageCrcOnOpenHidDevice(
     readJ2w68PageCrc(transport, opcode, { signal: session, trace }));
 }
 
-// Preset selection replays one captured bare frame. Confirm an index-only
-// change on the complete preset page and no change on the complete zone page.
+// A transition replays one captured bare frame and must change only the
+// preset index. Reapplying the active preset could overwrite its parameters.
 export async function writeJ2w68LightOnOpenHidDevice(
   device: OpenHidDevice, index: number, signal?: AbortSignal, { trace }: SessionOptions = {},
 ) {
   const effect = lightEffect(index);
-  const frame = frameJ2w68Output(Uint8Array.from(effect.frame));
   const readPage = (selector: typeof lightPageSelector | typeof lightingZonePageSelector) =>
     readJ2w68PageOnOpenHidDevice(device, selector, signal, { trace });
   const { candidateFullBytes: before } = await readPage(lightPageSelector);
   if (before === null) throw new Error('Preset selection requires the complete 218-byte page 0x06; no write was sent.');
   const { candidateFullBytes: zonesBefore } = await readPage(lightingZonePageSelector);
   if (zonesBefore === null) throw new Error('Preset selection requires the complete 18-byte page 0x11; no write was sent.');
+  if (before[lightOffset] === index) return { alreadyActive: true } as const;
+  const frame = frameJ2w68Output(Uint8Array.from(effect.frame));
   try {
     await withReportChannel(device, signal, async (transport, session) => {
       trace?.('tx', frame.data);
@@ -156,7 +157,7 @@ export async function writeJ2w68LightOnOpenHidDevice(
     if (zonesAfter === null) throw new Error('Expected the complete 18-byte page 0x11.');
     const preset = readLightWrite(before, after, index);
     const zonesChanged = !sameBytes(zonesBefore, zonesAfter);
-    return { ...preset, index, zonesChanged, applied: preset.applied && !zonesChanged };
+    return { alreadyActive: false as const, ...preset, index, zonesChanged, applied: preset.applied && !zonesChanged };
   } catch (cause) {
     throw new Error('Preset write was not confirmed by complete readback of pages 0x06 and 0x11. The keyboard may have changed; nothing was restored.', { cause });
   }

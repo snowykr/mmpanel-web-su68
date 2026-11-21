@@ -620,7 +620,7 @@ export function LiveSnapshot({
           </select>{" "}
           <button className="quiet" type="button" disabled={writingBlocked}
             onClick={() => onWriteLight(lightIndex)}>Apply preset</button>{" "}
-          (replays captured parameters; checks both full pages: only the index may change on 0x06, and 0x11 must match)
+          (skips the active preset; switching replays captured parameters and checks that only the index changes on 0x06 and 0x11 is unchanged)
         </div>
         <div className="muted">
           <span>FPS speed</span>{" "}
