@@ -455,6 +455,134 @@ test('reports measured DEV_INIT and layer-setting indices only for exact known s
   assert.equal(negatives.at(-1).name, undefined);
 });
 
+test('retains exact macro sequence requests and replies independently for all Programming layers', () => {
+  const selectors = ['03', '05', '14'];
+  const requestHex = selector => `0800${selector}a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1`;
+  const firstHex = selector => `0800${selector}02000100030102030405060708090a0b0c`;
+  const finalHex = selector => `0800${selector}0200020002e1e2f3f4f5f6f7f8f9fafbfc`;
+  const capture = inspectSu68Capture(pcap([
+    ...identity(), ...selectors.map(selector => outFrame(Buffer.from(requestHex(selector), 'hex'))),
+    ...selectors.map(selector => inFrame(Buffer.from(firstHex(selector), 'hex'))),
+    ...selectors.map(selector => inFrame(Buffer.from(finalHex(selector), 'hex'))),
+  ]));
+  assert.deepEqual(capture.macroSequencePages, selectors.map((selector, i) => ({
+    selector: Number.parseInt(selector, 16), layer: i + 1, requestFrame: i + 3,
+    requestLogicalHex: requestHex(selector),
+    fragments: [
+      { frame: i + 6, index: 1, total: 2, advertisedLength: 3, logicalHex: firstHex(selector) },
+      { frame: i + 9, index: 2, total: 2, advertisedLength: 2, logicalHex: finalHex(selector) },
+    ],
+    status: 'complete', candidateFullHex: '0102030405060708090a0b0ce1e2',
+  })));
+  const names = selectors.map((_, i) => `KEY_M${i + 1}_SEQ_INIT`);
+  assert.deepEqual(capture.reports.map(entry => entry.name), [...names, ...names, ...names]);
+  assert.deepEqual(capture.reports.at(-1).fragment, { index: 2, total: 2 });
+  assert.deepEqual(capture.macros, []);
+  assert.deepEqual(capture.programmingPages, []);
+  assert.deepEqual(capture.lightingPages, []);
+  assert.deepEqual(capture.ignored, []);
+});
+
+test('distinguishes no macro sequence reply, missing indexes, and contradictory framing', () => {
+  const request = pageRequest(0x05);
+  const part = (index, options = {}) => pageFragment(0x05, index, Buffer.alloc(12, index), { total: 3, ...options });
+  const inspect = frames => inspectSu68Capture(pcap([...identity(), request, ...frames])).macroSequencePages[0];
+  for (const [frames, indexes, status] of [
+    [[], [], 'no-reply'],
+    [[part(1)], [1], 'partial'],
+    [[part(2), part(3)], [2, 3], 'partial'],
+    [[part(1), part(3)], [1, 3], 'partial'],
+    [[part(1), part(3), part(2)], [1, 3, 2], 'invalid'],
+    [[part(1), part(2), part(3), part(3)], [1, 2, 3, 3], 'invalid'],
+    [[part(1), part(2, { total: 2 })], [1, 2], 'invalid'],
+    [[part(0)], [0], 'invalid'],
+    [[part(4)], [4], 'invalid'],
+    [[part(1, { total: 0 })], [1], 'invalid'],
+    [[part(1, { length: 0 })], [1], 'invalid'],
+    [[part(3, { length: 13 })], [3], 'invalid'],
+  ]) {
+    const page = inspect(frames);
+    assert.equal(page.status, status);
+    assert.deepEqual(page.fragments.map(fragment => fragment.index), indexes);
+    assert.equal(page.candidateFullHex, null);
+  }
+});
+
+test('bounds macro sequence candidates to the stock 24,576-byte buffer', () => {
+  const selector = 0x14;
+  const inspect = frames => inspectSu68Capture(pcap([...identity(), pageRequest(selector), ...frames])).macroSequencePages[0];
+  const data = Buffer.alloc(24_576, 0xa5);
+  const page = inspect(pageFragments(selector, data, { total: 2048, length: 12 }));
+  assert.equal(page.status, 'complete');
+  assert.equal(page.candidateFullHex, data.toString('hex'));
+  const overrun = inspect([pageFragment(selector, 1, Buffer.alloc(12), { total: 2049, length: 1 })]);
+  assert.equal(overrun.status, 'invalid');
+  assert.equal(overrun.candidateFullHex, null);
+});
+
+test('isolates macro sequence requests and rejects failed, truncated, or overlapping exchanges', () => {
+  const selector = 0x03;
+  const request = pageRequest(selector);
+  const first = pageFragment(selector, 1, Buffer.alloc(12, 0x11), { total: 2 });
+  const final = pageFragment(selector, 2, Buffer.alloc(12, 0x22), { total: 2 });
+  const inspect = frames => inspectSu68Capture(pcap([...identity(), ...frames])).macroSequencePages;
+
+  const overlap = inspect([request, first, request, first, final]);
+  assert.deepEqual(overlap.map(page => [page.status, page.candidateFullHex, page.fragments.map(part => part.frame)]), [
+    ['invalid', null, [4]], ['invalid', null, [6, 7]],
+  ]);
+  const repeated = inspect([request, first, final, request, first, final]);
+  assert.deepEqual(repeated.map(page => [page.status, page.requestFrame, page.fragments.map(part => part.frame)]), [
+    ['complete', 3, [4, 5]], ['complete', 6, [7, 8]],
+  ]);
+
+  const truncated = Buffer.from(final.subarray(0, -1));
+  truncated.writeUInt32LE(truncated.length - 16, 8); // Snaplen cut; original and data lengths remain intact.
+  for (const [frames, retained] of [
+    [[request, first, truncated], [1]],
+    [[request, first, final, packet({ endpoint: 0x03, status: 1 })], [1, 2]],
+    [[request, packet({ endpoint: 0x03, status: 1 })], []],
+    [[request, first, packet({ status: 1, data: final.subarray(43) })], [1]],
+  ]) {
+    const [page] = inspect(frames);
+    assert.equal(page.status, 'invalid');
+    assert.equal(page.candidateFullHex, null);
+    assert.deepEqual(page.fragments.map(part => part.index), retained);
+  }
+
+  const otherRequest = packet({ endpoint: 0x03, complete: false, irp: 10n, data: report([8, 0, 5], txMask) });
+  const otherReply = pageFragment(5, 1, Buffer.alloc(12), { total: 1, length: 1 });
+  const failed = packet({ endpoint: 0x03, irp: 2n, status: 1 });
+  assert.deepEqual(inspect([request, first, otherRequest, otherReply, failed, final]).map(page => page.status), [
+    'invalid', 'complete',
+  ]);
+});
+
+test('attributes macro sequence evidence only after the target descriptor on MI_02', () => {
+  const request = report([8, 0, 0x03], txMask);
+  const reply = report([8, 0, 0x03, 1, 0, 1, 0, 1, 0x55], rxMask);
+  const out = options => packet({ endpoint: 0x03, complete: false, data: request, ...options });
+  const input = options => packet({ data: reply, ...options });
+  const beforeOrWrongTarget = [
+    out(), input(), ...identity(), ...identity(0x2233, 0x62, 9),
+    out({ address: 9 }), input({ address: 9 }),
+    out({ endpoint: 0x04 }), input({ endpoint: 0x84 }),
+    out({ transfer: 2 }), input({ transfer: 2 }),
+    out({ complete: true }), input({ complete: false }),
+  ];
+  const capture = inspectSu68Capture(pcap([...beforeOrWrongTarget, input()]));
+  assert.deepEqual(capture.macroSequencePages, []);
+  assert.deepEqual(capture.ignored, [{ frame: 15, reason: 'Macro sequence fragment without a captured request' }]);
+
+  const [page] = inspectSu68Capture(pcap([
+    ...beforeOrWrongTarget, out(), input({ address: 9 }), input({ endpoint: 0x84 }), input({ complete: false }),
+    pageFragment(5, 1, Buffer.alloc(12), { total: 1 }),
+  ])).macroSequencePages;
+  assert.equal(page.requestFrame, 15);
+  assert.equal(page.status, 'no-reply');
+  assert.deepEqual(page.fragments, []);
+});
+
 test('reports exact stock macro records and ordered steps without claiming stored pages', () => {
   for (const fixture of macroFixtures) {
     assert.equal(fixture.recordBytes.length, 20);
@@ -471,6 +599,7 @@ test('reports exact stock macro records and ordered steps without claiming store
       steps: fixture.expectedSteps,
       status: 'observed',
     }]);
+    assert.deepEqual(capture.macroSequencePages, []);
     const record = capture.reports.find(entry => entry.macroRecord);
     assert.deepEqual(record.macroRecord, {
       assignIndex: fixture.assignIndex, stepCount: fixture.stepCount, opaqueBytes: [0, 1, 0x1e, 0],

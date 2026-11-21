@@ -8,6 +8,7 @@ type Bank = 1 | 2 | 3;
 const initNames: Readonly<Record<number, string>> = {
   0x00: 'INIT_START', 0x01: 'DEV_INIT', 0x0f: 'G24_INIT', 0x11: 'LIGHT_INIT',
   0x09: 'MC_INIT', 0x07: 'MT_INIT', 0x12: 'MONITOR_CFG_INIT',
+  0x03: 'KEY_M1_SEQ_INIT', 0x05: 'KEY_M2_SEQ_INIT', 0x14: 'KEY_M3_SEQ_INIT',
   0x18: 'MAG_CAL_INIT', 0x19: 'MAG_CFG_M1_INIT', 0x1a: 'MAG_CFG_M2_INIT', 0x1b: 'MAG_CFG_M3_INIT',
   0xc7: 'MAG_CFG_M1_CRC_INIT', 0xc8: 'MAG_CFG_M2_CRC_INIT', 0xc9: 'MAG_CFG_M3_CRC_INIT',
   0xfe: 'INIT_END',
@@ -94,6 +95,9 @@ const lightingPageProfiles = {
   0x11: { count: 2, advertised: 6 },
 } as const;
 type LightingPageSelector = keyof typeof lightingPageProfiles;
+const macroSequenceLayers = { 0x03: 1, 0x05: 2, 0x14: 3 } as const;
+type MacroSequenceSelector = keyof typeof macroSequenceLayers;
+const macroSequenceBufferBytes = 24_576;
 const keyRows = 5;
 const keyColumns = 15;
 
@@ -124,6 +128,23 @@ interface LightingWriteObservation {
   frame: number;
   command: 0x05 | 0x11;
   logicalHex: string;
+}
+
+interface MacroSequenceFragment {
+  frame: number;
+  index: number;
+  total: number;
+  advertisedLength: number;
+  logicalHex: string;
+}
+
+interface MacroSequenceExchange {
+  selector: MacroSequenceSelector;
+  layer: typeof macroSequenceLayers[MacroSequenceSelector];
+  requestFrame: number;
+  requestLogicalHex: string;
+  fragments: MacroSequenceFragment[];
+  invalid: boolean;
 }
 
 interface MacroRecordFacts {
@@ -166,6 +187,14 @@ function programmingPageSelector(selector: number): ProgrammingPageSelector | nu
 
 function lightingPageSelector(selector: number): LightingPageSelector | null {
   return selector === 0x06 || selector === 0x11 ? selector : null;
+}
+
+function isMacroSequenceSelector(selector: number): selector is MacroSequenceSelector {
+  return selector === 0x03 || selector === 0x05 || selector === 0x14;
+}
+
+function isCompleteMacroSequence(exchange: MacroSequenceExchange): boolean {
+  return !exchange.invalid && exchange.fragments.length === exchange.fragments[0]?.total;
 }
 
 function hex(bytes: Uint8Array): string {
@@ -249,10 +278,12 @@ export function inspectSu68Capture(bytes: Uint8Array) {
   const exchanges: BankExchange[] = [];
   const pageExchanges: PageExchange<ProgrammingPageSelector | LightingPageSelector>[] = [];
   const lightingWrites: LightingWriteObservation[] = [];
+  const macroSequenceExchanges: MacroSequenceExchange[] = [];
+  const pendingMacroSequences = new Map<MacroSequenceSelector, MacroSequenceExchange>();
   const macroAccumulators: MacroAccumulator[] = [];
   let openMacro: MacroAccumulator | null = null;
   const pending = new Map<number, FragmentExchange>();
-  const submissions = new Map<bigint, FragmentExchange>();
+  const submissions = new Map<bigint, { invalid: boolean }>();
   let handSubmissions = 0;
 
   function beginExchange(selector: number, exchange: FragmentExchange, expectedTotal: number | null, irp: bigint) {
@@ -326,6 +357,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       ignored.push({ frame: p.frame, reason: 'Invalid or incomplete MI_02 report' });
       // A lost report may be part of an open settings transfer.
       for (const exchange of pending.values()) exchange.invalid = true;
+      for (const exchange of pendingMacroSequences.values()) exchange.invalid = true;
       if (direction === 'out' && openMacro) {
         openMacro.invalid = true;
         openMacro = null;
@@ -441,6 +473,38 @@ export function inspectSu68Capture(bytes: Uint8Array) {
                 ? 'Invalid, duplicate, or out-of-order lighting page fragment' : 'Invalid or duplicate page fragment' });
             }
           }
+        } else if (isMacroSequenceSelector(selector)) {
+          const pendingSequence = pendingMacroSequences.get(selector);
+          if (direction === 'out') {
+            const overlaps = pendingSequence !== undefined && !isCompleteMacroSequence(pendingSequence);
+            if (overlaps) pendingSequence.invalid = true;
+            const exchange: MacroSequenceExchange = {
+              selector, layer: macroSequenceLayers[selector], requestFrame: p.frame,
+              requestLogicalHex: hex(logical), fragments: [], invalid: overlaps,
+            };
+            macroSequenceExchanges.push(exchange);
+            pendingMacroSequences.set(selector, exchange);
+            submissions.set(p.irp, exchange);
+          } else {
+            const total = view.getUint16(3, true);
+            const index = view.getUint16(5, true);
+            entry.fragment = { index, total };
+            if (!pendingSequence) {
+              ignored.push({ frame: p.frame, reason: 'Macro sequence fragment without a captured request' });
+            } else {
+              const advertisedLength = logical[7];
+              const last = pendingSequence.fragments.at(-1);
+              // With a nonempty final fragment, any larger total would overrun
+              // the stock receiver's sequence buffer, even at minimum length.
+              if (total === 0 || total > macroSequenceBufferBytes / pageCandidateFragmentBytes ||
+                  index < 1 || index > total || advertisedLength < 1 || advertisedLength > pageCandidateFragmentBytes ||
+                  (last && (total !== last.total || index <= last.index))) {
+                pendingSequence.invalid = true;
+                ignored.push({ frame: p.frame, reason: 'Invalid, duplicate, or out-of-order macro sequence fragment' });
+              }
+              pendingSequence.fragments.push({ frame: p.frame, index, total, advertisedLength, logicalHex: hex(logical) });
+            }
+          }
         }
       }
     }
@@ -527,5 +591,19 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     steps: steps.map(({ index, delayMs, column, row, edge }) => ({ index, delayMs, column, row, edge })),
     status: invalid ? 'invalid' : steps.length !== record.stepCount ? 'partial' : 'observed',
   }));
-  return { device, reports, banks, programmingPages, lightingPages, lightingWrites, macros, ignored };
+  const macroSequencePages = macroSequenceExchanges.map(exchange => {
+    const { invalid, fragments, ...request } = exchange;
+    const status = invalid ? 'invalid'
+      : !fragments.length ? 'no-reply'
+        : isCompleteMacroSequence(exchange) ? 'complete' : 'partial';
+    // Strictly increasing, bounded indexes make a full count contiguous. The
+    // stock receiver copies all 12 bytes except in the final fragment; this
+    // establishes framing only, not step semantics or backing storage.
+    const candidateFullHex = status === 'complete' ? fragments.map(({ index, total, advertisedLength, logicalHex }) => {
+      const length = index === total ? advertisedLength : pageCandidateFragmentBytes;
+      return logicalHex.slice(8 * 2, (8 + length) * 2);
+    }).join('') : null;
+    return { ...request, fragments, status, candidateFullHex };
+  });
+  return { device, reports, banks, programmingPages, lightingPages, lightingWrites, macroSequencePages, macros, ignored };
 }
