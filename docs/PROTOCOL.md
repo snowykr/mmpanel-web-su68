@@ -247,7 +247,7 @@ A first attempt at this write failed because it sent `d[5] = 0` with zeroed row 
 
 ### The three layers are three pages
 
-The stock panel has three layer icons above the keyboard grid. Switching layer sends one bare frame with no begin/end wrapper:
+The stock panel has three layer icons above the keyboard grid. The layer setting is a bare `08 02` frame with no begin/end wrapper. Stock Programming selection also sent a separate `08 11` lighting report in the capture below; replay observations of the bare frame are distinct from the stock transaction:
 
 ```
 OUT 08 02 05 00 <layer - 1> 01 01 00 01 0a 01 37 00 00 01 00 00 00 00 00
@@ -270,7 +270,11 @@ The verification runs read the candidate pages after each write:
 - layer 2 selected, key 5 written the same way → only `page[226]` of page `0x04` moved; the clear restored it.
 - layer 3 selected, key 5 written the same way → only `page[226]` of page `0x13` moved, which is the behaviour documented below.
 
-The experiments confirmed layer routing by reading the candidate pages. The separate **Read active layers** action now displays `DEV_INIT` offsets 2 (Programming) and 11 (magnetic) from the full 14-byte image. The real-device Studio read verified the layer-1/M1 display only. Studio's Programming write path still sends the captured layer frame, reads the expected page, writes the record, then checks that page again; it does not read `DEV_INIT` around selection or verify that other pages are unchanged. The captured selector hard-codes logical byte 13 to `00`, the same byte the stock magnetic selector varies. Preservation of an active M2/M3 bank when changing Programming layers is not verified.
+The experiments confirmed layer routing by reading the candidate pages. A separate stock capture, `layer-e32.pcap` (SHA-256 prefix `b0d48bbc53343e83`), starts with a complete `DEV_INIT` at request 8067: `050002010100010a013700000100` (Programming layer 3, magnetic M1). The advertised projection `05000100` omits both indices. The capture shows the panel send Programming indices `1`, `0`, and `2` at frames 10725, 11273, and 11577 respectively. Each is immediately followed by `08 11` at frames 10727, 11275, and 11579 carrying `ffffffff000101010001400100010a070850`, identical to the full lighting page read at request 8079. There is no later complete `DEV_INIT` or `0x11` read in that capture. The repeated payload therefore does not prove lighting preservation or that the companion is required. The later `fx1-e33.pcap` (SHA-256 prefix `4779c09a874e0ae0`) reports Programming layer 1 at `DEV_INIT` request 19705, but the capture gap prevents attributing it to a particular selector write.
+
+Across 101 attributed captures (115 distinct files by SHA-256 from `captures/` and the top level of `/tmp`), 171 complete `DEV_INIT` pages reported 159 layer-1 and 12 layer-3 states, with no layer-2 state. Nine of 54 `08 02` submissions carried a nonzero Programming index: one layer-2 request above and eight layer-3 requests across `layer-e32`, `zone-e30` and `zone2-e31`. No complete before/after `DEV_INIT` pair in the same capture brackets a Programming-only transition. This absence is scoped to this archive; it does not invalidate the separate page-routing trials.
+
+The separate **Read active layers** action now displays `DEV_INIT` offsets 2 (Programming) and 11 (magnetic) from the full 14-byte image. The real-device Studio read verified the layer-1/M1 display only. Studio's Programming write path still sends the captured layer frame, reads the expected page, writes the record, then checks that page again; it does not read `DEV_INIT` around selection or verify that other pages are unchanged. The captured selector hard-codes logical byte 13 to `00`, the same byte the stock magnetic selector varies. Preservation of an active M2/M3 bank when changing Programming layers is not verified.
 
 After the operator's restoration in this test, pages `0x02` and `0x13` matched their baselines byte for byte, token included. Selectors `0xc1`, `0xc2` and `0xc8` still reported `ce 7e 22 74`, `e2 19 3c 96` and `af ff 07 ba`; `0xc8` is the magnetic M2 CRC, not the layer-3 page token. Selector `0x14` did not return a page.
 
