@@ -247,7 +247,9 @@ OUT 08 03 01 | 00 00 00 00 | 05 | 10 00 00 00 00 00 00 00 00 00 00 00
 
 A page diff after that reset shows the reset is partial: the record's type byte and binding returned to their defaults (`page[220] = 0x00`, `page[225]/[226] = 01/05`), but four step records stayed behind at `page[240..256)` — `78 35 00 20`, `88 35 00 20`, `a8 35 00 20`, `b8 35 00 20` where the pre-macro page was all zero. So a macro reset clears the assignment but not the stored steps, and the residue is inert while the type byte stays zero. Any client that later replays a macro record must clear those bytes itself rather than assume the reset did.
 
-Only the framing is established. The payload bytes of the `08 04` frames are not decoded, no page diff was taken, and nothing was replayed from this client, so this family stays read-only documentation: a macro assignment has no known recovery path from our own frames, unlike the record families above.
+Only the framing is established. The payload bytes of the `08 04` frames are not decoded and nothing was replayed from this client, so this family stays read-only documentation: a macro assignment has no known recovery path from our own frames, unlike the record families above.
+
+One limit matters for anyone reusing this capture: the operator recorded the macro with the panel's own on-screen keys rather than by pressing the physical keyboard. The step payloads are therefore whatever the panel generates for a UI click, and they do not prove how a recorded physical key is encoded. Repeating this capture from physical presses — and a second one with two different keys — is the cheapest way to separate key codes from the timing values, because the bytes left at `page[240..256)` after the reset increase by 16 and 32 between entries and look like per-step timings rather than key codes.
 
 ### The counter-strafe modes are bare selector frames
 
