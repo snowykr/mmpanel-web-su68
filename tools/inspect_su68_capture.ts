@@ -385,7 +385,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     const overlaps = previous !== undefined &&
       (previous.invalid || previous.fragments.length !== (expectedTotal ?? previous.total));
     if (overlaps && previous) previous.invalid = true;
-    exchange.invalid = overlaps;
+    exchange.invalid ||= overlaps;
     pending.set(selector, exchange);
     submissions.set(irp, exchange);
   }
@@ -495,8 +495,13 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       write.replyWindow.replies.push({ frame: p.frame, logicalHex: hex(logical),
         matchesKnownType1Receipt: write.subtype === 1 && receiptShapeLayer === layer });
     }
+    // Observed INIT requests contain only the header and selector. A nonzero
+    // tail is outside that framing and must not supply readback evidence.
+    const initRequestVariant = direction === 'out' && logical[0] === 0x08 && logical[1] === 0 &&
+      logical.subarray(3).some(byte => byte !== 0);
+    if (initRequestVariant) ignored.push({ frame: p.frame, reason: 'Unmeasured INIT request payload' });
     if (direction === 'out' && logical[0] !== 0x04 && logical[0] !== 0x10 &&
-        !(logical[0] === 0x08 && logical[1] === 0x00)) {
+        (!(logical[0] === 0x08 && logical[1] === 0) || initRequestVariant)) {
       // A setting write or unknown outbound report can break descriptor context.
       lastDescriptorBarrier = p.frame;
     }
@@ -595,7 +600,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
           if (direction === 'out') {
             const exchange: BankExchange = {
               bank, requestFrame: p.frame, lastFragmentFrame: null, fragments: [], indexes: new Set(),
-              handCountAtLastFragment: handSubmissions, gapsWithOneHand: 0, invalid: false,
+              handCountAtLastFragment: handSubmissions, gapsWithOneHand: 0, invalid: initRequestVariant,
               total: j2w68BankFragmentCount, advertisedLength: null,
             };
             exchanges.push(exchange);
@@ -614,7 +619,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
           if (direction === 'out') {
             const exchange: PageExchange<typeof page> = {
               selector: page, requestFrame: p.frame, lastFragmentFrame: null, fragments: [], indexes: new Set(),
-              handCountAtLastFragment: handSubmissions, gapsWithOneHand: 0, invalid: false,
+              handCountAtLastFragment: handSubmissions, gapsWithOneHand: 0, invalid: initRequestVariant,
               total: null, advertisedLength: null,
             };
             pageExchanges.push(exchange);
@@ -645,7 +650,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
               ? descriptor.requestFrame : null;
             const exchange: MacroSequenceExchange = {
               selector, layer, requestFrame: p.frame, requestLogicalHex: hex(logical),
-              precedingDescriptorRequestFrame, interveningBarrier: false, fragments: [], invalid: overlaps,
+              precedingDescriptorRequestFrame, interveningBarrier: false, fragments: [], invalid: overlaps || initRequestVariant,
             };
             macroSequenceExchanges.push(exchange);
             pendingMacroSequences.set(selector, exchange);

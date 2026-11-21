@@ -635,7 +635,7 @@ test('reports measured DEV_INIT and layer-setting indices only for exact known s
 
 test('retains exact macro sequence requests and replies independently for all Programming layers', () => {
   const selectors = ['03', '05', '14'];
-  const requestHex = selector => `0800${selector}a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1`;
+  const requestHex = selector => `0800${selector}${'00'.repeat(17)}`;
   const firstHex = selector => `0800${selector}02000100030102030405060708090a0b0c`;
   const finalHex = selector => `0800${selector}0200020002e1e2f3f4f5f6f7f8f9fafbfc`;
   const capture = inspectSu68Capture(pcap([
@@ -697,6 +697,7 @@ test('does not link a stale, incomplete, or contradicted macro descriptor', () =
     [descriptor[0], setting, ...fragments, request],          // potential mutation during descriptor read
     [descriptor[0], ...fragments.toReversed(), request],      // unordered even though all indexes are present
     [...descriptor, outFrame(Buffer.from([0xff])), request], // unclassified outbound report
+    [...descriptor, outFrame([8, 0, 0x06, 1]), request],      // unmeasured INIT payload
     [...descriptor, malformed, request],                     // lost target report
     [...descriptor, failed, request],                        // failed output before the request
     [...descriptor, request, fragments.at(-1)],               // later duplicate contradicts selected descriptor
@@ -755,6 +756,7 @@ test('decodes field-wise macro data only from exact same-layer capture pairs', (
     [...descriptor(4), request, ...parts],
     [...base, request, outFrame(settingsShape), ...parts],
     [...base, request, parts[0], outFrame(Buffer.of(0xff)), parts[1]],
+    [...base, request, parts[0], outFrame([8, 0, 0x06, 1]), parts[1]],
     [...base, request, parts[0], pageRequest(0x02), parts[1]],
     [...base, request, ...reply(0x03, sequence.subarray(0, -1))],
     [...base, request, ...reply(0x03, Buffer.concat([sequence, Buffer.of(0xff)]))],
@@ -766,6 +768,41 @@ test('decodes field-wise macro data only from exact same-layer capture pairs', (
     assert.equal(result.hostLayoutCandidate, null);
   }
   assert.equal(read([...base, request, parts[0]]).hostLayoutCandidate, null);
+});
+
+test('does not credit readback to INIT lookalikes with nonzero payload bytes', () => {
+  const tailVariant = selector => outFrame([8, 0, selector, ...Buffer.alloc(16), 1]);
+  const descriptor = candidatePrefix();
+  descriptor.writeUInt16LE(2, 4);
+  const fragments = pageFragments(0x02, descriptor);
+  const sequenceReply = pageFragment(0x03, 1, Buffer.of(1, 2), { total: 1, length: 2 });
+  const badDescriptor = inspectSu68Capture(pcap([
+    ...identity(), tailVariant(0x02), ...fragments, pageRequest(0x03), sequenceReply,
+  ]));
+  assert.equal(badDescriptor.programmingPages[0].status, 'invalid');
+  assert.equal(badDescriptor.programmingPages[0].candidateFullPrefixHex, null);
+  assert.equal(badDescriptor.macroSequencePages[0].precedingDescriptor, null);
+  assert.equal(badDescriptor.macroSequencePages[0].status, 'complete');
+
+  const badSequence = inspectSu68Capture(pcap([
+    ...identity(), pageRequest(0x02), ...fragments, tailVariant(0x03), sequenceReply,
+  ]));
+  assert.equal(badSequence.programmingPages[0].status, 'complete');
+  assert.equal(badSequence.macroSequencePages[0].status, 'invalid');
+  assert.equal(badSequence.macroSequencePages[0].requestLogicalHex, `080003${'00'.repeat(16)}01`);
+  assert.equal(badSequence.macroSequencePages[0].candidateFullHex, null);
+  assert.equal(badSequence.macroSequencePages[0].fragments.length, 1);
+  assert.deepEqual(badSequence.ignored, [{ frame: 405, reason: 'Unmeasured INIT request payload' }]);
+
+  const captured = inspectSu68Capture(pcap([
+    ...identity(), tailVariant(0x19), ...Array.from({ length: 88 }, (_, i) => fragment(i + 1)),
+    tailVariant(0x11), pageFragment(0x11, 1, Buffer.alloc(12), { total: 2, length: 6 }),
+    pageFragment(0x11, 2, Buffer.alloc(12), { total: 2, length: 6 }),
+  ]));
+  assert.equal(captured.banks[0].status, 'invalid');
+  assert.equal(captured.banks[0].fullHex, null);
+  assert.equal(captured.lightingPages[0].status, 'invalid');
+  assert.equal(captured.lightingPages[0].candidateFullHex, null);
 });
 
 test('distinguishes no macro sequence reply, missing indexes, and contradictory framing', () => {
