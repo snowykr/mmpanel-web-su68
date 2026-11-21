@@ -363,9 +363,9 @@ export function inspectSu68Capture(bytes: Uint8Array) {
   const ignored: Array<{ frame: number; reason: string }> = [];
   const exchanges: BankExchange[] = [];
   const magneticWrites: MagneticWriteObservation[] = [];
-  // An IRP with one attributable write holds that write. A count represents
-  // outstanding submissions for an untracked command or a capture conflict.
-  const pendingOutputs = new Map<bigint, OutputSubmission | number>();
+  // One outstanding submission may carry a read exchange or write receipt.
+  // A count represents untracked commands or submissions in conflict.
+  const pendingOutputs = new Map<bigint, OutputSubmission | FragmentExchange | MacroSequenceExchange | number>();
   let openMagneticWrite: { write: MagneticWriteObservation; layer: number } | null = null;
   const pageExchanges: PageExchange<ProgrammingPageSelector | FixedPageSelector>[] = [];
   const settingsWrites: Array<{ frame: number; logicalHex: string }> = [];
@@ -376,18 +376,21 @@ export function inspectSu68Capture(bytes: Uint8Array) {
   const macroAccumulators: MacroAccumulator[] = [];
   let openMacro: MacroAccumulator | null = null;
   const pending = new Map<number, FragmentExchange>();
-  const submissions = new Map<bigint, { invalid: boolean }>();
   let handSubmissions = 0;
   let lastDescriptorBarrier = 0;
 
-  function beginExchange(selector: number, exchange: FragmentExchange, expectedTotal: number | null, irp: bigint) {
+  function trackRead(irp: bigint, exchange: FragmentExchange | MacroSequenceExchange, uniqueOutput: boolean) {
+    if (uniqueOutput) pendingOutputs.set(irp, exchange);
+    else exchange.invalid = true;
+  }
+
+  function beginExchange(selector: number, exchange: FragmentExchange, expectedTotal: number | null) {
     const previous = pending.get(selector);
     const overlaps = previous !== undefined &&
       (previous.invalid || previous.fragments.length !== (expectedTotal ?? previous.total));
     if (overlaps && previous) previous.invalid = true;
     exchange.invalid ||= overlaps;
     pending.set(selector, exchange);
-    submissions.set(irp, exchange);
   }
 
   // Both bank and page replies are fragment streams. The caller supplies the
@@ -443,19 +446,20 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     if (p.transfer !== 1 || (p.endpoint !== 0x83 && p.endpoint !== 0x03)) continue;
     const direction = p.endpoint === 0x83 ? 'in' : 'out';
     if (direction === 'out' && p.completion) {
-      const exchange = submissions.get(p.irp);
-      submissions.delete(p.irp);
       const output = pendingOutputs.get(p.irp);
       if (typeof output === 'number' && output > 1) pendingOutputs.set(p.irp, output - 1);
       else pendingOutputs.delete(p.irp);
-      if (typeof output === 'object' && !p.truncated) {
-        output.outputCompletion = { frame: p.frame, status: p.status };
+      if (typeof output === 'object') {
+        if ('outputCompletion' in output) {
+          if (!p.truncated) output.outputCompletion = { frame: p.frame, status: p.status };
+        } else if (p.truncated || p.status !== 0) {
+          output.invalid = true;
+        }
       }
-      if (p.truncated || p.status !== 0) closeMagneticWindow(p.frame, 'invalid-transfer');
-      if (p.status !== 0) {
-        if (exchange) exchange.invalid = true;
+      if (p.truncated || p.status !== 0) {
+        closeMagneticWindow(p.frame, 'invalid-transfer');
         lastDescriptorBarrier = p.frame;
-        ignored.push({ frame: p.frame, reason: 'Output completion failed' });
+        ignored.push({ frame: p.frame, reason: p.truncated ? 'Truncated output completion' : 'Output completion failed' });
       }
       continue;
     }
@@ -463,9 +467,11 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     const outstandingOutput = direction === 'out' ? pendingOutputs.get(p.irp) : undefined;
     const uniqueOutput = direction === 'out' && outstandingOutput === undefined;
     if (direction === 'out') {
-      submissions.delete(p.irp);
-      // Do not assign any completion to a particular write when submissions
-      // overlap. Drain the observed conflict before permitting this IRP again.
+      // Ambiguous completions cannot certify a write or rule out a failed read.
+      // Drain the observed conflict before permitting this IRP again.
+      if (typeof outstandingOutput === 'object' && !('outputCompletion' in outstandingOutput)) {
+        outstandingOutput.invalid = true;
+      }
       const count = typeof outstandingOutput === 'number' ? outstandingOutput : Number(outstandingOutput !== undefined);
       pendingOutputs.set(p.irp, count + 1);
     }
@@ -604,7 +610,8 @@ export function inspectSu68Capture(bytes: Uint8Array) {
               total: j2w68BankFragmentCount, advertisedLength: null,
             };
             exchanges.push(exchange);
-            beginExchange(selector, exchange, j2w68BankFragmentCount, p.irp);
+            beginExchange(selector, exchange, j2w68BankFragmentCount);
+            trackRead(p.irp, exchange, uniqueOutput);
           } else {
             const total = view.getUint16(3, true);
             const index = view.getUint16(5, true);
@@ -623,7 +630,8 @@ export function inspectSu68Capture(bytes: Uint8Array) {
               total: null, advertisedLength: null,
             };
             pageExchanges.push(exchange);
-            beginExchange(selector, exchange, null, p.irp);
+            beginExchange(selector, exchange, null);
+            trackRead(p.irp, exchange, uniqueOutput);
           } else {
             const total = view.getUint16(3, true);
             const index = view.getUint16(5, true);
@@ -654,7 +662,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
             };
             macroSequenceExchanges.push(exchange);
             pendingMacroSequences.set(selector, exchange);
-            submissions.set(p.irp, exchange);
+            trackRead(p.irp, exchange, uniqueOutput);
           } else {
             const total = view.getUint16(3, true);
             const index = view.getUint16(5, true);

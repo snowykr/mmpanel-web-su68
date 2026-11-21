@@ -53,11 +53,12 @@ function pcap(packets) {
   return Buffer.concat([header, ...packets]);
 }
 
-const m1 = () => packet({ endpoint: 0x03, complete: false, data: m1Tx });
+let nextReadIrp = 100n;
+const m1 = (irp = nextReadIrp++) => packet({ endpoint: 0x03, complete: false, irp, data: m1Tx });
 const fragment = index => packet({ data: report([8, 0, 0x19, 88, 0, index, 0, 8], rxMask) });
 
-function pageRequest(selector) {
-  return packet({ endpoint: 0x03, complete: false, data: report([8, 0, selector], txMask) });
+function pageRequest(selector, irp = nextReadIrp++) {
+  return packet({ endpoint: 0x03, complete: false, irp, data: report([8, 0, selector], txMask) });
 }
 
 function pageFragment(selector, index, data, { address = 2, total = 401, length = 8 } = {}) {
@@ -196,7 +197,7 @@ test('retains only fragment 1 for the captured Windows M1 exchange', () => {
   const response = report([], rxMask);
   Buffer.from('04626d7d3e3f2ff04b', 'hex').copy(response);
   const capture = inspectSu68Capture(pcap([
-    ...identity(), m1(), packet({ endpoint: 0x03 }),
+    ...identity(), m1(2n), packet({ endpoint: 0x03 }),
     packet({ data: response }), packet({ complete: false }),
   ]));
   assert.deepEqual(capture.reports.at(-1).fragment, { index: 1, total: 88 });
@@ -216,7 +217,7 @@ test('requires 88 unique fragments from one request before approving a decoded s
   assert.equal(complete.fullHex, bytes.toString('hex'));
   const [duplicate] = getBank([m1(), ...parts, fragment(1)]);
   const [missing] = getBank([m1(), ...parts.slice(1)]);
-  const [failed] = getBank([m1(), ...parts, packet({ endpoint: 0x03, status: 1 })]);
+  const [failed] = getBank([m1(2n), ...parts, packet({ endpoint: 0x03, status: 1 })]);
   assert.deepEqual([duplicate, missing, failed].map(bank => [bank.status, bank.fullHex]), [
     ['invalid', null], ['incomplete', null], ['invalid', null],
   ]);
@@ -308,6 +309,40 @@ test('withholds write completions across unresolved IRP overlaps and truncated c
   ]));
   assert.deepEqual(lightingWrites.map(w => [w.frame, w.outputCompletion]), [[3, null], [9, null]]);
   assert.deepEqual(magneticWrites.map(w => [w.frame, w.outputCompletion]), [[6, null], [11, { frame: 12, status: 0 }]]);
+});
+
+test('invalidates readbacks on both sides of an IRP overlap and allows reuse after it drains', () => {
+  const irp = 5n;
+  const complete = () => packet({ endpoint: 0x03, irp });
+  const zones = () => pageFragments(0x11, Buffer.alloc(18), { total: 2, length: 6 });
+  const sequence = () => pageFragment(0x03, 1, Buffer.of(1), { total: 1, length: 1 });
+  const result = inspectSu68Capture(pcap([
+    ...identity(), pageRequest(0x11, irp), ...zones(), pageRequest(0x03, irp),
+    complete(), m1(irp), sequence(), complete(), complete(),
+    ...Array.from({ length: 88 }, (_, i) => fragment(i + 1)),
+    pageRequest(0x05, irp), complete(), pageFragment(0x05, 1, Buffer.of(2), { total: 1, length: 1 }),
+  ]));
+  assert.deepEqual(result.lightingPages.map(p => [p.status, p.candidateFullHex]), [['invalid', null]]);
+  assert.deepEqual(result.banks.map(p => [p.status, p.fullHex]), [['invalid', null]]);
+  assert.deepEqual(result.macroSequencePages.map(p => [p.status, p.candidateFullHex]), [
+    ['invalid', null], ['complete', '02'],
+  ]);
+});
+
+test('rejects complete-looking reads with truncated matching OUT completions', () => {
+  const irp = 5n;
+  const truncated = packet({ endpoint: 0x03, irp, data: Buffer.of(1, 2) }).subarray(0, -1);
+  truncated.writeUInt32LE(truncated.length - 16, 8);
+  const report = pageFragment(0x03, 1, Buffer.of(1), { total: 1, length: 1 });
+  const capture = inspectSu68Capture(pcap([
+    ...identity(), pageRequest(0x03, irp), report, truncated,
+    pageRequest(0x05, irp), packet({ endpoint: 0x03, irp }),
+    pageFragment(0x05, 1, Buffer.of(2), { total: 1, length: 1 }),
+  ]));
+  assert.deepEqual(capture.ignored, [{ frame: 5, reason: 'Truncated output completion' }]);
+  assert.deepEqual(capture.macroSequencePages.map(p => [p.status, p.candidateFullHex, p.fragments.length]), [
+    ['invalid', null, 1], ['complete', '02', 1],
+  ]);
 });
 
 test('counts only gaps containing exactly one outbound HAND submission', () => {
@@ -437,7 +472,7 @@ test('withholds fixed page bytes for partial, anomalous, or unattributed replies
     [0x06, 19, 2, 'lightingPages'], [0x11, 2, 6, 'lightingPages'], [0x0d, 19, 4, 'comboPages'],
   ]) {
     const inspect = frames => inspectSu68Capture(pcap([...identity(), ...frames]));
-    const request = pageRequest(selector);
+    const request = pageRequest(selector, 2n);
     const part = (index, options = {}) => pageFragment(selector, index, Buffer.alloc(12, index), {
       total, length, ...options,
     });
@@ -565,13 +600,13 @@ test('retains full DEV_INIT pages and raw settings submissions without asserting
 test('withholds full configuration bytes without a complete ordered attributed exchange', () => {
   const first = devInitReply(0);
   const second = devInitReply(0, { index: 2 });
-  const request = pageRequest(1);
+  const request = pageRequest(1, 2n);
   const inspect = frames => inspectSu68Capture(pcap([...identity(), ...frames])).deviceConfigPages;
   assert.deepEqual(inspect([first, second]), []);
   for (const [frames, expected] of [
     [[request], ['unknown']], [[request, first], ['partial']], [[request, second, first], ['invalid']],
     [[request, first, devInitReply(0, { index: 2, length: 3 })], ['invalid']],
-    [[request, first, request, first, second], ['invalid', 'invalid']],
+    [[request, first, pageRequest(1), first, second], ['invalid', 'invalid']],
     [[request, first, second, packet({ endpoint: 3, status: 1 })], ['invalid']],
   ]) {
     const pages = inspect(frames);
@@ -639,7 +674,7 @@ test('retains exact macro sequence requests and replies independently for all Pr
   const firstHex = selector => `0800${selector}02000100030102030405060708090a0b0c`;
   const finalHex = selector => `0800${selector}0200020002e1e2f3f4f5f6f7f8f9fafbfc`;
   const capture = inspectSu68Capture(pcap([
-    ...identity(), ...selectors.map(selector => outFrame(Buffer.from(requestHex(selector), 'hex'))),
+    ...identity(), ...selectors.map(selector => pageRequest(Number.parseInt(selector, 16))),
     ...selectors.map(selector => inFrame(Buffer.from(firstHex(selector), 'hex'))),
     ...selectors.map(selector => inFrame(Buffer.from(finalHex(selector), 'hex'))),
   ]));
@@ -701,7 +736,7 @@ test('does not link a stale, incomplete, or contradicted macro descriptor', () =
     [...descriptor, malformed, request],                     // lost target report
     [...descriptor, failed, request],                        // failed output before the request
     [...descriptor, request, fragments.at(-1)],               // later duplicate contradicts selected descriptor
-    [...descriptor, request, failed],                         // sequence request completion failed
+    [...descriptor, pageRequest(0x03, 2n), failed],            // sequence request completion failed
   ]) {
     const [page] = inspectSu68Capture(pcap([...identity(), ...frames])).macroSequencePages;
     assert.equal(page.precedingDescriptor, null);
@@ -844,7 +879,7 @@ test('bounds macro sequence candidates to the stock 24,576-byte buffer', () => {
 
 test('isolates macro sequence requests and rejects failed, truncated, or overlapping exchanges', () => {
   const selector = 0x03;
-  const request = pageRequest(selector);
+  const request = pageRequest(selector, 2n);
   const first = pageFragment(selector, 1, Buffer.alloc(12, 0x11), { total: 2 });
   const final = pageFragment(selector, 2, Buffer.alloc(12, 0x22), { total: 2 });
   const inspect = frames => inspectSu68Capture(pcap([...identity(), ...frames])).macroSequencePages;
@@ -853,7 +888,7 @@ test('isolates macro sequence requests and rejects failed, truncated, or overlap
   assert.deepEqual(overlap.map(page => [page.status, page.candidateFullHex, page.fragments.map(part => part.frame)]), [
     ['invalid', null, [4]], ['invalid', null, [6, 7]],
   ]);
-  const repeated = inspect([request, first, final, request, first, final]);
+  const repeated = inspect([request, first, final, pageRequest(selector), first, final]);
   assert.deepEqual(repeated.map(page => [page.status, page.requestFrame, page.fragments.map(part => part.frame)]), [
     ['complete', 3, [4, 5]], ['complete', 6, [7, 8]],
   ]);

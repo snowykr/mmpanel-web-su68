@@ -363,6 +363,17 @@ An early independent replay of the record and steps produced no reply and no pag
 | `08 e1`, `08 e2`, `08 03 01` record, two `08 04` steps, `08 c1 00`, `08 e2 ff` | `[4]` `0x00` → `0x02`, `[348]` `0x00` → `0x01`, `[360]` `0x00` → `0x02`; four words appeared at `[368..384)`. |
 | Same framing with `08 03 02`, the assignment's `d[4]` set and no steps | `[4]`, `[348]` and `[360]` returned to `0x00`; the words at `[368..384)` remained. |
 
+The retained stock saves do not all have the same surrounding traffic. The table lists the nearest preceding `08 e1`/`08 e2 00` submissions, the macro record and final step, and the first `08 c1` or `08 c8` OUT after that step. All listed OUTs have an unambiguous matching USB completion with status zero; frame numbers are local to each capture.
+
+| Capture | Preceding `e1` / `e2 00` | Record → final step | First following token OUT | Later `e2` |
+| --- | --- | --- | --- | --- |
+| `macro2-e37.pcap` | None captured | 39569 → 39583 | 39587: `08 c1 00 4a 19 b9 e2` | None captured |
+| `prog-e23.pcap` | 20841 / 26243 | 27809 → 27817 | 27821: `08 c8 00 08 8a 69 40` | 83707: `08 e2 ff` |
+| `repof-e54.pcap` | 723 / 715 | 747 → 755 | 759: `08 c1 00 11 a1 a2 c2` | 761: `08 e2 00` |
+| `reset-e43.pcap` | 6391 / 6407 | 6415 → 6419 | 6423: `08 c1 00 0f c3 44 13` | 6435: `08 e2 ff` after a separate `08 03` OUT at 6427 and a second `08 c1` at 6431 |
+
+The token reports have a zero tail after the seven bytes shown. Proximity and successful USB transport do not prove that any of these reports is required, that `c1` and `c8` are interchangeable, or that a missing bookend was never sent. The scoped replay above remains a distinct observation; none of these stock saves is bracketed by a complete nonempty descriptor and sequence read.
+
 **Assigned-key index.** Stock saves for number-row `5` and `8` carried `d[4] = 0x05` and `0x08`. Both values equal their column, so these examples cannot distinguish a column or key identifier from the row-major index hypothesis `(row − 1) × 15 + column`. The hypothesis follows the 5 × 15 stock layout and the 75 records in `KEY_M1.bin`; it predicts `0x1f` (31) for `A` at row 3, column 1. Sending `0x1f` changed the page, but no stock save for the physical `A` key or playback test on that key verified the prediction. Do not use this formula as a general macro key map.
 
 **Overlap with SNAP.** In a separate layer-1 experiment, `0x02[1328]` changed `0x00` → `0x05` after SNAP on (`08 03 0b`), `0x05` → `0x01` after a macro write with `d[4] = 0x1f`, and `0x01` → `0x00` after clearing that macro. That is an overlap at the same returned byte, not proof that the macro changed SNAP behavior, that the byte belongs to a particular field, or that offsets shift when macros are added. The [counter-strafe readback](#the-counter-strafe-modes-are-bare-selector-frames) is separately verified on page `0x13`. Clearing did not restore the pre-macro value `0x05` on `0x02`; it is not a byte-for-byte rollback. Studio does not expose a macro writer: general assignment mapping, step readback, and safe restoration are unresolved.
