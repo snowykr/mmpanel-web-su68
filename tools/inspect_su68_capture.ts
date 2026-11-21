@@ -1,5 +1,6 @@
 import {
-  decodeJ2w68Bank, decodeJ2w68Input, decodeJ2w68Output, j2w68BankFinalWireBytes, j2w68BankFragmentCount,
+  assembleJ2w68Bank, decodeJ2w68Input, decodeJ2w68Output,
+  j2w68BankFinalWireBytes, j2w68BankFragmentCount, j2w68MagneticRecordBytes,
 } from './decode_j2w68.ts';
 
 export const maxCaptureBytes = 32 * 1024 * 1024;
@@ -109,6 +110,7 @@ const macroSequenceBytesPerStep = 7;
 
 interface FragmentExchange {
   requestFrame: number;
+  lastFragmentFrame: number | null;
   fragments: Uint8Array[];
   indexes: Set<number>;
   handCountAtLastFragment: number;
@@ -342,6 +344,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
   }> = [];
   const ignored: Array<{ frame: number; reason: string }> = [];
   const exchanges: BankExchange[] = [];
+  const magneticWrites: Array<{ frame: number; subtype: number; logicalHex: string }> = [];
   const pageExchanges: PageExchange<ProgrammingPageSelector | FixedPageSelector>[] = [];
   const settingsWrites: Array<{ frame: number; logicalHex: string }> = [];
   const lightingWrites: LightingWriteObservation[] = [];
@@ -369,7 +372,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
   // fixed bank shape; a page learns its total and advertised size from its
   // first fragment and rejects any later change.
   function acceptFragment(
-    exchange: FragmentExchange, logical: Uint8Array,
+    exchange: FragmentExchange, logical: Uint8Array, frame: number,
     expectedTotal: number | null, expectedFinalLength: number | null, ordered = false,
   ) {
     const view = new DataView(logical.buffer, logical.byteOffset, logical.byteLength);
@@ -403,6 +406,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     exchange.handCountAtLastFragment = handSubmissions;
     exchange.indexes.add(index);
     exchange.fragments.push(logical);
+    exchange.lastFragmentFrame = frame;
     return true;
   }
 
@@ -463,7 +467,10 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       if (logical[1] === 0x0d && direction === 'out') {
         comboWrites.push({ frame: p.frame, logicalHex: hex(logical) });
       }
-      if (logical[1] === 0x31) entry.name = 'MAG_CFG';
+      if (logical[1] === 0x31) {
+        entry.name = 'MAG_CFG';
+        if (direction === 'out') magneticWrites.push({ frame: p.frame, subtype: logical[2], logicalHex: hex(logical) });
+      }
       if (logical[1] === 0xdd) entry.name = 'IAP_MODE';
       if (direction === 'out' && logical[1] === 0x03 && logical[2] === 0x01) {
         const record = macroRecordFacts(logical);
@@ -517,7 +524,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
         if (bank !== null) {
           if (direction === 'out') {
             const exchange: BankExchange = {
-              bank, requestFrame: p.frame, fragments: [], indexes: new Set(),
+              bank, requestFrame: p.frame, lastFragmentFrame: null, fragments: [], indexes: new Set(),
               handCountAtLastFragment: handSubmissions, gapsWithOneHand: 0, invalid: false,
               total: j2w68BankFragmentCount, advertisedLength: null,
             };
@@ -529,14 +536,14 @@ export function inspectSu68Capture(bytes: Uint8Array) {
             entry.fragment = { index, total };
             const exchange = pending.get(selector);
             if (!exchange) ignored.push({ frame: p.frame, reason: 'Bank fragment without a captured request' });
-            else if (!acceptFragment(exchange, logical, j2w68BankFragmentCount, j2w68BankFinalWireBytes)) {
+            else if (!acceptFragment(exchange, logical, p.frame, j2w68BankFragmentCount, j2w68BankFinalWireBytes)) {
               ignored.push({ frame: p.frame, reason: 'Invalid or duplicate bank fragment' });
             }
           }
         } else if (page !== null) {
           if (direction === 'out') {
             const exchange: PageExchange<typeof page> = {
-              selector: page, requestFrame: p.frame, fragments: [], indexes: new Set(),
+              selector: page, requestFrame: p.frame, lastFragmentFrame: null, fragments: [], indexes: new Set(),
               handCountAtLastFragment: handSubmissions, gapsWithOneHand: 0, invalid: false,
               total: null, advertisedLength: null,
             };
@@ -548,7 +555,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
             entry.fragment = { index, total };
             const exchange = pending.get(selector);
             if (!exchange) ignored.push({ frame: p.frame, reason: 'Page fragment without a captured request' });
-            else if (!acceptFragment(exchange, logical, null, null, fixed)) {
+            else if (!acceptFragment(exchange, logical, p.frame, null, null, fixed)) {
               ignored.push({ frame: p.frame, reason: selector === 0x01
                 ? 'Invalid, duplicate, or out-of-order device configuration fragment'
                 : selector === 0x0d ? 'Invalid, duplicate, or out-of-order combo page fragment'
@@ -603,10 +610,11 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     }
     reports.push(entry);
   }
-  const banks = exchanges.map(({ bank, requestFrame, fragments, indexes, gapsWithOneHand, invalid }) => {
-    const records = !invalid && fragments.length === j2w68BankFragmentCount ? decodeJ2w68Bank(bank, fragments).length : 0;
-    return { bank, requestFrame, fragmentIndexes: [...indexes].sort((a, b) => a - b),
-      status: invalid ? 'invalid' : records ? 'complete' : 'incomplete', recordCount: records,
+  const banks = exchanges.map(({ bank, requestFrame, lastFragmentFrame, fragments, indexes, gapsWithOneHand, invalid }) => {
+    const bytes = !invalid && fragments.length === j2w68BankFragmentCount ? assembleJ2w68Bank(bank, fragments) : null;
+    return { bank, requestFrame, lastFragmentFrame, fragmentIndexes: [...indexes].sort((a, b) => a - b),
+      status: invalid ? 'invalid' : bytes ? 'complete' : 'incomplete',
+      recordCount: bytes ? Math.floor(bytes.length / j2w68MagneticRecordBytes) : 0, fullHex: bytes ? hex(bytes) : null,
       handPacing: { observedGaps: Math.max(0, fragments.length - 1), gapsWithOneHand } };
   });
   // Only the observed 401 × 8-byte shape is projected. Other counts and
@@ -700,5 +708,5 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       ? decodeMacroHostLayout(candidateFullHex, precedingDescriptor.allStepCount, records) : null;
     return { ...request, precedingDescriptor, fragments, status, candidateFullHex, hostLayoutCandidate };
   });
-  return { device, reports, banks, deviceConfigPages, settingsWrites, programmingPages, lightingPages, lightingWrites, comboPages, comboWrites, macroSequencePages, macros, ignored };
+  return { device, reports, banks, magneticWrites, deviceConfigPages, settingsWrites, programmingPages, lightingPages, lightingWrites, comboPages, comboWrites, macroSequencePages, macros, ignored };
 }

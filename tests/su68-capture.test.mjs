@@ -185,7 +185,7 @@ test('attributes an MI_02 transcript to a matched USB device, not other endpoint
   assert.equal(transcript.reports[1].version, '1.5.7');
   assert.equal(transcript.reports[2].crc, 0x15fc664c);
   assert.deepEqual(transcript.banks, [{
-    bank: 1, requestFrame: 9, fragmentIndexes: [1], status: 'incomplete', recordCount: 0,
+    bank: 1, requestFrame: 9, lastFragmentFrame: 10, fragmentIndexes: [1], status: 'incomplete', recordCount: 0, fullHex: null,
     handPacing: { observedGaps: 0, gapsWithOneHand: 0 },
   }]);
 });
@@ -201,20 +201,49 @@ test('retains only fragment 1 for the captured Windows M1 exchange', () => {
   ]));
   assert.deepEqual(capture.reports.at(-1).fragment, { index: 1, total: 88 });
   assert.deepEqual(capture.banks, [
-    { bank: 1, requestFrame: 3, fragmentIndexes: [1], status: 'incomplete', recordCount: 0,
+    { bank: 1, requestFrame: 3, lastFragmentFrame: 5, fragmentIndexes: [1], status: 'incomplete', recordCount: 0, fullHex: null,
       handPacing: { observedGaps: 0, gapsWithOneHand: 0 } },
   ]);
 });
 
 test('requires 88 unique fragments from one request before approving a decoded snapshot', () => {
-  const parts = Array.from({ length: 88 }, (_, i) => fragment(88 - i));
+  const bytes = Buffer.from(Array.from({ length: 1052 }, (_, i) => i % 251));
+  const parts = pageFragments(0x19, bytes, { total: 88 }).reverse();
   const getBank = frames => inspectSu68Capture(pcap([...identity(), ...frames])).banks;
-  assert.deepEqual(getBank([m1(), ...parts])[0].recordCount, 75);
-  assert.equal(getBank([m1(), ...parts, fragment(1)])[0].status, 'invalid');
-  assert.equal(getBank([m1(), ...parts.slice(1)])[0].status, 'incomplete');
-  assert.equal(getBank([m1(), ...parts, packet({ endpoint: 0x03, status: 1 })])[0].status, 'invalid');
+  const [complete] = getBank([m1(), ...parts]);
+  assert.equal(complete.recordCount, 75);
+  assert.equal(complete.lastFragmentFrame, 91);
+  assert.equal(complete.fullHex, bytes.toString('hex'));
+  const [duplicate] = getBank([m1(), ...parts, fragment(1)]);
+  const [missing] = getBank([m1(), ...parts.slice(1)]);
+  const [failed] = getBank([m1(), ...parts, packet({ endpoint: 0x03, status: 1 })]);
+  assert.deepEqual([duplicate, missing, failed].map(bank => [bank.status, bank.fullHex]), [
+    ['invalid', null], ['incomplete', null], ['invalid', null],
+  ]);
   assert.deepEqual(getBank([m1(), fragment(1), m1(), ...parts]).map(bank => bank.status), ['invalid', 'invalid']);
   assert.deepEqual(getBank(parts), []);
+});
+
+test('retains exact attributed magnetic submissions without deciding whether they took effect', () => {
+  const type1 = Buffer.from('08310101040501950040010401b4001e00000000', 'hex');
+  const unknown = Buffer.from('0831ff02040501950040010401b4001e000000cc', 'hex');
+  const onWire = report(type1, txMask);
+  const { magneticWrites, ignored } = inspectSu68Capture(pcap([
+    outFrame(type1), ...identity(), ...identity(0x2233, 0x62, 9),
+    packet({ endpoint: 0x03, complete: false, address: 9, data: onWire }),
+    packet({ endpoint: 0x04, complete: false, data: onWire }),
+    inFrame(type1),
+    packet({ endpoint: 0x03, complete: false, data: onWire.subarray(0, -1) }),
+    outFrame(type1), packet({ endpoint: 0x03, status: 1 }), outFrame(unknown),
+  ]));
+  assert.deepEqual(magneticWrites, [
+    { frame: 10, subtype: 1, logicalHex: type1.toString('hex') },
+    { frame: 12, subtype: 0xff, logicalHex: unknown.toString('hex') },
+  ]);
+  assert.deepEqual(ignored, [
+    { frame: 9, reason: 'Invalid or incomplete MI_02 report' },
+    { frame: 11, reason: 'Output completion failed' },
+  ]);
 });
 
 test('counts only gaps containing exactly one outbound HAND submission', () => {
