@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { remapJ2w68BindingOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68BacklightBrightnessOnOpenHidDevice, writeJ2w68LightingZoneOnOpenHidDevice, writeJ2w68ModeOnOpenHidDevice, writeJ2w68TypeOnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
-import { encodeJ2w68FnRecord, encodeJ2w68LayerFrame, encodeJ2w68LightingZoneFrame, lightEffect, lightEffects, lightingZonePageSelector, lightingZones, readBacklightBrightness, readLightingZoneStates, readLightWrite, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, layerPage, readCounterStrakeMode, readDksWrite } from '../tools/encode_j2w68_remap.ts';
+import { remapJ2w68BindingOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68BacklightBrightnessOnOpenHidDevice, writeJ2w68FpsSpeedOnOpenHidDevice, writeJ2w68LightingZoneOnOpenHidDevice, writeJ2w68ModeOnOpenHidDevice, writeJ2w68TypeOnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
+import { encodeJ2w68FnRecord, encodeJ2w68LayerFrame, encodeJ2w68LightingZoneFrame, lightEffect, lightEffects, lightingZonePageSelector, lightingZones, readBacklightBrightness, readFpsSpeed, readLightingZoneStates, readLightWrite, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, layerPage, readCounterStrakeMode, readDksWrite } from '../tools/encode_j2w68_remap.ts';
 
 
 const txMask = Buffer.from('8e96ce6af272994858612758e89a7f0195eeed2f', 'hex');
@@ -896,6 +896,167 @@ test('does not retry a brightness report after an inexact or incomplete readback
     assert.deepEqual(hid.requests, [expectedLightingRead, expectedLightingRead]);
     assert.deepEqual(hid.writes, [[...brightness216Wire]]);
     assert.equal(hid.sends.length, 7);
+    assert.equal(hid.listeners, 0);
+  }
+});
+
+const stockFpsPage = Uint8Array.from(Buffer.from([
+  '160d0205f4010100000001ffffff00000000000001ff00ff581b00000000000000001027',
+  '0000000000ff00ffb80b0000000000ffffffb80b0000000000ffffffa00f000000000205',
+  '4600f4010000000000ffffffac0d0000000000ff00ff88130000000000ff00ff88130000',
+  '000000ff00ff88130000000000ff00ff70170000000000ff00ff10270000000000ff00ff',
+  'e8030000000000ff00ffa00f0000000000ff00ff10270000000000ff00ff102700000000',
+  '01ff00ff10270000000001ffffff10270000000001ffffff10270000000000ff00ff1027',
+  '0000',
+].join(''), 'hex'));
+const draggedFpsPage = stockFpsPage.slice();
+draggedFpsPage.set([0xba, 0x28], 204);
+const stockFpsFrame = [...Buffer.from('080516001027000001ffffff0000000000000000', 'hex')];
+const draggedFpsFrame = [...Buffer.from('08051600ba28000001ffffff0000000000000000', 'hex')];
+
+class FpsSpeedHid extends EventTarget {
+  opened = true;
+  sends = [];
+  listeners = 0;
+  reads = 0;
+  constructor({ fps = stockFpsPage, zones = brightness255Page, malformedRead, afterWrite } = {}) {
+    super();
+    this.pages = new Map([[0x06, fps.slice()], [0x11, zones.slice()]]);
+    this.malformedRead = malformedRead;
+    this.afterWrite = afterWrite;
+  }
+  addEventListener(type, callback) { this.listeners++; super.addEventListener(type, callback); }
+  removeEventListener(type, callback) { this.listeners--; super.removeEventListener(type, callback); }
+  emitNext() {
+    const index = ++this.index;
+    const payload = Buffer.alloc(20);
+    const offset = (index - 1) * 12;
+    payload.set([0x08, 0, this.selector, this.total, 0, index, 0,
+      this.reads === this.malformedRead && index === this.total ? 1 : this.advertised]);
+    payload.set(this.pages.get(this.selector).subarray(offset, offset + 12), 8);
+    const masked = payload.map((byte, i) => byte ^ rxMask[i]);
+    this.dispatchEvent(Object.assign(new Event('inputreport'), {
+      reportId: 4, data: new DataView(masked.buffer, masked.byteOffset, masked.byteLength),
+    }));
+  }
+  async sendReport(reportId, data) {
+    assert.equal(reportId, 4);
+    const logical = Array.from(data, (byte, i) => byte ^ txMask[i]);
+    this.sends.push(logical[0] === 4 ? [4] : logical);
+    if (logical[0] === 4) {
+      assert.ok(this.index > 0 && this.index <= this.total);
+      if (this.index < this.total) this.emitNext();
+      else this.index = 0;
+    } else if (logical[0] === 8 && logical[1] === 0) {
+      this.selector = logical[2];
+      assert.ok(this.pages.has(this.selector));
+      [this.total, this.advertised] = this.selector === 0x06 ? [19, 2] : [2, 6];
+      this.reads++;
+      this.index = 0;
+      this.emitNext();
+    } else {
+      assert.deepEqual(logical.slice(0, 4), [8, 5, 0x16, 0]);
+      this.pages.get(0x06).set(logical.slice(4, 6), 204);
+      this.afterWrite?.(this.pages);
+    }
+  }
+}
+
+const fpsRead = [[8, 0, 0x06, ...Array(17).fill(0)], ...Array(19).fill([4])];
+const fpsZoneRead = [expectedLightingRead, [4], [4]];
+
+function assertFpsPage({ speed, changed, page }, target, expectedChanged) {
+  assert.equal(speed, target === stockFpsPage ? 10000 : 10426);
+  assert.equal(changed, expectedChanged);
+  assert.equal(page.selector, 0x06);
+  assert.equal(page.fragments, 19);
+  assert.deepEqual(page.candidateFullBytes, target);
+  assert.deepEqual(page.bytes, Uint8Array.from(Array.from({ length: 19 }, (_, i) => [...target.slice(12 * i, 12 * i + 2)]).flat()));
+}
+
+test('recognizes only the two complete captured FPS speed states', () => {
+  for (const [body, speed] of [[stockFpsPage, 10000], [draggedFpsPage, 10426]]) {
+    assert.equal(readFpsSpeed(body), speed);
+    for (let offset = 0; offset < body.length; offset++) {
+      const drifted = body.slice();
+      drifted[offset] ^= 1;
+      assert.equal(readFpsSpeed(drifted), null, `speed ${speed}, drift at offset ${offset}`);
+    }
+  }
+  for (const body of [null, stockFpsPage.subarray(0, 217), Uint8Array.of(...stockFpsPage, 0)]) {
+    assert.equal(readFpsSpeed(body), null);
+  }
+});
+
+test('writes only the two measured bare FPS frames between ordered full page reads', async () => {
+  const hid = new FpsSpeedHid();
+  const trace = [];
+  const dragged = await writeJ2w68FpsSpeedOnOpenHidDevice(hid, 10426, undefined, {
+    expectedPreimage: stockFpsPage, trace: (direction, data) => trace.push([direction, data]),
+  });
+  assertFpsPage(dragged, draggedFpsPage, true);
+  assert.deepEqual(trace.filter(([direction]) => direction === 'tx').map(([, data]) =>
+    Array.from(data, (byte, i) => byte ^ txMask[i])), [fpsRead[0], fpsZoneRead[0], draggedFpsFrame, fpsRead[0], fpsZoneRead[0]]);
+  assert.equal(trace.filter(([direction]) => direction === 'rx').length, 2 * (19 + 2));
+  const restored = await writeJ2w68FpsSpeedOnOpenHidDevice(hid, 10000, undefined,
+    { expectedPreimage: dragged.page.candidateFullBytes });
+  assertFpsPage(restored, stockFpsPage, true);
+  assert.deepEqual(dragged.page.candidateFullBytes, draggedFpsPage);
+  assert.deepEqual(hid.sends, [
+    ...fpsRead, ...fpsZoneRead, draggedFpsFrame, ...fpsRead, ...fpsZoneRead,
+    ...fpsRead, ...fpsZoneRead, stockFpsFrame, ...fpsRead, ...fpsZoneRead,
+  ]);
+  assert.equal(hid.listeners, 0);
+});
+
+test('validates both pages before an FPS speed no-op', async () => {
+  for (const [fps, speed] of [[stockFpsPage, 10000], [draggedFpsPage, 10426]]) {
+    const hid = new FpsSpeedHid({ fps });
+    const result = await writeJ2w68FpsSpeedOnOpenHidDevice(hid, speed, undefined, { expectedPreimage: fps });
+    assertFpsPage(result, fps, false);
+    assert.deepEqual(hid.sends, [...fpsRead, ...fpsZoneRead]);
+    assert.equal(hid.listeners, 0);
+  }
+});
+
+test('rejects unsupported, stale, malformed and non-FPS preimages without editing', async () => {
+  const nonFps = stockFpsPage.slice();
+  nonFps[0] = 2;
+  const alteredZones = brightness255Page.slice();
+  alteredZones[10] ^= 1;
+  for (const [speed, options, expectedPreimage, error, sends] of [
+    [10001, {}, undefined, /Unknown FPS speed/, []],
+    [10000, {}, draggedFpsPage, /expected preimage/, fpsRead],
+    [10426, {}, stockFpsPage.subarray(0, 38), /expected preimage/, fpsRead],
+    [10426, { fps: nonFps }, undefined, /recognized FPS speed/, fpsRead],
+    [10426, { malformedRead: 1 }, undefined, /recognized FPS speed/, fpsRead],
+    [10000, { zones: brightness216Page }, undefined, /all-on brightness-255/, [...fpsRead, ...fpsZoneRead]],
+    [10426, { zones: lightingSingleOff('back') }, undefined, /all-on brightness-255/, [...fpsRead, ...fpsZoneRead]],
+    [10426, { zones: alteredZones }, undefined, /all-on brightness-255/, [...fpsRead, ...fpsZoneRead]],
+    [10426, { malformedRead: 2 }, undefined, /all-on brightness-255/, [...fpsRead, ...fpsZoneRead]],
+  ]) {
+    const hid = new FpsSpeedHid(options);
+    await assert.rejects(writeJ2w68FpsSpeedOnOpenHidDevice(hid, speed, undefined, { expectedPreimage }), error);
+    assert.deepEqual(hid.sends, sends);
+    assert.equal(hid.listeners, 0);
+  }
+});
+
+test('does not retry or restore FPS speed on collateral, unchanged, or malformed readback', async () => {
+  for (const [options, cause] of [
+    [{ afterWrite: pages => { pages.get(0x06)[203] ^= 1; } }, /page 0x06/i],
+    [{ afterWrite: pages => { pages.get(0x11)[10] ^= 1; } }, /page 0x11/i],
+    [{ afterWrite: pages => pages.set(0x06, stockFpsPage.slice()) }, /page 0x06/i],
+    [{ malformedRead: 3 }, /page 0x06/i],
+    [{ malformedRead: 4 }, /page 0x11/i],
+  ]) {
+    const hid = new FpsSpeedHid(options);
+    await assert.rejects(writeJ2w68FpsSpeedOnOpenHidDevice(hid, 10426), error => {
+      assert.match(error.message, /FPS speed write was not confirmed/);
+      assert.match(error.cause.message, cause);
+      return true;
+    });
+    assert.deepEqual(hid.sends, [...fpsRead, ...fpsZoneRead, draggedFpsFrame, ...fpsRead, ...fpsZoneRead]);
     assert.equal(hid.listeners, 0);
   }
 });

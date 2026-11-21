@@ -1,5 +1,5 @@
 import { readJ2w68M1, readJ2w68Page, readJ2w68PageCrc, readJ2w68Version, type J2w68Trace, type J2w68Bank } from './read_j2w68.ts';
-import { dksCommand, encodeJ2w68BacklightBrightnessFrame, encodeJ2w68LayerFrame, encodeJ2w68LightingZoneFrame, layerPage, lightEffect, lightPageSelector, lightingZonePageSelector, lightingZones, readBacklightBrightness, readLightingZoneStates, readLightWrite, fnCommand, mediaCommand, encodeJ2w68DksClearRecord, encodeJ2w68DksRecord, encodeJ2w68DksSession, encodeJ2w68RemapSession, encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, key5TypeOffset, modeOffset, remapPairOffset, readDksWrite, readModeWrite, readRemapWrite, readAssignmentClear, readCounterStrakeMode, readTypeWrite, type BacklightBrightness, type DksAssignment, type DksClear, type CounterStrakeMode, type FnAssignment, type J2w68Layer, type LightingZone, type MediaAssignment, type RemapBinding } from './encode_j2w68_remap.ts';
+import { dksCommand, encodeJ2w68BacklightBrightnessFrame, encodeJ2w68FpsSpeedFrame, encodeJ2w68LayerFrame, encodeJ2w68LightingZoneFrame, layerPage, lightEffect, lightPageSelector, lightingZonePageSelector, lightingZones, readBacklightBrightness, readFpsSpeed, readLightingZoneStates, readLightWrite, fnCommand, mediaCommand, encodeJ2w68DksClearRecord, encodeJ2w68DksRecord, encodeJ2w68DksSession, encodeJ2w68RemapSession, encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, key5TypeOffset, modeOffset, remapPairOffset, readDksWrite, readModeWrite, readRemapWrite, readAssignmentClear, readCounterStrakeMode, readTypeWrite, type BacklightBrightness, type DksAssignment, type DksClear, type CounterStrakeMode, type FnAssignment, type FpsSpeed, type J2w68Layer, type LightingZone, type MediaAssignment, type RemapBinding } from './encode_j2w68_remap.ts';
 import { frameJ2w68Output, type J2w68PageCrcOpcode } from './decode_j2w68.ts';
 
 interface OpenHidDevice extends EventTarget {
@@ -231,6 +231,48 @@ export async function writeJ2w68BacklightBrightnessOnOpenHidDevice(
     return { brightness, changed: true, page };
   } catch (cause) {
     throw new Error('Back Light brightness write was not confirmed; the state may have changed, reread page 0x11 before trying again.', { cause });
+  }
+}
+
+// The FPS speed frame is only verified with the exact stock preset and all
+// four zones on at full brightness. Confirm the complete images of both pages.
+export async function writeJ2w68FpsSpeedOnOpenHidDevice(
+  device: OpenHidDevice, speed: FpsSpeed, signal?: AbortSignal,
+  { trace, expectedPreimage }: SessionOptions & { expectedPreimage?: Uint8Array } = {},
+) {
+  const { frame, payload } = encodeJ2w68FpsSpeedFrame(speed);
+  const readPage = (selector: number) => readJ2w68PageOnOpenHidDevice(device, selector, signal, { trace });
+  const before = await readPage(lightPageSelector);
+  const preimage = before.candidateFullBytes;
+  const current = readFpsSpeed(preimage);
+  if (preimage === null || current === null) {
+    throw new Error('Page 0x06 does not hold a recognized FPS speed state; no write was sent.');
+  }
+  if (expectedPreimage !== undefined && !sameBytes(preimage, expectedPreimage)) {
+    throw new Error('Page 0x06 no longer matches the expected preimage; no write was sent.');
+  }
+  const zonesBefore = (await readPage(lightingZonePageSelector)).candidateFullBytes;
+  if (zonesBefore === null || readBacklightBrightness(zonesBefore) !== 255) {
+    throw new Error('Page 0x11 does not hold the exact all-on brightness-255 state; no write was sent.');
+  }
+  if (current === speed) return { speed, changed: false, page: before };
+
+  try {
+    await withReportChannel(device, signal, async (transport, session) => {
+      trace?.('tx', frame.data);
+      await transport.send(frame.reportId, frame.data, session, false);
+    }, { tolerateUnsolicited: true });
+    const page = await readPage(lightPageSelector);
+    const zonesAfter = (await readPage(lightingZonePageSelector)).candidateFullBytes;
+    if (page.candidateFullBytes === null || !sameBytes(page.candidateFullBytes, payload)) {
+      throw new Error('Page 0x06 did not match the exact requested 218-byte payload.');
+    }
+    if (zonesAfter === null || !sameBytes(zonesAfter, zonesBefore)) {
+      throw new Error('Page 0x11 did not match the original 18-byte payload.');
+    }
+    return { speed, changed: true, page };
+  } catch (cause) {
+    throw new Error('FPS speed write was not confirmed; the state may have changed, reread pages 0x06 and 0x11 before trying again.', { cause });
   }
 }
 

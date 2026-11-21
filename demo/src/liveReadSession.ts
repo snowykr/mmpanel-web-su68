@@ -1,5 +1,5 @@
-import { readJ2w68M1OnOpenHidDevice, readJ2w68PageCrcOnOpenHidDevice, readJ2w68PageOnOpenHidDevice, readJ2w68VersionOnOpenHidDevice, remapJ2w68BindingOnOpenHidDevice, selectJ2w68LayerOnOpenHidDevice, writeJ2w68BacklightBrightnessOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68LightingZoneOnOpenHidDevice, writeJ2w68LightOnOpenHidDevice, writeJ2w68ModeOnOpenHidDevice, writeJ2w68TypeOnOpenHidDevice } from '../../tools/read_j2w68_webhid.ts';
-import { lightingZonePageSelector, type BacklightBrightness, type CounterStrakeMode, type LightingZone, type DksAssignment, type DksClear, type FnAssignment, type J2w68Layer, type MediaAssignment, type RemapBinding } from '../../tools/encode_j2w68_remap.ts';
+import { readJ2w68M1OnOpenHidDevice, readJ2w68PageCrcOnOpenHidDevice, readJ2w68PageOnOpenHidDevice, readJ2w68VersionOnOpenHidDevice, remapJ2w68BindingOnOpenHidDevice, selectJ2w68LayerOnOpenHidDevice, writeJ2w68BacklightBrightnessOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68FpsSpeedOnOpenHidDevice, writeJ2w68LightingZoneOnOpenHidDevice, writeJ2w68LightOnOpenHidDevice, writeJ2w68ModeOnOpenHidDevice, writeJ2w68TypeOnOpenHidDevice } from '../../tools/read_j2w68_webhid.ts';
+import { lightPageSelector, lightingZonePageSelector, readFpsSpeed, type BacklightBrightness, type CounterStrakeMode, type LightingZone, type DksAssignment, type DksClear, type FnAssignment, type FpsSpeed, type J2w68Layer, type MediaAssignment, type RemapBinding } from '../../tools/encode_j2w68_remap.ts';
 import { j2w68PageCrcOpcodes } from '../../tools/decode_j2w68.ts';
 import type { J2w68Bank, J2w68Trace } from '../../tools/read_j2w68.ts';
 import { encodeJ2w68KeyEdit } from '../../tools/encode_j2w68_edit.ts';
@@ -21,6 +21,14 @@ type OpenDevice = Parameters<typeof readJ2w68M1OnOpenHidDevice>[0];
 const snapshotDevices = new WeakMap<LiveSnapshot, LiveHidDevice>();
 export type LivePage = Awaited<ReturnType<typeof readJ2w68PageOnOpenHidDevice>>;
 const lightingZoneDevices = new WeakMap<LivePage, LiveHidDevice>();
+// Keep only the latest page and a private copy of its exact bytes. The lease
+// also covers an in-flight read/write so an invalidated result cannot rebind.
+type FpsSpeedLease = {
+  lifetime: AbortController;
+  device?: LiveHidDevice;
+  binding?: { page: LivePage; preimage: Uint8Array };
+};
+const fpsSpeedLeases = new WeakMap<LiveHid, FpsSpeedLease>();
 const ownedDevices = new WeakSet<LiveHidDevice>();
 
 export class Su68RecoveryRequiredError extends AggregateError {
@@ -173,6 +181,7 @@ export async function readOwnedSu68Session(
   { bank = 1, trace }: { bank?: J2w68Bank; trace?: J2w68Trace } = {},
 ) {
   signal.throwIfAborted();
+  invalidateOwnedSu68FpsSpeedPage(hid);
   const device = boundBaseline === undefined ? await untilAborted(requestSu68Device(hid), signal) : boundDevice(boundBaseline);
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
   const snapshot = await withOwnedSu68Device(hid, deadline, device,
@@ -211,6 +220,25 @@ export async function readOwnedSu68PageCrcs(
   });
 }
 
+export function invalidateOwnedSu68FpsSpeedPage(hid: LiveHid) {
+  const lease = fpsSpeedLeases.get(hid);
+  fpsSpeedLeases.delete(hid);
+  lease?.lifetime.abort(new DOMException('The FPS speed preimage is no longer current.', 'AbortError'));
+}
+
+export function isBoundFpsSpeedDevice(hid: LiveHid, event: Event) {
+  const device = fpsSpeedLeases.get(hid)?.device;
+  return device !== undefined && device === (event as Event & { device?: LiveHidDevice }).device;
+}
+
+function bindFpsSpeedPage(lease: FpsSpeedLease, page: LivePage) {
+  lease.lifetime.signal.throwIfAborted();
+  const bytes = page.candidateFullBytes;
+  if (page.selector === lightPageSelector && bytes && readFpsSpeed(bytes) !== null) {
+    lease.binding = { page, preimage: Uint8Array.from(bytes) };
+  }
+}
+
 // Read-only whole-page probe. It sends the stock page request and one HAND per
 // fragment, and never an editing report.
 export async function readOwnedSu68Page(
@@ -218,16 +246,29 @@ export async function readOwnedSu68Page(
   { trace }: { trace?: J2w68Trace } = {},
 ) {
   signal.throwIfAborted();
-  const device = boundBaseline === undefined ? await untilAborted(requestSu68Device(hid), signal) : boundDevice(boundBaseline);
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
+  invalidateOwnedSu68FpsSpeedPage(hid);
+  const lease: FpsSpeedLease | undefined = selector === lightPageSelector ? { lifetime: new AbortController() } : undefined;
+  const readSignal = lease ? AbortSignal.any([signal, lease.lifetime.signal]) : signal;
+  if (lease) fpsSpeedLeases.set(hid, lease);
   try {
+    const device = boundBaseline === undefined ? await untilAborted(requestSu68Device(hid), readSignal) : boundDevice(boundBaseline);
+    if (lease) {
+      lease.device = device;
+      hid.addEventListener('disconnect', event => {
+        if (isBoundFpsSpeedDevice(hid, event)) invalidateOwnedSu68FpsSpeedPage(hid);
+      }, { signal: lease.lifetime.signal });
+    }
+    const deadline = AbortSignal.any([readSignal, AbortSignal.timeout(60_000)]);
     const page = await withOwnedSu68Device(hid, deadline, device, (opened, session) =>
-      readJ2w68PageOnOpenHidDevice(opened, selector, session, { trace }));
+      readJ2w68PageOnOpenHidDevice(opened, selector, session, { trace })).catch(failure => {
+      if (readSignal.aborted) throw failure;
+      throw new Error(`Page 0x${selector.toString(16)} did not answer within 60 s; this device may not expose it.`);
+    });
     if (selector === lightingZonePageSelector) lightingZoneDevices.set(page, device);
+    if (lease) bindFpsSpeedPage(lease, page);
     return page;
-  } catch (failure) {
-    if (signal.aborted) throw failure;
-    throw new Error(`Page 0x${selector.toString(16)} did not answer within 60 s; this device may not expose it.`);
+  } finally {
+    if (lease && !lease.binding && fpsSpeedLeases.get(hid) === lease) invalidateOwnedSu68FpsSpeedPage(hid);
   }
 }
 
@@ -263,11 +304,45 @@ export async function setOwnedSu68Light(
   hid: LiveHid, signal: AbortSignal, index: number, boundBaseline?: LiveSnapshot,
   { trace }: { trace?: J2w68Trace } = {},
 ) {
+  invalidateOwnedSu68FpsSpeedPage(hid);
   signal.throwIfAborted();
   const device = boundBaseline === undefined ? await untilAborted(requestSu68Device(hid), signal) : boundDevice(boundBaseline);
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
   return withOwnedSu68Device(hid, deadline, device, (opened, session) =>
     writeJ2w68LightOnOpenHidDevice(opened, index, session, { trace }));
+}
+
+export async function writeOwnedSu68FpsSpeed(
+  hid: LiveHid, signal: AbortSignal, speed: FpsSpeed, page: LivePage,
+  { trace, boundBaseline }: { trace?: J2w68Trace; boundBaseline?: LiveSnapshot } = {},
+) {
+  signal.throwIfAborted();
+  const lease = fpsSpeedLeases.get(hid);
+  const binding = lease?.binding;
+  const device = lease?.device;
+  if (!lease || !binding || !device || binding.page !== page || page.selector !== lightPageSelector
+      || (boundBaseline !== undefined && snapshotDevices.get(boundBaseline) !== device)) {
+    throw new Error('Read page 0x6 on the target device first. No write was sent.');
+  }
+  // Consume authorization before I/O, and only replace it with exact readback.
+  lease.binding = undefined;
+  try {
+    const bytes = page.candidateFullBytes;
+    if (!bytes || bytes.length !== binding.preimage.length || !bytes.every((value, index) => value === binding.preimage[index])) {
+      throw new Error('The bound FPS page has changed. Reread page 0x6. No write was sent.');
+    }
+    const current = readFpsSpeed(binding.preimage);
+    if (current === null || (speed !== 10000 && speed !== 10426) || speed === current) {
+      throw new Error('Only the other measured FPS speed is allowed. No write was sent.');
+    }
+    const deadline = AbortSignal.any([signal, lease.lifetime.signal, AbortSignal.timeout(60_000)]);
+    const result = await withOwnedSu68Device(hid, deadline, device, (opened, session) =>
+      writeJ2w68FpsSpeedOnOpenHidDevice(opened, speed, session, { trace, expectedPreimage: binding.preimage }));
+    bindFpsSpeedPage(lease, result.page);
+    return result;
+  } finally {
+    if (!lease.binding && fpsSpeedLeases.get(hid) === lease) invalidateOwnedSu68FpsSpeedPage(hid);
+  }
 }
 
 export function isBoundLightingDevice(page: LivePage, event: Event) {
@@ -286,6 +361,7 @@ async function writeBoundLightingPage<T extends { page: LivePage }>(
   if (!device) throw new Error('Read lighting zones on the target device first. No write was sent.');
   const preimage = page.candidateFullBytes;
   if (!preimage) throw new Error('The bound lighting page has no exact preimage; reread lighting zones. No write was sent.');
+  invalidateOwnedSu68FpsSpeedPage(hid);
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
   const result = await withOwnedSu68Device(hid, deadline, device, (opened, session) =>
     write(opened, session, preimage));

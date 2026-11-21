@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import { su68Labels, su68Matrix } from './su68Matrix';
-import { lightingZonePageSelector, lightingZones, layerPage, lightEffects, remapPairOffset, type BacklightBrightness, type LightingZone } from '../../tools/encode_j2w68_remap';
+import { lightingZonePageSelector, lightingZones, layerPage, lightEffects, remapPairOffset, type BacklightBrightness, type FpsSpeed, type LightingZone } from '../../tools/encode_j2w68_remap';
 import { advancedAssignmentKeyIndex } from '../../tools/read_j2w68_webhid';
 import { m2SpaceHeadTarget, type M2SpaceHeadTarget, type Su68BatchChange } from './liveReadSession';
 
@@ -37,6 +37,7 @@ type LiveSnapshotProps = {
   page: { selector: number; fragments: number; head: string; bytes: number; candidateBytes: number | null; mode: 'off' | 'wasdDks' | 'snap' | 'unknown' | null } | null;
   remap: string | null;
   lighting: { states: Record<LightingZone, boolean> | null; brightness: BacklightBrightness | null; brightnessTarget: BacklightBrightness | null; note?: string } | null;
+  fpsSpeed: { speed: FpsSpeed; target: FpsSpeed; note?: string } | null;
   trace: readonly string[];
   onReadInfo: () => void;
   onReadPageCrcs: () => void;
@@ -44,6 +45,7 @@ type LiveSnapshotProps = {
   onReadLightingZones: () => void;
   onWriteRemap: (keyIndex: number, row: number, column: number, layer: 1 | 2 | 3) => void;
   onWriteLight: (index: number) => void;
+  onWriteFpsSpeed: (target: FpsSpeed) => void;
   onWriteLightingZone: (zone: LightingZone, enabled: boolean) => void;
   onWriteBacklightBrightness: (target: BacklightBrightness) => void;
   onWriteDks: (keyIndex: number, row: number | null, column: number, interval: number) => void;
@@ -169,6 +171,7 @@ const capabilityRows = [
   ['DKS, FN, media and clear', 'record 5 on layer 3 only; DKS trigger cannot be read back'],
   ['Counter-strafe', 'Off, WASD DKS and SNAP; checks known markers on the layer 3 page'],
   ['Backlight presets', 'stock presets only; confirmed at page 0x06, no custom parameters'],
+  ['FPS speed', 'stock values 10000 and 10426 only; requires the exact active FPS and all-on brightness-255 preimages'],
   ['Lighting zones', `read the 16 stock switch combinations at brightness 255 on page 0x${lightingZonePageSelector.toString(16)} and toggle one switch per write; physical LED output is unverified`],
   ['Backlight brightness', 'raw 216 or 255 only, on exact page 0x11 readback with all four zones on'],
   ['Macros, Combo, custom SOCD, Tap Hold, OKS, polling rate, NKRO, key locks', 'no device controls in this build'],
@@ -410,8 +413,8 @@ function LiveM2SpaceHead({ status, snapshot, recoveryBaseline, m2SpaceHead, onWr
 }
 
 export function LiveSnapshot({
-  status, error, snapshot, recoveryBaseline, batch, m2SpaceHead, restorePosition, bank, setBank, firmware, pageCrcs, page, remap, lighting, trace,
-  onRead, onReadInfo, onReadPageCrcs, onReadPage, onReadLightingZones, onWriteRemap, onWriteLight, onWriteLightingZone, onWriteBacklightBrightness, onWriteDks, onWriteMode, onWriteType, onDisconnect, onApply, onApplyMagneticBatch, onWriteM2SpaceHead, onRestore, canRestore,
+  status, error, snapshot, recoveryBaseline, batch, m2SpaceHead, restorePosition, bank, setBank, firmware, pageCrcs, page, remap, lighting, fpsSpeed, trace,
+  onRead, onReadInfo, onReadPageCrcs, onReadPage, onReadLightingZones, onWriteRemap, onWriteLight, onWriteFpsSpeed, onWriteLightingZone, onWriteBacklightBrightness, onWriteDks, onWriteMode, onWriteType, onDisconnect, onApply, onApplyMagneticBatch, onWriteM2SpaceHead, onRestore, canRestore,
 }: LiveSnapshotProps) {
   const titleId = useId();
   const [remapLayer, setRemapLayer] = useState<1 | 2 | 3>(1);
@@ -511,6 +514,13 @@ export function LiveSnapshot({
             onClick={() => onWriteLight(lightIndex)}>Apply preset</button>{" "}
           (sends the preset frame the stock panel sent and confirms it on page 0x6; preset 13 is not used by any tile)
         </div>
+        <div className="muted">
+          <span>FPS speed</span>{" "}
+          {fpsSpeed && <button className="quiet" type="button" disabled={writingBlocked}
+            onClick={() => onWriteFpsSpeed(fpsSpeed.target)}>Set FPS speed to {fpsSpeed.target}</button>}{" "}
+          (use Read page 0x6 first. Requires the exact active FPS and all-on brightness-255 preimages; only 10000 and 10426 are supported.)
+        </div>
+        {fpsSpeed && <p className="muted" role="status">{fpsSpeed.note ?? `FPS speed: ${fpsSpeed.speed} (raw).`}</p>}
         <div className="muted">
           <span>Lighting zones (not a backlight preset)</span>{" "}
           {lightingZoneEntries && lightingZoneEntries.map(({ zone, enabled, label }) => (

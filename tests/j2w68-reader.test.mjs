@@ -3,10 +3,10 @@ import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import {
   applyOwnedSu68Edit, applyOwnedSu68MagneticBatch, applyOwnedSu68M2SpaceHead, isSu68SnapshotRestored,
-  readOwnedSu68Session, Su68BatchEditError, Su68RecoveryRequiredError,
+  readOwnedSu68Page, readOwnedSu68Session, Su68BatchEditError, Su68RecoveryRequiredError, writeOwnedSu68FpsSpeed,
 } from '../demo/src/liveReadSession.ts';
 import { readJ2w68M1, readJ2w68Page, readJ2w68PageCrc } from '../tools/read_j2w68.ts';
-import { encodeJ2w68RemapSession, readAssignmentClear, readDksWrite, readLightWrite, readModeWrite, readRemapWrite, readTypeWrite, remapPageDiff } from '../tools/encode_j2w68_remap.ts';
+import { encodeJ2w68FpsSpeedFrame, encodeJ2w68RemapSession, readAssignmentClear, readDksWrite, readLightWrite, readModeWrite, readRemapWrite, readTypeWrite, remapPageDiff } from '../tools/encode_j2w68_remap.ts';
 import { readJ2w68M1OnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
 import { writeJ2w68KeyOnOpenHidDevice } from '../tools/write_j2w68_webhid.ts';
 
@@ -1564,6 +1564,57 @@ test('wraps a rejected M2 receipt but never retries the report', async () => {
   assert.deepEqual(fixture.settings, [m2SpaceFrame(150)]);
   assert.equal(fixture.reads.length, 1);
   assertEditHandles(fixture, 1);
+});
+
+function fpsPageReplies(selector, bytes, count, length) {
+  return Array.from({ length: count }, (_, i) =>
+    packedReply(selector, count, i + 1, length, bytes.subarray(i * 12, (i + 1) * 12)));
+}
+
+const fpsBefore = encodeJ2w68FpsSpeedFrame(10000).payload;
+const fpsAfter = encodeJ2w68FpsSpeedFrame(10426);
+const fpsZones = Buffer.from('ffffffff000101010001400100010a070850', 'hex');
+const fpsRead = bytes => [0x06, fpsPageReplies(0x06, bytes, 19, 2)];
+const fpsZoneRead = [0x11, fpsPageReplies(0x11, fpsZones, 2, 6)];
+
+test('binds the verified FPS page to one device and replaces it with the actual readback', async () => {
+  const fixture = fakeOwnedHid();
+  const { device, hid, calls } = fixture;
+  const signal = new AbortController().signal;
+  const expected = attachTranscript(device, transcript([fpsRead(fpsBefore)]));
+  const page = await readOwnedSu68Page(hid, signal, 0x06);
+  assert.equal(expected.length, 0);
+  await assert.rejects(writeOwnedSu68FpsSpeed(hid, signal, 10426, { ...page }), /Read page 0x6/);
+  const other = fakeOwnedHid();
+  await assert.rejects(writeOwnedSu68FpsSpeed(other.hid, signal, 10426, page), /Read page 0x6/);
+  assert.deepEqual(calls, ['open', 'close']);
+  assert.deepEqual(other.calls, []);
+
+  hid.getDevices = async () => assert.fail('The action must reuse the bound device');
+  const writeExpected = attachTranscript(device, [
+    ...transcript([fpsRead(fpsBefore), fpsZoneRead]),
+    ['send', Buffer.from([fpsAfter.frame.reportId, ...fpsAfter.frame.data])],
+    ...transcript([fpsRead(fpsAfter.payload), fpsZoneRead]),
+  ]);
+  const result = await writeOwnedSu68FpsSpeed(hid, signal, 10426, page);
+  assert.equal(writeExpected.length, 0);
+  assert.deepEqual(result.page.candidateFullBytes, fpsAfter.payload);
+  await assert.rejects(writeOwnedSu68FpsSpeed(hid, signal, 10000, page), /Read page 0x6/);
+  hid.dispatchEvent(Object.assign(new Event('disconnect'), { device }));
+  await assert.rejects(writeOwnedSu68FpsSpeed(hid, signal, 10000, result.page), /Read page 0x6/);
+  assert.deepEqual(calls, ['open', 'close', 'open', 'close']);
+});
+
+test('a superseded FPS read or mutated page cannot authorize a report', async () => {
+  const { device, hid, calls } = fakeOwnedHid();
+  const signal = new AbortController().signal;
+  attachTranscript(device, transcript([fpsRead(fpsBefore), fpsRead(fpsBefore)]));
+  const first = await readOwnedSu68Page(hid, signal, 0x06);
+  const next = await readOwnedSu68Page(hid, signal, 0x06);
+  await assert.rejects(writeOwnedSu68FpsSpeed(hid, signal, 10426, first), /Read page 0x6/);
+  next.candidateFullBytes[1] ^= 1;
+  await assert.rejects(writeOwnedSu68FpsSpeed(hid, signal, 10426, next), /bound FPS page has changed/);
+  assert.deepEqual(calls, ['open', 'close', 'open', 'close']);
 });
 
 test('a pre-send abort opens no handle and sends no M2 report', async () => {

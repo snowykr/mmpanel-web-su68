@@ -340,6 +340,40 @@ export function readLightWrite(before: Uint8Array, after: Uint8Array, index: num
   return { applied, changed, before: readLightEffect(before), after: readLightEffect(after) };
 }
 
+export type FpsSpeed = 10000 | 10426;
+
+const fpsSpeedOffset = 204;
+// Full page 0x06 image from fps-speed-stock-drag.pcap, request 319.
+const fpsSpeedBaseline = Uint8Array.from(`
+  160d0205f4010100000001ffffff00000000000001ff00ff581b00000000000000001027
+  0000000000ff00ffb80b0000000000ffffffb80b0000000000ffffffa00f000000000205
+  4600f4010000000000ffffffac0d0000000000ff00ff88130000000000ff00ff88130000
+  000000ff00ff88130000000000ff00ff70170000000000ff00ff10270000000000ff00ff
+  e8030000000000ff00ffa00f0000000000ff00ff10270000000000ff00ff102700000000
+  01ff00ff10270000000001ffffff10270000000001ffffff10270000000000ff00ff1027
+  0000
+`.matchAll(/[0-9a-f]{2}/g), ([byte]) => Number.parseInt(byte, 16));
+
+export function readFpsSpeed(body: Uint8Array | null): FpsSpeed | null {
+  if (body === null || body.byteLength !== fpsSpeedBaseline.length) return null;
+  const speed = body[fpsSpeedOffset] | (body[fpsSpeedOffset + 1] << 8);
+  if (speed !== 10000 && speed !== 10426) return null;
+  for (let index = 0; index < fpsSpeedBaseline.length; index++) {
+    if (index !== fpsSpeedOffset && index !== fpsSpeedOffset + 1 && body[index] !== fpsSpeedBaseline[index]) return null;
+  }
+  return speed;
+}
+
+export function encodeJ2w68FpsSpeedFrame(speed: FpsSpeed) {
+  if (speed !== 10000 && speed !== 10426) throw new RangeError('Unknown FPS speed; no write was sent.');
+  const speedBytes = [speed & 0xff, speed >> 8];
+  const payload = fpsSpeedBaseline.slice();
+  payload.set(speedBytes, fpsSpeedOffset);
+  // The stock OUT frames (701 and 703) differ only in the speed bytes.
+  const frame = frameJ2w68Output(Uint8Array.of(0x08, 0x05, 0x16, 0x00, ...speedBytes, 0x00, 0x00, 0x01, 0xff, 0xff, 0xff));
+  return { frame, payload };
+}
+
 // Page 0x11 returns 18 bytes and carries the four named lighting switches.
 // The stock capture covers all sixteen combinations of the four switches:
 // 0x01 is on and 0x00 is off. Every other byte must match the baseline.

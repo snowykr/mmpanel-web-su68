@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { applyOwnedSu68Edit, applyOwnedSu68MagneticBatch, applyOwnedSu68M2SpaceHead, isBoundLightingDevice, isSu68SnapshotRestored, m2SpaceHeadTarget, readOwnedSu68Info, readOwnedSu68Page, readOwnedSu68PageCrcs, readOwnedSu68Session, remapOwnedSu68Binding, setOwnedSu68Dks, setOwnedSu68Light, setOwnedSu68Mode, setOwnedSu68Type, Su68BatchEditError, Su68RecoveryRequiredError, writeOwnedSu68BacklightBrightness, writeOwnedSu68LightingZone,
+import { applyOwnedSu68Edit, applyOwnedSu68MagneticBatch, applyOwnedSu68M2SpaceHead, invalidateOwnedSu68FpsSpeedPage, isBoundFpsSpeedDevice, isBoundLightingDevice, isSu68SnapshotRestored, m2SpaceHeadTarget, readOwnedSu68Info, readOwnedSu68Page, readOwnedSu68PageCrcs, readOwnedSu68Session, remapOwnedSu68Binding, setOwnedSu68Dks, setOwnedSu68Light, setOwnedSu68Mode, setOwnedSu68Type, Su68BatchEditError, Su68RecoveryRequiredError, writeOwnedSu68BacklightBrightness, writeOwnedSu68FpsSpeed, writeOwnedSu68LightingZone,
   type LiveHid, type LivePage, type LiveSnapshot, type M2SpaceHeadTarget, type MagneticRecord, type Su68BatchChange } from './liveReadSession';
-import { lightingZonePageSelector, lightingZones, layerPage, readBacklightBrightness, readCounterStrakeMode, readLightingZoneStates, type BacklightBrightness, type CounterStrakeMode, type J2w68Layer, type LightingZone } from '../../tools/encode_j2w68_remap';
+import { lightPageSelector, lightingZonePageSelector, lightingZones, layerPage, readBacklightBrightness, readCounterStrakeMode, readFpsSpeed, readLightingZoneStates, type BacklightBrightness, type CounterStrakeMode, type FpsSpeed, type J2w68Layer, type LightingZone } from '../../tools/encode_j2w68_remap';
 import type { J2w68Bank } from '../../tools/read_j2w68';
 
 const traceLimit = 120;
@@ -24,6 +24,13 @@ export function useLiveRead() {
   const brightness = readBacklightBrightness(lightingBytes);
   const brightnessTarget: BacklightBrightness | null = brightness === null ? null : brightness === 255 ? 216 : 255;
   const lighting = lightingReadback && { states: lightingStates, brightness, brightnessTarget, note: lightingReadback.note };
+  const [fpsSpeedReadback, setFpsSpeedReadback] = useState<{ page: LivePage; note?: string } | null>(null);
+  const currentFpsSpeed = readFpsSpeed(fpsSpeedReadback?.page.candidateFullBytes ?? null);
+  const fpsSpeed: { speed: FpsSpeed; target: FpsSpeed; note?: string } | null = currentFpsSpeed === null ? null : {
+    speed: currentFpsSpeed,
+    target: currentFpsSpeed === 10000 ? 10426 : 10000,
+    note: fpsSpeedReadback?.note,
+  };
   const [trace, setTrace] = useState<readonly string[]>([]);
   function record(direction: 'tx' | 'rx', wire: Uint8Array) {
     const line = `${direction === 'tx' ? '→' : '←'} ${hex(wire)}`;
@@ -48,10 +55,23 @@ export function useLiveRead() {
     if (!hid) return;
     const onDisconnect = (event: Event) => {
       setLightingReadback(current => current && isBoundLightingDevice(current.page, event) ? null : current);
+      if (isBoundFpsSpeedDevice(hid, event)) {
+        invalidateOwnedSu68FpsSpeedPage(hid);
+        setFpsSpeedReadback(null);
+      }
     };
     hid.addEventListener('disconnect', onDisconnect);
-    return () => hid.removeEventListener('disconnect', onDisconnect);
+    return () => {
+      hid.removeEventListener('disconnect', onDisconnect);
+      invalidateOwnedSu68FpsSpeedPage(hid);
+    };
   }, []);
+
+  function clearFpsSpeedReadback() {
+    const hid = (navigator as Navigator & { hid?: LiveHid }).hid;
+    if (hid) invalidateOwnedSu68FpsSpeedPage(hid);
+    setFpsSpeedReadback(null);
+  }
 
   function requireRecovery(value: Su68RecoveryRequiredError | null) {
     recoveryRef.current = value;
@@ -68,6 +88,7 @@ export function useLiveRead() {
     setPage(null);
     setRemap(null);
     setLightingReadback(null);
+    clearFpsSpeedReadback();
     setTrace([]);
     if (!active.current) {
       setError(null);
@@ -79,6 +100,7 @@ export function useLiveRead() {
     if (active.current) return;
     const controller = new AbortController();
     active.current = controller;
+    clearFpsSpeedReadback();
     const pendingRecovery = recoveryRef.current;
     setStatus('reading');
     setError(null);
@@ -120,6 +142,7 @@ export function useLiveRead() {
     if (active.current || !snapshot || recoveryRef.current) return;
     const controller = new AbortController();
     active.current = controller;
+    clearFpsSpeedReadback();
     setStatus('reading');
     setError(null);
     const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
@@ -156,6 +179,7 @@ export function useLiveRead() {
     if (!changed) return;
     const controller = new AbortController();
     active.current = controller;
+    clearFpsSpeedReadback();
     setStatus('reading');
     setError(null);
     setBatch(null);
@@ -196,6 +220,7 @@ export function useLiveRead() {
     if (m2SpaceHeadTarget(snapshot) !== target) return;
     const controller = new AbortController();
     active.current = controller;
+    clearFpsSpeedReadback();
     setStatus('reading');
     setError(null);
     setM2SpaceHead(null);
@@ -231,6 +256,7 @@ export function useLiveRead() {
     if (active.current) return;
     const controller = new AbortController();
     active.current = controller;
+    clearFpsSpeedReadback();
     setStatus('reading');
     setError(null);
     const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
@@ -254,6 +280,7 @@ export function useLiveRead() {
     if (active.current) return;
     const controller = new AbortController();
     active.current = controller;
+    clearFpsSpeedReadback();
     setStatus('reading');
     setError(null);
     const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
@@ -277,6 +304,7 @@ export function useLiveRead() {
     if (active.current) return;
     const controller = new AbortController();
     active.current = controller;
+    clearFpsSpeedReadback();
     setStatus('reading');
     setError(null);
     const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
@@ -290,6 +318,10 @@ export function useLiveRead() {
           head: Array.from(result.bytes.slice(0, 32), value => value.toString(16).padStart(2, '0')).join(' '),
           mode: readCounterStrakeMode(result.selector, result.bytes) });
         if (result.selector === lightingZonePageSelector) setLightingReadback({ page: result });
+        if (result.selector === lightPageSelector) {
+          if (recoveryRef.current) invalidateOwnedSu68FpsSpeedPage(hid);
+          else setFpsSpeedReadback({ page: result });
+        }
         setStatus(snapshot ? 'ready' : 'idle');
       }
     } catch (failure) {
@@ -307,6 +339,7 @@ export function useLiveRead() {
     if (active.current || recoveryRef.current) return;
     const controller = new AbortController();
     active.current = controller;
+    clearFpsSpeedReadback();
     setStatus('reading');
     setError(null);
     setRemap(null);
@@ -335,6 +368,7 @@ export function useLiveRead() {
     if (active.current || recoveryRef.current) return;
     const controller = new AbortController();
     active.current = controller;
+    clearFpsSpeedReadback();
     setStatus('reading');
     setError(null);
     setRemap(null);
@@ -364,6 +398,7 @@ export function useLiveRead() {
     if (active.current || recoveryRef.current) return;
     const controller = new AbortController();
     active.current = controller;
+    clearFpsSpeedReadback();
     setStatus('reading');
     setError(null);
     setRemap(null);
@@ -392,6 +427,7 @@ export function useLiveRead() {
     if (active.current || recoveryRef.current) return;
     const controller = new AbortController();
     active.current = controller;
+    clearFpsSpeedReadback();
     setStatus('reading');
     setError(null);
     setRemap(null);
@@ -419,6 +455,7 @@ export function useLiveRead() {
     if (active.current || recoveryRef.current) return;
     const controller = new AbortController();
     active.current = controller;
+    clearFpsSpeedReadback();
     setStatus('reading');
     setError(null);
     setRemap(null);
@@ -441,12 +478,44 @@ export function useLiveRead() {
       }
     } finally { active.current = null; }
   }
+  async function writeFpsSpeed(target: FpsSpeed) {
+    if (active.current || recoveryRef.current || !fpsSpeedReadback || target !== fpsSpeed?.target) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setStatus('reading');
+    setError(null);
+    setRemap(null);
+    setFpsSpeedReadback(null);
+    const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
+    try {
+      if (!hid) throw new Error('Use desktop Chromium on HTTPS or localhost.');
+      const result = await writeOwnedSu68FpsSpeed(hid, controller.signal, target, fpsSpeedReadback.page,
+        { trace: record, boundBaseline: snapshot ?? undefined });
+      controller.signal.throwIfAborted();
+      if (mounted.current) {
+        setFpsSpeedReadback({ page: result.page, note: `FPS speed is ${target} (page 0x06 exact readback).` });
+        setStatus(snapshot ? 'ready' : 'idle');
+      }
+    } catch (failure) {
+      if (mounted.current) {
+        clearFpsSpeedReadback();
+        if (controller.signal.aborted) {
+          setStatus('idle');
+        } else {
+          const detail = failure instanceof Error ? failure.message : String(failure);
+          setError(`The FPS speed change was not confirmed. Use Read page 0x6 before trying again. ${detail}`);
+          setStatus(snapshot ? 'ready' : 'error');
+        }
+      }
+    } finally { active.current = null; }
+  }
   async function writeLighting(
     write: (hid: LiveHid, signal: AbortSignal, page: LivePage) => Promise<{ page: LivePage; note: string }>,
   ) {
     if (active.current || recoveryRef.current || !lightingReadback) return;
     const controller = new AbortController();
     active.current = controller;
+    clearFpsSpeedReadback();
     setStatus('reading');
     setError(null);
     setRemap(null);
@@ -496,7 +565,7 @@ export function useLiveRead() {
   }
   const canRestore = previous !== null && snapshot !== null && !recovery && isSu68SnapshotRestored(snapshot, previous.baseline);
   function onRestore() { if (previous && canRestore) void apply(previous.record, true); }
-  return { status, error, snapshot, batch, m2SpaceHead, bank, setBank, firmware, pageCrcs, page, remap, lighting, trace, recoveryBaseline: recovery?.baseline ?? null,
+  return { status, error, snapshot, batch, m2SpaceHead, bank, setBank, firmware, pageCrcs, page, remap, lighting, fpsSpeed, trace, recoveryBaseline: recovery?.baseline ?? null,
     restorePosition: canRestore && previous ? { row: previous.record.row, column: previous.record.column } : null,
-    onRead: read, onReadInfo: readInfo, onReadPageCrcs: readPageCrcs, onReadPage: readPage, onReadLightingZones: readLightingZones, onWriteRemap: writeRemap, onWriteLight: writeLight, onWriteLightingZone: writeLightingZone, onWriteBacklightBrightness: writeBacklightBrightness, onWriteDks: writeDks, onWriteMode: writeMode, onWriteType: writeType, onDisconnect: disconnect, onApply, onRestore, canRestore, onApplyMagneticBatch: applyMagneticBatch, onWriteM2SpaceHead: writeM2SpaceHead };
+    onRead: read, onReadInfo: readInfo, onReadPageCrcs: readPageCrcs, onReadPage: readPage, onReadLightingZones: readLightingZones, onWriteRemap: writeRemap, onWriteLight: writeLight, onWriteFpsSpeed: writeFpsSpeed, onWriteLightingZone: writeLightingZone, onWriteBacklightBrightness: writeBacklightBrightness, onWriteDks: writeDks, onWriteMode: writeMode, onWriteType: writeType, onDisconnect: disconnect, onApply, onRestore, canRestore, onApplyMagneticBatch: applyMagneticBatch, onWriteM2SpaceHead: writeM2SpaceHead };
 }
