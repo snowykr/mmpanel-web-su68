@@ -249,7 +249,7 @@ Probing every selector from `0x00` to `0x2f` with the stock page request separat
 | selector | fragments | bytes | content |
 | --- | --- | --- | --- |
 | `0x00`, `0x01` | 1–2 | 4 | small status values |
-| `0x02` | 401 | 3208 | second copy of the key table (eight body bytes differ from `0x13`) |
+| `0x02` | 401 | 3208 | separate copy of the key table; one body byte differs from `0x13` and live edits do not reach it |
 | `0x04` | 401 | 3208 | large table, not part of the startup read set |
 | `0x06` | 19 | 38 | small table |
 | `0x07` | 63 | 378 | small table |
@@ -262,7 +262,7 @@ Probing every selector from `0x00` to `0x2f` with the stock page request separat
 | `0x18` | 38 | 228 | magnetic calibration |
 | `0x19`, `0x1a`, `0x1b` | 88 | 704 | M1, M2 and M3 settings banks |
 
-That is the whole readable space: no selector outside this table returns a page. Page `0x02` is close enough to `0x13` to be the same table for another layer, and the eight differing bytes (`page[17]`, `page[609]`, `page[610]`, `page[616]` and the token) look layer-scoped rather than per-key.
+That is the whole readable space: no selector outside this table returns a page. Page `0x02` holds the same per-key layout as `0x13` but is not another live layer: writing a verified binding to key 5 changed `page[225]` and `page[226]` on `0x13` and left `0x02` byte-identical, and the clear restored `0x13` without touching `0x02` either. Today the two bodies differ only at the four-byte token and `page[17]`, so `0x02` is a stored copy rather than a mirror, and no layer semantics can be inferred from it.
 
 ### Configuration page checksums
 
