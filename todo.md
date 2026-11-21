@@ -38,7 +38,7 @@ Status legend: **done** = implemented, tested, and verified on this SU68 · **pa
 | 15 | Profiles / presets | browser-local snapshot + draft presets | **host** | Named profiles persist in this browser only (`su68.profiles.v1`); applying one fills the draft and never writes to the device |
 | 16 | Import / export | JSON snapshot export | **done** | Snapshot export plus a validated draft import that replaces in-memory state only and reports unrelated JSON |
 | 17 | Debug | decoded protocol transcript | **done** | Masked 20-byte transcript of the current session, plus read-only page, page-checksum and firmware probes |
-| 17b | Debug key view (per-key live press depth) | Venom streams a live depth value per key; the SU68 has no decoded live-depth stream yet | re | Needs an input-stream capture while keys are pressed; implement read-only once the report layout is known |
+| 17b | Debug key view (per-key live press depth) | the keyboard collection sends a 16-byte binary bitmap (report `0x01`) and the vendor collections stay silent while keys move | out | Captured on 2026-11-21 with keys held at three depths: only one bit per key, never an intermediate value, and no byte ever changed continuously. No analog depth exists to display, and Windows owns the keyboard collection exclusively so a WebHID client cannot read even the bitmap |
 | 18 | Calibration | `MAG_CAL_INIT` is a data read; calibration-start is a different action | host | Keep the manual checklist; no device calibration |
 | 19 | Firmware update / factory reset / forget device | IAP and `fe` paths exist | out | Excluded by the safety gates; never exposed |
 
@@ -79,7 +79,7 @@ IL reader status (2026-11-21): `tools/dump_mmpanel_il.py` now disassembles the p
 - [ ] Lighting, if it lives in a reachable interface at all.
 - [ ] Polling rate, NKRO, key locks, sleep.
 - [ ] Macro transfer.
-- [ ] Live key-depth monitor (Venom's Debug view): a read-only per-key depth display driven by the device's live stream.
+- [x] Live key-depth monitor (Venom's Debug view): closed as impossible. A hub-wide USBPcap capture with keys held at three depths shows the keyboard collection sends a 16-byte binary bitmap (report `0x01`, one bit per key) and that the two vendor collections stay silent, so there is no depth value to render. The bitmap itself is unreadable from the browser because Windows holds that collection exclusively, so no read-only client can show it either. Evidence in [the HID inventory](docs/USB_HID_INVENTORY.md#verified-interface-traffic-on-the-wire).
 
 ### Non-goals
 

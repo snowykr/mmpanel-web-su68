@@ -310,6 +310,20 @@ The same capture binds the two large pages to their selectors: page `0x02` begin
 
 One more consequence for the write family: the captured save used `08 c8 00 <value>` for the new checksum and `08 f2` to apply, while this close sequence used `08 c8 02 <value>` followed by the same `f2`. The two arguments of `c8` are therefore still not conclusively separated into compare and write.
 
+### The keyboard collection has no analog depth
+
+A hub-wide capture with keys held at three travel depths answers what the vendor
+collections do while a key moves: nothing. The keyboard collection emitted only
+press/release pairs of a 16-byte report `0x01` with a single bit set per key, the
+other collections produced only zero-length completions, and no frame changed
+continuously with key travel. The full payload table is in
+[the HID inventory](USB_HID_INVENTORY.md#verified-interface-traffic-on-the-wire).
+
+This closes the last open question about hidden analog traffic: the SU68 reports
+key state as a bitmap over the standard keyboard collection, and depth exists
+only inside the device's own actuation logic. Any future proposal for a live
+travel display would need new firmware evidence, not a new client feature.
+
 ## Browser implementation
 
 Studio targets desktop Chromium with a viewport of at least 1280 × 720 CSS pixels. Mobile and smaller viewports are not supported. A desktop Chrome smoke test at 1280 × 720 replayed the real independent capture through mocked WebHID: 140 sends, one open/close, 75 displayed matrix rows, no alerts and no page-wide horizontal overflow. This Chrome run used recorded replies; real Windows Ego WebHID verification is documented separately above. The final native Ego page at 1280 × 720 displayed 75 records and 68 stock-coordinate choices, with no page-wide horizontal overflow or alerts after restoration. The Windows hardware page is served over a loopback-only tunnel and operated through the installed Ego CLI using its non-elevated console token. Browser-owned HID permission was granted by the operator; later reads reuse that grant rather than opening another chooser.

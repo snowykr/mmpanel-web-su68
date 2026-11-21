@@ -29,6 +29,38 @@ Windows 11 Pro build 26200 enumerated `2233:0061` as a USB composite device. All
 
 [Windows `HIDP_CAPS` lengths](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/hidpi/ns-hidpi-_hidp_caps) include the Report ID byte when a report is present. `HidP_GetValueCaps` independently confirmed input and output IDs `0x04` on `MI_02` and `0x05` on `MI_03`: a 21-byte Windows buffer corresponds to the 20-byte payload described above. Queries used handles with zero desired access and only parsed Windows HID metadata. MMPanel was not running, and no report I/O was attempted.
 
+## Verified interface traffic on the wire
+
+A USBPcap capture of the whole root hub on 2026-11-21 (firmware 1.5.7, one A/S/D
+press sequence at three travel depths) maps the interfaces to their endpoints and
+shows what each one actually sends. `tools/inspect_keypress_capture.mjs` reads
+such a capture; it needs `SU68_BUS`/`SU68_ADDRESS` when the capture started after
+enumeration and therefore carries no device descriptor.
+
+| Endpoint | Direction | Report | Observed payload |
+| --- | --- | --- | --- |
+| `0x82` | IN | `0x01` | 16 bytes, one bit set per pressed key, every other byte zero |
+| `0x81`, `0x83`, `0x84` | IN | — | only zero-length completions; no data during the press sequence |
+| `0x03` | OUT | masked 20-byte frames | the stock client's settings writes (`04 <var> <payload>`) |
+| `0x80`/`0x00` | control | — | descriptor and feature requests |
+
+The keyboard report is a binary bitmap, not an analog reading. Frames captured
+while keys were held part-way down alternate between one bit set and all zeros:
+
+```
+01 00 00 04 00 00 00 00 00 00 00 00 00 00 00 00      a key on byte 3 (bit 0x04)
+01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00      released
+01 00 08 00 00 00 00 00 00 00 00 00 00 00 00 00      a key on byte 2 (bit 0x08)
+01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00      released
+01 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00      a third key (byte 2, bit 0x01)
+```
+
+No byte carried an intermediate value, and the two vendor collections stayed
+silent for the whole sequence. The device therefore does not stream per-key
+travel depth, so a Venom-style live depth view has no data source here. Windows
+also owns this collection exclusively, so a WebHID client cannot read it even as
+a bitmap; the capture above is the only way to observe it.
+
 ## Browser observations
 
 On 2026-11-20, the user selected `SU68` in the WebHID chooser in Ego Browser (Chromium 156, as reported by its user agent) on macOS. The localhost probe received three `HIDDevice` objects with VID/PID `2233:0061`; `navigator.hid.getDevices()` independently confirmed their metadata after the grant.
