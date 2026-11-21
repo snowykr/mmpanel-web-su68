@@ -163,6 +163,20 @@ Page `0x02` was read as well and is a near-copy of page `0x13` (eight body bytes
 
 Three side effects noticed while reading: the earlier key-21 experiment's stray entry at `page[937..938]` was normalised by the stock client's own save from `(1, 21)` to `(2, 6)` — the row and column of key 21 — so that pair records the last edited key rather than a per-key field. `page[737]`/`page[738]` moved from `00 00` to `02 02`, and `page[13]`/`page[17]` from `00 00` to `01 ff`, during the first save; those four bytes were not reverted by the reset.
 
+### A client-built DKS record does not reproduce the stock result
+
+Replaying the stock record shape from this client — `08 e1` / `08 03 01` with `d[4] = 5`, `d[5] = 0`, `d[14] = <interval>` / `08 e2`, then the usual page readback — did not leave the page in the state the stock panel leaves it in, so the command path is not shipped:
+
+```
+before attempt 1   page[220] = 0x04   page[262] = 0x14
+attempt 1 (type 0, interval 0)  ->  page[220] = 0x04   page[262] = 0x00
+attempt 2 (type 0, interval 20) ->  page[220] = 0x04   page[262] = 0x01
+```
+
+Two conclusions follow. First, a body comparison that includes the four-byte page token always looks like a failed write, because every save rewrites the token — that bug made the first attempt report a restore it had not needed. Second, and more important, `d[14]` does not behave like a plain mirror of `page[262]`: replaying interval 20 left `0x01` there, while the stock panel's own save leaves `0x14`. The record therefore carries at least one field whose page position is not the obvious one, and the client cannot be trusted to write it until its own frames are captured and diffed against the stock capture. Until then the panel's `DKS` and `Reset` icons are the only verified way to change a DKS assignment.
+
+What the stock sequence does establish is worth keeping: `page[220]` is the per-key command type (`0x04` for DKS, `0x00` after Reset), and its neighbours in the same packed record are `page[225]`/`page[226]` (row and column), `page[235]` and `page[236]` (the host cache's `is_combo` and `roll_delay`, here `0x01` and `0x1e`), and `page[262]` (the cache's `dks.interval`, `0x14`).
+
 ### Configuration page checksums
 
 The four checksum selectors that the stock startup stream reports are directly readable with one request each:
