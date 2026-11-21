@@ -1004,32 +1004,50 @@ class FpsSpeedHid extends EventTarget {
 const fpsRead = [[8, 0, 0x06, ...Array(17).fill(0)], ...Array(19).fill([4])];
 const fpsZoneRead = [expectedLightingRead, [4], [4]];
 
-test('checks the full preset page and does not confirm a change hidden from the projection', async () => {
+test('confirms a preset switch only without collateral on either complete lighting page', async () => {
   const initial = stockFpsPage.slice();
   initial[0] = 8;
-  for (const drift of [false, true]) {
+  for (const collateral of [null, 0x06, 0x11]) {
     const hid = new FpsSpeedHid({ fps: initial, afterWrite(pages) {
-      const full = pages.get(0x06);
-      full[0] = 22;
-      if (drift) full[74] ^= 1; // Ripple speed byte omitted from the advertised projection.
+      pages.get(0x06)[0] = 22;
+      // Neither of these offsets is in its page's advertised projection.
+      if (collateral === 0x06) pages.get(0x06)[74] ^= 1;
+      if (collateral === 0x11) pages.get(0x11)[7] ^= 1;
     } });
     assert.deepEqual(await writeJ2w68LightOnOpenHidDevice(hid, 22), {
-      index: 22, before: 8, after: 22, applied: !drift, changed: drift ? [0, 74] : [0],
+      index: 22, before: 8, after: 22, applied: collateral === null,
+      changed: collateral === 0x06 ? [0, 74] : [0], zonesChanged: collateral === 0x11,
     });
-    assert.deepEqual(hid.sends, [...fpsRead, stockFpsFrame, ...fpsRead]);
+    assert.deepEqual(hid.sends, [...fpsRead, ...fpsZoneRead, stockFpsFrame, ...fpsRead, ...fpsZoneRead]);
     assert.equal(hid.listeners, 0);
   }
 });
 
-test('requires the full preset shape before writing and does not retry after incomplete readback', async () => {
-  const badPreimage = new FpsSpeedHid({ malformedRead: 1 });
-  await assert.rejects(writeJ2w68LightOnOpenHidDevice(badPreimage, 22), /requires the complete 218-byte page 0x06; no write was sent/);
-  assert.deepEqual(badPreimage.sends, fpsRead);
-  assert.equal(badPreimage.listeners, 0);
-  const badReadback = new FpsSpeedHid({ malformedRead: 2 });
-  await assert.rejects(writeJ2w68LightOnOpenHidDevice(badReadback, 22), /not confirmed by complete page 0x06 readback.*nothing was restored/);
-  assert.deepEqual(badReadback.sends, [...fpsRead, stockFpsFrame, ...fpsRead]);
-  assert.equal(badReadback.listeners, 0);
+test('requires both complete lighting preimages and never retries after incomplete readback', async () => {
+  const attempts = [
+    [fpsRead, /requires the complete 218-byte page 0x06; no write was sent/],
+    [[...fpsRead, ...fpsZoneRead], /requires the complete 18-byte page 0x11; no write was sent/],
+    [[...fpsRead, ...fpsZoneRead, stockFpsFrame, ...fpsRead], /complete readback of pages 0x06 and 0x11.*nothing was restored/],
+    [[...fpsRead, ...fpsZoneRead, stockFpsFrame, ...fpsRead, ...fpsZoneRead], /complete readback of pages 0x06 and 0x11.*nothing was restored/],
+  ];
+  for (const [index, [sends, message]] of attempts.entries()) {
+    const hid = new FpsSpeedHid({ malformedRead: index + 1 });
+    await assert.rejects(writeJ2w68LightOnOpenHidDevice(hid, 22), message);
+    assert.deepEqual(hid.sends, sends);
+    assert.equal(hid.listeners, 0);
+  }
+});
+
+test('treats a rejected preset submission as uncertain without a retry or restore', async () => {
+  const failure = new Error('HID transport lost');
+  const hid = new FpsSpeedHid({ afterWrite() { throw failure; } });
+  await assert.rejects(writeJ2w68LightOnOpenHidDevice(hid, 22), error => {
+    assert.match(error.message, /may have changed; nothing was restored/);
+    assert.equal(error.cause, failure);
+    return true;
+  });
+  assert.deepEqual(hid.sends, [...fpsRead, ...fpsZoneRead, stockFpsFrame]);
+  assert.equal(hid.listeners, 0);
 });
 
 function assertFpsPage({ speed, changed, page }, target, expectedChanged) {

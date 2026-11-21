@@ -492,8 +492,8 @@ export function useLiveRead() {
       controller.signal.throwIfAborted();
       if (mounted.current) {
         setRemap(result.applied
-          ? `Backlight preset ${index} is applied (only the index changed on the complete page 0x06).`
-          : `The preset was not confirmed: page 0x06 holds ${result.after ?? 'nothing'} and changed at ${result.changed.join(', ') || 'no offsets'}. The keyboard may have changed; nothing was restored.`);
+          ? `Backlight preset ${index} is applied (only the index changed on page 0x06; page 0x11 is unchanged).`
+          : `The preset was not confirmed: page 0x06 holds ${result.after ?? 'nothing'} and changed at ${result.changed.join(', ') || 'no offsets'}.${result.zonesChanged ? ' Page 0x11 also changed.' : ''} The keyboard may have changed; nothing was restored.`);
         setStatus(snapshot ? 'ready' : 'idle');
       }
     } catch (failure) {

@@ -332,7 +332,7 @@ export async function selectOwnedSu68Layer(
     selectJ2w68LayerOnOpenHidDevice(opened, layer, session, { trace }));
 }
 
-// Applying a backlight preset is one bare frame and is judged on page 0x06.
+// Applying a backlight preset is one bare frame verified against both lighting pages.
 export async function setOwnedSu68Light(
   hid: LiveHid, signal: AbortSignal, index: number, boundBaseline?: LiveSnapshot,
   { trace }: { trace?: J2w68Trace } = {},

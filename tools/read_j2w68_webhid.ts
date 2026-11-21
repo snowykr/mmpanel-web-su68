@@ -132,29 +132,34 @@ export async function readJ2w68PageCrcOnOpenHidDevice(
     readJ2w68PageCrc(transport, opcode, { signal: session, trace }));
 }
 
-// Preset selection replays one captured bare frame. Require a complete page
-// before sending it and never accept a projected readback as confirmation.
+// Preset selection replays one captured bare frame. Confirm an index-only
+// change on the complete preset page and no change on the complete zone page.
 export async function writeJ2w68LightOnOpenHidDevice(
   device: OpenHidDevice, index: number, signal?: AbortSignal, { trace }: SessionOptions = {},
 ) {
   const effect = lightEffect(index);
   const frame = frameJ2w68Output(Uint8Array.from(effect.frame));
-  const readPage = () => readJ2w68PageOnOpenHidDevice(device, lightPageSelector, signal, { trace });
-  const { candidateFullBytes: before } = await readPage();
+  const readPage = (selector: typeof lightPageSelector | typeof lightingZonePageSelector) =>
+    readJ2w68PageOnOpenHidDevice(device, selector, signal, { trace });
+  const { candidateFullBytes: before } = await readPage(lightPageSelector);
   if (before === null) throw new Error('Preset selection requires the complete 218-byte page 0x06; no write was sent.');
-  await withReportChannel(device, signal, async (transport, session) => {
-    trace?.('tx', frame.data);
-    await transport.send(frame.reportId, frame.data, session, false);
-  }, { tolerateUnsolicited: true });
-  let after: Uint8Array;
+  const { candidateFullBytes: zonesBefore } = await readPage(lightingZonePageSelector);
+  if (zonesBefore === null) throw new Error('Preset selection requires the complete 18-byte page 0x11; no write was sent.');
   try {
-    const page = await readPage();
-    if (page.candidateFullBytes === null) throw new Error('Expected the complete 218-byte page 0x06');
-    after = page.candidateFullBytes;
+    await withReportChannel(device, signal, async (transport, session) => {
+      trace?.('tx', frame.data);
+      await transport.send(frame.reportId, frame.data, session, false);
+    }, { tolerateUnsolicited: true });
+    const { candidateFullBytes: after } = await readPage(lightPageSelector);
+    if (after === null) throw new Error('Expected the complete 218-byte page 0x06.');
+    const { candidateFullBytes: zonesAfter } = await readPage(lightingZonePageSelector);
+    if (zonesAfter === null) throw new Error('Expected the complete 18-byte page 0x11.');
+    const preset = readLightWrite(before, after, index);
+    const zonesChanged = !sameBytes(zonesBefore, zonesAfter);
+    return { ...preset, index, zonesChanged, applied: preset.applied && !zonesChanged };
   } catch (cause) {
-    throw new Error('Preset write was not confirmed by complete page 0x06 readback. The keyboard may have changed; nothing was restored.', { cause });
+    throw new Error('Preset write was not confirmed by complete readback of pages 0x06 and 0x11. The keyboard may have changed; nothing was restored.', { cause });
   }
-  return { ...readLightWrite(before, after, index), index };
 }
 
 function sameBytes(first: Uint8Array, second: Uint8Array) {
