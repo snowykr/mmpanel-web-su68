@@ -199,6 +199,28 @@ The one hard limit is readback. Every answerable selector was swept — `0x00`, 
 
 A first attempt at this write failed because it sent `d[5] = 0` with zeroed row and column, which the device accepted as a different record and which damaged `page[262]`. A stock save plus Reset repaired it, and the lesson is recorded here: never send a command record with a zero type; use the table-`0x02` clear frame instead.
 
+### Which selectors answer
+
+Probing every selector from `0x00` to `0x2f` with the stock page request separates the real pages from the rest. A selector with no page answers with a status frame instead of a fragment stream, usually echoing the header of the last page that did answer, which is how `0x0a`–`0x0c`, `0x0e`, `0x12`, `0x14`–`0x17` and everything from `0x1c` up behave. `0x14` answers with `00 fe …` and `0x03`, `0x05` with `00 fe 00 00 00 c8 …`.
+
+| selector | fragments | bytes | content |
+| --- | --- | --- | --- |
+| `0x00`, `0x01` | 1–2 | 4 | small status values |
+| `0x02` | 401 | 3208 | second copy of the key table (eight body bytes differ from `0x13`) |
+| `0x04` | 401 | 3208 | large table, not part of the startup read set |
+| `0x06` | 19 | 38 | small table |
+| `0x07` | 63 | 378 | small table |
+| `0x08` | 51 | 612 | table, not part of the startup read set |
+| `0x09` | 9 | 90 | small table |
+| `0x0d` | 19 | 76 | small table |
+| `0x0f` | 1 | 5 | `04 09 cd 20 ab` |
+| `0x11` | 2 | 12 | light state, `ff ff ff 40 …` |
+| `0x13` | 401 | 3208 | live key table for the active layer |
+| `0x18` | 38 | 228 | magnetic calibration |
+| `0x19`, `0x1a`, `0x1b` | 88 | 704 | M1, M2 and M3 settings banks |
+
+That is the whole readable space: no selector outside this table returns a page. Page `0x02` is close enough to `0x13` to be the same table for another layer, and the eight differing bytes (`page[17]`, `page[609]`, `page[610]`, `page[616]` and the token) look layer-scoped rather than per-key.
+
 ### Configuration page checksums
 
 The four checksum selectors that the stock startup stream reports are directly readable with one request each:
