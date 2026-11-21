@@ -233,7 +233,7 @@ test('retains exact attributed magnetic submissions without deciding whether the
     packet({ endpoint: 0x03, complete: false, address: 9, data: onWire }),
     packet({ endpoint: 0x04, complete: false, data: onWire }),
     inFrame(type1),
-    packet({ endpoint: 0x03, complete: false, data: onWire.subarray(0, -1) }),
+    packet({ endpoint: 0x03, complete: false, irp: 3n, data: onWire.subarray(0, -1) }),
     outFrame(type1), packet({ endpoint: 0x03, status: 1 }), outFrame(unknown),
   ]));
   assert.deepEqual(magneticWrites, [
@@ -291,6 +291,23 @@ test('closes ambiguous magnetic reply windows without losing late OUT completion
   assert.deepEqual(second.replyWindow.end, { frame: 7, reason: 'invalid-transfer' });
   assert.deepEqual(second.replyWindow.replies.map(reply => [reply.frame, reply.matchesKnownType1Receipt]), [[6, false]]);
   assert.deepEqual(third.replyWindow, { end: { frame: 11, reason: 'invalid-transfer' }, replies: [] });
+});
+
+test('withholds write completions across unresolved IRP overlaps and truncated captures', () => {
+  const irp = 5n;
+  const out = bytes => packet({ endpoint: 0x03, complete: false, irp, data: report(bytes, txMask) });
+  const complete = options => packet({ endpoint: 0x03, irp, ...options });
+  const truncated = complete({ data: Buffer.from([4, 5]) }).subarray(0, -1);
+  truncated.writeUInt32LE(truncated.length - 16, 8);
+  const { lightingWrites, magneticWrites } = inspectSu68Capture(pcap([
+    ...identity(),
+    out([8, 5, 22]), out([4]), complete(), // Two submissions, only one completion so far.
+    out([8, 0x31, 7, 0]), complete(), complete(), // Still ambiguous until the overlap drains.
+    out([8, 0x11]), truncated,
+    out([8, 0x31, 1, 0]), complete(), // Valid reuse after the prior completion header.
+  ]));
+  assert.deepEqual(lightingWrites.map(w => [w.frame, w.outputCompletion]), [[3, null], [9, null]]);
+  assert.deepEqual(magneticWrites.map(w => [w.frame, w.outputCompletion]), [[6, null], [11, { frame: 12, status: 0 }]]);
 });
 
 test('counts only gaps containing exactly one outbound HAND submission', () => {
@@ -913,7 +930,7 @@ test('retains opaque macro header variants with exact submission and step frames
   assert.deepEqual(withoutSteps.steps, []);
 });
 
-test('pairs macro header and step USB completions by IRP without claiming device acceptance', () => {
+test('pairs only unambiguous macro header and step USB completions without claiming device acceptance', () => {
   const fixture = macroFixtures[1];
   const out = (bytes, irp) => packet({ endpoint: 0x03, complete: false, irp, data: report(bytes, txMask) });
   const [first, second, third] = fixture.stepBytes;
@@ -931,7 +948,7 @@ test('pairs macro header and step USB completions by IRP without claiming device
   assert.equal(macro.status, 'observed');
   assert.deepEqual(macro.outputCompletion, { frame: 8, status: 0 });
   assert.deepEqual(macro.steps.map(step => step.outputCompletion), [
-    { frame: 7, status: 1 }, null, { frame: 12 + fixture.stepCount - 3, status: 0 },
+    { frame: 7, status: 1 }, null, null,
     ...fixture.stepBytes.slice(3).map(() => null),
   ]);
   assert.deepEqual(capture.ignored, [{ frame: 7, reason: 'Output completion failed' }]);

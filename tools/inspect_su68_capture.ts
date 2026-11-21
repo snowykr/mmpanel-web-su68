@@ -363,7 +363,9 @@ export function inspectSu68Capture(bytes: Uint8Array) {
   const ignored: Array<{ frame: number; reason: string }> = [];
   const exchanges: BankExchange[] = [];
   const magneticWrites: MagneticWriteObservation[] = [];
-  const writeSubmissions = new Map<bigint, OutputSubmission>();
+  // An IRP with one attributable write holds that write. A count represents
+  // outstanding submissions for an untracked command or a capture conflict.
+  const pendingOutputs = new Map<bigint, OutputSubmission | number>();
   let openMagneticWrite: { write: MagneticWriteObservation; layer: number } | null = null;
   const pageExchanges: PageExchange<ProgrammingPageSelector | FixedPageSelector>[] = [];
   const settingsWrites: Array<{ frame: number; logicalHex: string }> = [];
@@ -443,9 +445,12 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     if (direction === 'out' && p.completion) {
       const exchange = submissions.get(p.irp);
       submissions.delete(p.irp);
-      const write = writeSubmissions.get(p.irp);
-      writeSubmissions.delete(p.irp);
-      if (write) write.outputCompletion = { frame: p.frame, status: p.status };
+      const output = pendingOutputs.get(p.irp);
+      if (typeof output === 'number' && output > 1) pendingOutputs.set(p.irp, output - 1);
+      else pendingOutputs.delete(p.irp);
+      if (typeof output === 'object' && !p.truncated) {
+        output.outputCompletion = { frame: p.frame, status: p.status };
+      }
       if (p.truncated || p.status !== 0) closeMagneticWindow(p.frame, 'invalid-transfer');
       if (p.status !== 0) {
         if (exchange) exchange.invalid = true;
@@ -455,9 +460,14 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       continue;
     }
     if ((direction === 'in') !== p.completion) continue;
+    const outstandingOutput = direction === 'out' ? pendingOutputs.get(p.irp) : undefined;
+    const uniqueOutput = direction === 'out' && outstandingOutput === undefined;
     if (direction === 'out') {
       submissions.delete(p.irp);
-      writeSubmissions.delete(p.irp);
+      // Do not assign any completion to a particular write when submissions
+      // overlap. Drain the observed conflict before permitting this IRP again.
+      const count = typeof outstandingOutput === 'number' ? outstandingOutput : Number(outstandingOutput !== undefined);
+      pendingOutputs.set(p.irp, count + 1);
     }
     if (p.payload.length === 0 && p.status === 0 && !p.truncated) continue;
     if (p.truncated || p.payload.length !== 21 || p.payload[0] !== 0x04 || (p.completion && p.status !== 0)) {
@@ -511,7 +521,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
           frame: p.frame, command: entry.command, logicalHex: hex(logical), outputCompletion: null,
         };
         lightingWrites.push(write);
-        writeSubmissions.set(p.irp, write);
+        if (uniqueOutput) pendingOutputs.set(p.irp, write);
       }
       if (logical[1] === 0x0d && direction === 'out') {
         comboWrites.push({ frame: p.frame, logicalHex: hex(logical) });
@@ -524,7 +534,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
             replyWindow: { end: null, replies: [] },
           };
           magneticWrites.push(write);
-          writeSubmissions.set(p.irp, write);
+          if (uniqueOutput) pendingOutputs.set(p.irp, write);
           openMagneticWrite = { write, layer: logical[3] };
         }
       }
@@ -535,7 +545,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
           entry.macroRecord = record;
           openMacro = { record, requestFrame: p.frame, outputCompletion: null, steps: [], invalid: false };
           macroAccumulators.push(openMacro);
-          writeSubmissions.set(p.irp, openMacro);
+          if (uniqueOutput) pendingOutputs.set(p.irp, openMacro);
         }
       }
       if (direction === 'out' && logical[1] === 0x04 && logical[2] === 0x01) {
@@ -550,7 +560,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
             } else {
               const captured = { ...step, frame: p.frame, logicalHex: hex(logical), outputCompletion: null };
               openMacro.steps.push(captured);
-              writeSubmissions.set(p.irp, captured);
+              if (uniqueOutput) pendingOutputs.set(p.irp, captured);
             }
           }
         } else if (openMacro) {
