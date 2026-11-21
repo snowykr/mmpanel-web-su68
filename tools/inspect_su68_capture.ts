@@ -1,5 +1,5 @@
 import {
-  assembleJ2w68Bank, decodeJ2w68Input, decodeJ2w68Output,
+  assembleJ2w68Bank, decodeJ2w68Input, decodeJ2w68Output, matchesJ2w68Type1Receipt,
   j2w68BankFinalWireBytes, j2w68BankFragmentCount, j2w68MagneticRecordBytes,
 } from './decode_j2w68.ts';
 
@@ -130,6 +130,17 @@ interface FixedPageObservation<Selector extends FixedPageSelector> {
   status: 'complete' | 'partial' | 'unknown' | 'invalid';
   advertisedProjectionHex: string | null;
   candidateFullHex: string | null;
+}
+
+interface MagneticWriteObservation {
+  frame: number;
+  subtype: number;
+  logicalHex: string;
+  outputCompletion: { frame: number; status: number } | null;
+  replyWindow: {
+    end: { frame: number; reason: 'next-output' | 'invalid-transfer' } | null;
+    replies: Array<{ frame: number; logicalHex: string; matchesKnownType1Receipt: boolean }>;
+  };
 }
 
 interface LightingWriteObservation {
@@ -340,11 +351,14 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     frame: number; direction: 'in' | 'out'; head: number; command?: number; init?: number; name?: string;
     version?: string; fragment?: { index: number; total: number }; crc?: number;
     activeMagneticLayer?: number; programmingLayerIndex?: number; magneticLayerIndex?: number;
+    type1ReceiptShape?: { layerIndex: 0 | 1; logicalHex: string };
     macroRecord?: MacroRecordFacts; macroStep?: MacroStepFacts;
   }> = [];
   const ignored: Array<{ frame: number; reason: string }> = [];
   const exchanges: BankExchange[] = [];
-  const magneticWrites: Array<{ frame: number; subtype: number; logicalHex: string }> = [];
+  const magneticWrites: MagneticWriteObservation[] = [];
+  const magneticSubmissions = new Map<bigint, MagneticWriteObservation>();
+  let openMagneticWrite: { write: MagneticWriteObservation; layer: number } | null = null;
   const pageExchanges: PageExchange<ProgrammingPageSelector | FixedPageSelector>[] = [];
   const settingsWrites: Array<{ frame: number; logicalHex: string }> = [];
   const lightingWrites: LightingWriteObservation[] = [];
@@ -410,6 +424,12 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     return true;
   }
 
+  function closeMagneticWindow(frame: number, reason: NonNullable<MagneticWriteObservation['replyWindow']['end']>['reason']) {
+    if (!openMagneticWrite) return;
+    openMagneticWrite.write.replyWindow.end = { frame, reason };
+    openMagneticWrite = null;
+  }
+
   for (const p of packets(bytes)) {
     if (p.frame <= device.frame || p.bus !== device.bus || p.address !== device.address) continue;
     if (p.transfer !== 1 || (p.endpoint !== 0x83 && p.endpoint !== 0x03)) continue;
@@ -417,6 +437,10 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     if (direction === 'out' && p.completion) {
       const exchange = submissions.get(p.irp);
       submissions.delete(p.irp);
+      const magnetic = magneticSubmissions.get(p.irp);
+      magneticSubmissions.delete(p.irp);
+      if (magnetic) magnetic.outputCompletion = { frame: p.frame, status: p.status };
+      if (p.truncated || p.status !== 0) closeMagneticWindow(p.frame, 'invalid-transfer');
       if (p.status !== 0) {
         if (exchange) exchange.invalid = true;
         lastDescriptorBarrier = p.frame;
@@ -425,9 +449,13 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       continue;
     }
     if ((direction === 'in') !== p.completion) continue;
-    if (direction === 'out') submissions.delete(p.irp);
+    if (direction === 'out') {
+      submissions.delete(p.irp);
+      magneticSubmissions.delete(p.irp);
+    }
     if (p.payload.length === 0 && p.status === 0 && !p.truncated) continue;
     if (p.truncated || p.payload.length !== 21 || p.payload[0] !== 0x04 || (p.completion && p.status !== 0)) {
+      closeMagneticWindow(p.frame, 'invalid-transfer');
       lastDescriptorBarrier = p.frame;
       ignored.push({ frame: p.frame, reason: 'Invalid or incomplete MI_02 report' });
       // A lost report may be part of an open settings transfer.
@@ -441,6 +469,16 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     }
     const wire = new DataView(p.payload.buffer, p.payload.byteOffset + 1, 20);
     const logical = (direction === 'in' ? decodeJ2w68Input : decodeJ2w68Output)(0x04, wire);
+    const receiptLayer = logical[1] === 0xc9 ? 0 : logical[1] === 0xca ? 1 : null;
+    const receiptShapeLayer = direction === 'in' && logical[0] === 0 && receiptLayer !== null &&
+      matchesJ2w68Type1Receipt(receiptLayer, logical) ? receiptLayer : null;
+    // Capture adjacency only: this does not label an IN report as a response.
+    if (direction === 'out') closeMagneticWindow(p.frame, 'next-output');
+    else if (openMagneticWrite) {
+      const { write, layer } = openMagneticWrite;
+      write.replyWindow.replies.push({ frame: p.frame, logicalHex: hex(logical),
+        matchesKnownType1Receipt: write.subtype === 1 && receiptShapeLayer === layer });
+    }
     if (direction === 'out' && logical[0] !== 0x04 && logical[0] !== 0x10 &&
         !(logical[0] === 0x08 && logical[1] === 0x00)) {
       // A setting write or unknown outbound report can break descriptor context.
@@ -452,6 +490,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       openMacro = null;
     }
     const entry: typeof reports[number] = { frame: p.frame, direction, head: logical[0] };
+    if (receiptShapeLayer !== null) entry.type1ReceiptShape = { layerIndex: receiptShapeLayer, logicalHex: hex(logical) };
     if (logical[0] === 0x10) {
       entry.name = 'DEV_INFO';
       if (direction === 'in') entry.version = `${logical[8]}.${logical[9]}.${logical[10]}`;
@@ -469,7 +508,15 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       }
       if (logical[1] === 0x31) {
         entry.name = 'MAG_CFG';
-        if (direction === 'out') magneticWrites.push({ frame: p.frame, subtype: logical[2], logicalHex: hex(logical) });
+        if (direction === 'out') {
+          const write: MagneticWriteObservation = {
+            frame: p.frame, subtype: logical[2], logicalHex: hex(logical), outputCompletion: null,
+            replyWindow: { end: null, replies: [] },
+          };
+          magneticWrites.push(write);
+          magneticSubmissions.set(p.irp, write);
+          openMagneticWrite = { write, layer: logical[3] };
+        }
       }
       if (logical[1] === 0xdd) entry.name = 'IAP_MODE';
       if (direction === 'out' && logical[1] === 0x03 && logical[2] === 0x01) {

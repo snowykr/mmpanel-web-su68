@@ -237,13 +237,60 @@ test('retains exact attributed magnetic submissions without deciding whether the
     outFrame(type1), packet({ endpoint: 0x03, status: 1 }), outFrame(unknown),
   ]));
   assert.deepEqual(magneticWrites, [
-    { frame: 10, subtype: 1, logicalHex: type1.toString('hex') },
-    { frame: 12, subtype: 0xff, logicalHex: unknown.toString('hex') },
+    { frame: 10, subtype: 1, logicalHex: type1.toString('hex'), outputCompletion: { frame: 11, status: 1 },
+      replyWindow: { end: { frame: 11, reason: 'invalid-transfer' }, replies: [] } },
+    { frame: 12, subtype: 0xff, logicalHex: unknown.toString('hex'), outputCompletion: null,
+      replyWindow: { end: null, replies: [] } },
   ]);
   assert.deepEqual(ignored, [
     { frame: 9, reason: 'Invalid or incomplete MI_02 report' },
     { frame: 11, reason: 'Output completion failed' },
   ]);
+});
+
+test('retains ordered IN bytes only within each magnetic reply window and distinguishes CRC replies', () => {
+  const m1Receipt = Buffer.from('00c900000000000000000000ff00000801001900', 'hex');
+  const m2Receipt = Buffer.from(m1Receipt);
+  m2Receipt[1] = 0xca;
+  const crcReply = Buffer.from([8, 0, 0xc9, ...Array(17).fill(0)]);
+  const { reports, magneticWrites: [first, second, third] } = inspectSu68Capture(pcap([
+    ...identity(), inFrame(m1Receipt), outFrame([8, 0x31, 1, 0]), packet({ endpoint: 0x03 }),
+    packet({ address: 9, data: report(m1Receipt, rxMask) }), inFrame(m1Receipt), inFrame(m1Receipt),
+    pageRequest(0xc9), inFrame(m1Receipt),
+    outFrame([8, 0x31, 1, 1, 4, 5]), inFrame(crcReply), inFrame(m1Receipt), inFrame(m2Receipt),
+    outFrame([8, 0x31, 7, 0]), inFrame(m1Receipt),
+  ]));
+  const received = (frame, bytes, match) => ({ frame, logicalHex: bytes.toString('hex'), matchesKnownType1Receipt: match });
+  assert.deepEqual(first.outputCompletion, { frame: 5, status: 0 });
+  assert.deepEqual(first.replyWindow, { end: { frame: 9, reason: 'next-output' }, replies: [
+    received(7, m1Receipt, true), received(8, m1Receipt, true),
+  ] });
+  assert.deepEqual(second.replyWindow, { end: { frame: 15, reason: 'next-output' }, replies: [
+    received(12, crcReply, false), received(13, m1Receipt, false), received(14, m2Receipt, true),
+  ] });
+  assert.deepEqual(third.replyWindow, { end: null, replies: [received(16, m1Receipt, false)] });
+  assert.deepEqual(reports.flatMap(r => r.type1ReceiptShape ? [[r.frame, r.type1ReceiptShape.layerIndex]] : []),
+    [[3, 0], [7, 0], [8, 0], [10, 0], [13, 0], [14, 1], [16, 0]]);
+});
+
+test('closes ambiguous magnetic reply windows without losing late OUT completion evidence', () => {
+  const plainReceipt = Buffer.from('00c900000000000000000000ff00000000000000', 'hex');
+  const m3Lookalike = Buffer.from(plainReceipt);
+  m3Lookalike[1] = 0xcb;
+  const { magneticWrites: [first, second, third] } = inspectSu68Capture(pcap([
+    ...identity(), outFrame([8, 0x31, 1, 0]), inFrame(plainReceipt),
+    packet({ endpoint: 0x03, complete: false, irp: 3n, data: report([8, 0x31, 1, 2], txMask) }),
+    inFrame(m3Lookalike), packet({ endpoint: 0x03, irp: 2n, status: 1 }), inFrame(plainReceipt),
+    packet({ endpoint: 0x03, irp: 3n }), outFrame([8, 0x31, 1, 0]),
+    packet({ data: report(plainReceipt, rxMask).subarray(0, -1) }), inFrame(plainReceipt),
+  ]));
+  assert.deepEqual(first.outputCompletion, { frame: 7, status: 1 });
+  assert.deepEqual(first.replyWindow.end, { frame: 5, reason: 'next-output' });
+  assert.deepEqual(first.replyWindow.replies.map(reply => [reply.frame, reply.matchesKnownType1Receipt]), [[4, true]]);
+  assert.deepEqual(second.outputCompletion, { frame: 9, status: 0 });
+  assert.deepEqual(second.replyWindow.end, { frame: 7, reason: 'invalid-transfer' });
+  assert.deepEqual(second.replyWindow.replies.map(reply => [reply.frame, reply.matchesKnownType1Receipt]), [[6, false]]);
+  assert.deepEqual(third.replyWindow, { end: { frame: 11, reason: 'invalid-transfer' }, replies: [] });
 });
 
 test('counts only gaps containing exactly one outbound HAND submission', () => {

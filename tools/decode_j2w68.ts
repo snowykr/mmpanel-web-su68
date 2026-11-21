@@ -34,6 +34,24 @@ export function decodeJ2w68Version(id: number, data: DataView): string | null {
   return payload[0] === 0x10 ? `${payload[8]}.${payload[9]}.${payload[10]}` : null;
 }
 
+// Exact firmware 1.5.7 type-1 receipt shapes measured on M1 and the scoped
+// M2 Space edit. This matches bytes only, not the request or its effect.
+const m1EditReceipt = Uint8Array.of(
+  0x00, 0xc9, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+  0x00, 0x00, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+);
+const m1EditReceiptWithTail = Uint8Array.from(m1EditReceipt);
+m1EditReceiptWithTail.set([0x08, 0x01, 0x00, 0x19], 15);
+const m2SpaceEditReceipt = Uint8Array.from(m1EditReceiptWithTail);
+m2SpaceEditReceipt[1] = 0xca;
+
+export function matchesJ2w68Type1Receipt(layer: number, logical: Uint8Array): boolean {
+  const matches = (shape: Uint8Array) => logical.length === shape.length &&
+    shape.every((value, i) => logical[i] === value);
+  if (layer === 0) return matches(m1EditReceipt) || matches(m1EditReceiptWithTail);
+  return layer === 1 && matches(m2SpaceEditReceipt);
+}
+
 const bankOpcodes = [0x19, 0x1a, 0x1b] as const;
 const crcOpcodes = [0xc7, 0xc8, 0xc9] as const;
 const startupOpcodes = [0x00, 0x0f, 0x01, 0x11, 0x18] as const;
