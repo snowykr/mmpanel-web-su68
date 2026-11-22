@@ -45,6 +45,8 @@ export async function verifyLiveKeyEditor(page) {
       await render(matrix(180));
       await choose('2:1');
       const initial = capture();
+      const persistenceNotice = [...host.querySelectorAll('p')].some(p => p.getClientRects().length > 0 &&
+        p.textContent.includes('A verified M1 RT Head edit was lost after USB reconnect. Reread the bank after reconnecting.'));
       await edit(190);
       const draftBeforeGrid = capture();
       await byGrid();
@@ -70,7 +72,7 @@ export async function verifyLiveKeyEditor(page) {
       await render(matrix(220), { batch: { ...batch, readback: { records: outcomes.map((outcome, i) => ({ ...outcome, changedBytes: i === 1 ? 1 : 0 })), outsideChangedBytes: 2 } } });
       const reconciliation = [...readbackRows()].map(row => [...row.cells].slice(1).map(cell => cell.textContent));
       const collateral = host.textContent.includes('2 changed byte(s) outside the selected records.');
-      return { initial, draftBeforeGrid, grid, returned, draftBeforeDropdown, dropdown, draftBeforeRefresh, refreshed, unresolved, reconciliation, collateral, applyCalls,
+      return { initial, persistenceNotice, draftBeforeGrid, grid, returned, draftBeforeDropdown, dropdown, draftBeforeRefresh, refreshed, unresolved, reconciliation, collateral, applyCalls,
         width: innerWidth, height: innerHeight };
     } finally {
       await act(() => root.unmount());
@@ -79,7 +81,7 @@ export async function verifyLiveKeyEditor(page) {
     }
   });
   assert.deepEqual(result, {
-    initial: ['2:1', 180, true], draftBeforeGrid: ['2:1', 190, false], grid: ['4:5', 240, true],
+    initial: ['2:1', 180, true], persistenceNotice: true, draftBeforeGrid: ['2:1', 190, false], grid: ['4:5', 240, true],
     returned: ['2:1', 180, true], draftBeforeDropdown: ['2:1', 191, false], dropdown: ['4:5', 240, true],
     draftBeforeRefresh: ['2:1', 192, false], refreshed: ['2:1', 220, true],
     unresolved: Array(4).fill('Not compared'),

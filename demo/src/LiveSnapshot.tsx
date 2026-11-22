@@ -325,7 +325,7 @@ function LiveKeyEditor({ status, snapshot, recoveryBaseline, restorePosition, on
       <summary>Live per-key magnetic editor</summary>
       <div className="detail-body">
         <p className="muted">Key labels come from MMPanel’s stock J2W68 layout. Physical A was confirmed at row 2, column 1 on this sample; the other coordinates have not been individually tested.</p>
-        <p className="muted">An edit may persist on the keyboard, but persistence across reboot has not been verified. The M1 matrix is read back to verify the edit; a failure may trigger one attempt to restore the original record.</p>
+        <p className="muted">The M1 matrix is read back after an edit. A recoverable failure may trigger one attempt to restore the original record.</p>
         {unsupportedLayer && <p className="status" role="status">Editing requires bank M1 with active magnetic layer 0. The live snapshot reports bank M{snapshot.bank}, layer {snapshot.activeMagneticLayer}.</p>}
         <label className="field"><span>Matrix key</span>
           <select value={selected} disabled={editDisabled} onChange={event => setSelected(event.currentTarget.value)}>
@@ -579,6 +579,7 @@ export function LiveSnapshot({
       <div className="panel-body">
         <p className="muted">Close MMPanel before reading or editing. The live snapshot and per-key editor are separate from the demo draft.</p>
         <p className="muted">On this SU68, browser M1 reads matched a native read. AP and RT threshold edits, physical actuation change, and restoration were verified by readback and by pressing the physical key.</p>
+        <p className="muted">Immediate readback does not confirm persistence. A verified M1 RT Head edit was lost after USB reconnect. Reread the bank after reconnecting.</p>
         <label className="field"><span>Magnetic bank</span>
           <select value={bank} disabled={status === 'reading'} onChange={event => setBank(Number(event.currentTarget.value) as 1 | 2 | 3)}>
             <option value={1}>M1 (verified editing)</option>
