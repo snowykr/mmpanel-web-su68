@@ -28,6 +28,12 @@ BODY_DECODED_SHA256 = "61987ee97443a18cc9d4cb21fbeed872d2a4ab3a31029822cacb8d76e
 BODY_BLOCK_XOR = 0x2E8B6AB0
 HID_BODY_METHODS = (0x55, 0x56, 0x57, 0x7B, 0x7C, 0x7F)
 BODY_KEY = bytes.fromhex("21fef4803b8ae1e0046cbaf7523ad08dead9629e8464a03bdc6e85f48dab7569")
+BODY_541_RESOURCE = "D6l9FBggqqR9wY9Brd.WqrDGpO83VBBwlcTSw"
+BODY_541_RESOURCE_SHA256 = "28b8f44f1c2b9fa2d9ca177f6761bb5bad0c34a84b6a34cb7b991d4ff11e98ca"
+BODY_541_DECODED_SHA256 = "90d43de8b9ad32e1872e6d4767d305425f73bd702910eba9a4957570d9c76409"
+BODY_541_BLOCK_XOR = 0x44F02032
+BODY_541_KEY = bytes.fromhex("2e2f2cebcce88d5a2ecdf32ad76c75c8e031989ec7af7768a14614cfc676c86b")
+HID_541_BODY_METHODS = (*HID_BODY_METHODS, 0x850E, 0x8514, 0x851B)
 STRING_RESOURCE = "k0LlYIpVMGchjMtn38.x8pUPA4xRL1GrWSLVT"
 STRING_RESOURCE_SHA256 = "6d045211d9ef92ec3481ef1a27092a6d6a2c36758ce0cc8f18d48ee412244f36"
 STRING_DECODED_SHA256 = "d1f70fb337b8d5f82d002fcc8fee17e60cfb9ffcab01433c5b40907b7d81d485"
@@ -80,9 +86,9 @@ def decode_words(raw, key_words=()):
     return decoded
 
 
-def decode_541_dispatch(raw):
-    # 5.4.1.0 loader 0x0600a254, IL_0141–IL_02d0. The loop advances
-    # independently of the stored words; each word is XORed with the new state.
+def decode_541_words(raw, key_words=()):
+    # Delegate loader 0x0600a254 IL_0141–02d0; body loader 0x0600a25c
+    # adds a rotating LE32 key word at IL_2eb1–2eb6 before IL_5f08–6097.
     a_seed, b_seed, d_seed = 796727194, 1912180221, 1724473875
     c = (b_seed + 651452611 + a_seed) & U32
     a = ((a_seed * a_seed) & U32) % ((c * c) & U32)
@@ -91,27 +97,49 @@ def decode_541_dispatch(raw):
     constant = (((b << 14) + a) & U32) ^ b
     state = 0
     decoded = bytearray(len(raw))
-    for index, (word,) in enumerate(struct.iter_unpack("<I", raw)):
+    full, leftover = divmod(len(raw), 4)
+
+    def advance(state, index):
+        if key_words:
+            state = (state + key_words[index % len(key_words)]) & U32
         t = ((state ^ (state << 7)) + a) & U32
         t = ((t ^ (t >> 25)) + b) & U32
         t = (t ^ (t << 12)) & U32
-        state = (state + t + d + constant) & U32
+        return (state + t + d + constant) & U32
+
+    for index, (word,) in enumerate(struct.iter_unpack("<I", memoryview(raw)[:full * 4])):
+        state = advance(state, index)
         struct.pack_into("<I", decoded, index * 4, state ^ word)
+    if leftover:
+        if leftover != 1 or not key_words:
+            raise ValueError("unexpected partial resource word")
+        decoded[-1] = raw[-1] ^ (advance(state, full) & 0xFF)
     return decoded
 
 
-def decode_body_resource(raw):
-    if hashlib.sha256(raw).hexdigest() != BODY_RESOURCE_SHA256:
+BODY_PROFILES = {
+    ASSEMBLY_SHA256: (BODY_RESOURCE, BODY_RESOURCE_SHA256, BODY_DECODED_SHA256,
+                      decode_words, BODY_KEY, BODY_BLOCK_XOR, HID_BODY_METHODS),
+    ASSEMBLY_541_SHA256: (BODY_541_RESOURCE, BODY_541_RESOURCE_SHA256, BODY_541_DECODED_SHA256,
+                          decode_541_words, BODY_541_KEY, BODY_541_BLOCK_XOR, HID_541_BODY_METHODS),
+}
+
+
+def load_body_table(pe, assembly_digest):
+    resource, raw_digest, decoded_digest, decode, key, block_xor, _ = BODY_PROFILES[assembly_digest]
+    raw = next(r.data for r in pe.net.resources if str(r.name) == resource)
+    if hashlib.sha256(raw).hexdigest() != raw_digest:
         raise ValueError("unexpected protected body resource")
-    decoded = decode_words(raw, struct.unpack("<8I", BODY_KEY))
-    # IL_2b82–IL_2b8f applies a 64-bit XOR with a zero high dword
-    # to every complete eight-byte block after the rolling transform.
+    decoded = decode(raw, struct.unpack("<8I", key))
+    # The loader XORs the low dword of every complete eight-byte block
+    # after the rolling transform (4.64 IL_2b82–2b8f; 5.4.1.0 IL_3dca–3dd2).
     for offset in range(0, len(decoded) - 7, 8):
         word, = struct.unpack_from("<I", decoded, offset)
-        struct.pack_into("<I", decoded, offset, word ^ BODY_BLOCK_XOR)
-    if hashlib.sha256(decoded).hexdigest() != BODY_DECODED_SHA256:
+        struct.pack_into("<I", decoded, offset, word ^ block_xor)
+    if hashlib.sha256(decoded).hexdigest() != decoded_digest:
         raise ValueError("decoded body resource does not match the expected digest")
-    return decoded
+    patches, bodies = parse_body_table(decoded)
+    return len(raw), patches, bodies
 
 
 def parse_body_table(data):
@@ -150,26 +178,29 @@ def method_body_rvas(pe):
     return result
 
 
-def inspect_body_resource(pe):
-    raw = next(r.data for r in pe.net.resources if str(r.name) == BODY_RESOURCE)
-    decoded = decode_body_resource(raw)
-    patches, bodies = parse_body_table(decoded)
+def match_body_methods(pe, bodies):
     rvas = method_body_rvas(pe)
     if any(len(rvas.get(rva, ())) != 1 for rva in bodies):
         raise ValueError("protected body does not map to one MethodDef")
+    return {rvas[rva][0]: rva for rva in bodies}
+
+
+def inspect_body_resource(pe, assembly_digest):
+    resource, raw_digest, decoded_digest, _, _, _, anchor_indices = BODY_PROFILES[assembly_digest]
+    resource_bytes, patches, bodies = load_body_table(pe, assembly_digest)
+    indices = match_body_methods(pe, bodies)
     methods = pe.net.mdtables.MethodDef.rows
-    indices = {rvas[rva][0]: rva for rva in bodies}
     anchors = []
-    for idx in HID_BODY_METHODS:
+    for idx in anchor_indices:
         rva = indices[idx]
         anchors.append({"method": token(0x06000000 | idx), "name": str(methods[idx - 1].Name),
                         "body_rva": hex(rva), "bytes": len(bodies[rva])})
     return {
-        "assembly_sha256": ASSEMBLY_SHA256,
-        "resource": BODY_RESOURCE,
-        "resource_bytes": len(raw),
-        "resource_sha256": BODY_RESOURCE_SHA256,
-        "decoded_sha256": BODY_DECODED_SHA256,
+        "assembly_sha256": assembly_digest,
+        "resource": resource,
+        "resource_bytes": resource_bytes,
+        "resource_sha256": raw_digest,
+        "decoded_sha256": decoded_digest,
         "prefix_entries": patches,
         "method_records": len(bodies),
         "unique_method_matches": len(indices),
@@ -296,12 +327,12 @@ def inspect(path, *, body_resource=False, string_resource=False, layout_resource
     if assembly_digest not in (ASSEMBLY_SHA256, ASSEMBLY_541_SHA256):
         raise ValueError("expected the pinned MMPanel.exe from 4.64 or 5.4.1.0")
     if assembly_digest == ASSEMBLY_541_SHA256 and (
-        body_resource or string_resource or layout_resource or j2w68_rom_dir is not None
+        string_resource or layout_resource or j2w68_rom_dir is not None
     ):
-        raise ValueError("only delegate dispatch inspection is verified for MMPanel 5.4.1.0")
+        raise ValueError("string, layout and ROM inspection is verified only for MMPanel 4.64")
     pe = dnfile.dnPE(data=data)
     if body_resource:
-        return inspect_body_resource(pe)
+        return inspect_body_resource(pe, assembly_digest)
     if string_resource:
         return inspect_string_resource(pe)
     if layout_resource:
@@ -310,7 +341,7 @@ def inspect(path, *, body_resource=False, string_resource=False, layout_resource
         return inspect_j2w68_roms(pe, j2w68_rom_dir)
     m = pe.net.mdtables
     if assembly_digest == ASSEMBLY_541_SHA256:
-        resource, dispatch_digest, decode = DISPATCH_541_RESOURCE, DISPATCH_541_SHA256, decode_541_dispatch
+        resource, dispatch_digest, decode = DISPATCH_541_RESOURCE, DISPATCH_541_SHA256, decode_541_words
     else:
         resource, dispatch_digest, decode = RESOURCE, DISPATCH_SHA256, decode_words
     raw = next(r.data for r in pe.net.resources if str(r.name) == resource)

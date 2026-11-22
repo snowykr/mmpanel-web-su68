@@ -2,7 +2,7 @@
 # requires-python = ">=3.10"
 # dependencies = ["dnfile==0.18.0", "dncil==1.0.2"]
 # ///
-"""Disassemble MMPanel 4.64 protected method bodies with managed names resolved.
+"""Disassemble pinned MMPanel 4.64 or 5.4.1.0 CIL with managed names resolved.
 
 Usage:
   uv run tools/dump_mmpanel_il.py <MMPanel.exe> name <TypeFullName>
@@ -14,6 +14,7 @@ header size, and operands are resolved against the metadata tables so call and
 field targets read as names instead of raw tokens.
 """
 import argparse
+import hashlib
 import importlib.util
 import struct
 import sys
@@ -21,6 +22,7 @@ from pathlib import Path
 
 import dnfile
 from dncil.cil.body.reader import read_method_body_from_bytes
+from dncil.cil.enums import OperandType
 
 TOOLS = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location('inspect_mmpanel', TOOLS / 'inspect_mmpanel.py')
@@ -30,22 +32,6 @@ inspect_mmpanel = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(inspect_mmpanel)
 im = inspect_mmpanel
 
-
-def load_bodies(pe):
-    raw = next(r.data for r in pe.net.resources if str(r.name) == im.BODY_RESOURCE)
-    return im.parse_body_table(im.decode_body_resource(raw))[1]
-
-
-def body_by_method(pe, bodies):
-    table = {}
-    for idx, row in enumerate(pe.net.mdtables.MethodDef.rows, 1):
-        if not row.Rva:
-            continue
-        stub = read_method_body_from_bytes(pe.get_data(row.Rva, 65536))
-        raw = bodies.get(row.Rva + stub.header_size)
-        if raw is not None:
-            table[idx] = raw
-    return table
 
 
 def method_owners(pe):
@@ -123,7 +109,11 @@ def disassemble(pe, raw, strings=None, owners=None, show_tokens=False):
             ahead = instructions[position + 1:position + 1 + STRING_LOOKAHEAD]
             if any(getattr(i.operand, 'value', None) == STRING_GETTER for i in ahead):
                 note = f'  ; str={strings[value]!r}'
-        yield f'IL_{ins.offset:04x} {op} {value}{note}'
+        if ins.opcode.operand_type in (OperandType.InlineBrTarget, OperandType.ShortInlineBrTarget):
+            value = f'IL_{value - body.header_size:04x}'
+        elif ins.opcode.operand_type == OperandType.InlineSwitch:
+            value = ', '.join(f'IL_{target - body.header_size:04x}' for target in value)
+        yield f'IL_{ins.offset - body.header_size:04x} {op} {value}{note}'
 
 
 def main():
@@ -131,31 +121,42 @@ def main():
     parser.add_argument('assembly', type=Path)
     parser.add_argument('mode', choices=('name', 'il'))
     parser.add_argument('target')
-    parser.add_argument('--strings', type=Path, default=TOOLS.parent / 'artifacts' / 'mmpanel' / 'model-strings.bin',
-                        help='decoded protected string table (offset -> UTF-16 literal)')
+    parser.add_argument('--strings', type=Path, help='decoded 4.64 protected string table')
     parser.add_argument('--tokens', action='store_true', help='print operand tokens next to resolved names')
     args = parser.parse_args()
-    pe = dnfile.dnPE(str(args.assembly))
-    bodies = load_bodies(pe)
+    data = args.assembly.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    if digest not in im.BODY_PROFILES:
+        parser.error('expected the pinned MMPanel.exe from 4.64 or 5.4.1.0')
+    if args.strings and digest != im.ASSEMBLY_SHA256:
+        parser.error('--strings is supported only for MMPanel 4.64')
+    pe = dnfile.dnPE(data=data)
+    _, _, bodies = im.load_body_table(pe, digest)
+    indices = im.match_body_methods(pe, bodies)
+    methods = pe.net.mdtables.MethodDef.rows
     if args.mode == 'name':
-        methods = pe.net.mdtables.MethodDef.rows
         for idx, row in enumerate(pe.net.mdtables.TypeDef.rows, 1):
             full = f'{row.TypeNamespace}.{row.TypeName}'.strip('.')
             if full != args.target:
                 continue
-            table = body_by_method(pe, bodies)
             for entry in row.MethodList:
-                print(f'0x{0x06000000 | entry.row_index:08x} {methods[entry.row_index - 1].Name}'
-                      f' bytes={len(table.get(entry.row_index, b""))}')
+                raw = bodies.get(indices.get(entry.row_index), b'')
+                print(f'0x{0x06000000 | entry.row_index:08x} {methods[entry.row_index - 1].Name} bytes={len(raw)}')
         return
     token = int(args.target, 16)
-    table = body_by_method(pe, bodies)
-    raw = table.get(token & 0xFFFFFF)
-    row = pe.net.mdtables.MethodDef.rows[(token & 0xFFFFFF) - 1]
+    rid = token & 0xFFFFFF
+    if token >> 24 != 6 or not 0 < rid <= len(methods):
+        parser.error('expected a valid MethodDef token')
+    raw = bodies.get(indices.get(rid))
+    row = methods[rid - 1]
     print(f'== 0x{token:08x} {row.Name} bytes={len(raw) if raw else 0}')
     if raw:
         owners = method_owners(pe)
-        for line in disassemble(pe, raw, load_strings(args.strings), owners, args.tokens):
+        strings = {}
+        if digest == im.ASSEMBLY_SHA256:
+            path = args.strings or TOOLS.parent / 'artifacts' / 'mmpanel' / 'model-strings.bin'
+            strings = load_strings(path)
+        for line in disassemble(pe, raw, strings, owners, args.tokens):
             print(line)
 
 
