@@ -235,7 +235,7 @@ export async function readJ2w68MagneticState(
 export async function readJ2w68M1(transport: J2w68Transport, { bank = 1, ...options }: MagneticReadOptions) {
   const { configuration, banks } = await readJ2w68MagneticState(transport, { ...options, bank });
   const { crc, rawBank } = banks[bank - 1];
-  return { bank, crc, rawBank, activeMagneticLayer: configuration[11], records: decodeJ2w68BankBytes(rawBank) };
+  return { bank, crc, rawBank, activeMagneticLayer: configuration[11], records: decodeJ2w68BankBytes(rawBank), configuration };
 }
 
 // The observed device-information reply carries the firmware version in

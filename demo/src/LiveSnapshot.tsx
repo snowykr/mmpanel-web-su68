@@ -1,10 +1,10 @@
 import { useEffect, useId, useState } from 'react';
 import { su68Labels, su68Matrix } from './su68Matrix';
-import { eqLightPresetIndex, lightingZonePageSelector, lightingZones, layerPage, lightEffects, remapPairOffset, type BacklightBrightness, type FpsSpeed, type LightingZone } from '../../tools/encode_j2w68_remap';
+import { lightEffects } from '../../tools/encode_j2w68_remap';
 import { j2w68ComboPageSelector } from '../../tools/decode_j2w68';
-import { advancedAssignmentKeyIndex } from '../../tools/read_j2w68_webhid';
-import { m2SpaceHeadTarget, type M2SpaceHeadTarget, type Su68BatchChange } from './liveReadSession';
+import type { Su68BatchChange } from './liveReadSession';
 import { su68BatchValueMax, type LiveBatchSummary, type LivePageSummary } from './useLiveRead';
+import { LiveWrites, type LiveWritesProps } from './LiveWrites';
 import { compareBankSnapshots, exportSnapshot, readStoredProfile, type BankSnapshot, type SnapshotExport, type StoredProfile } from './snapshotProfile';
 
 const rawFields = [
@@ -28,9 +28,7 @@ type LiveSnapshotProps = {
   status: 'idle' | 'reading' | 'ready' | 'error';
   error: string | null;
   snapshot: Snapshot | null;
-  recoveryBaseline: Snapshot | null;
   batch: LiveBatchSummary | null;
-  m2SpaceHead: { target: M2SpaceHeadTarget; note: string } | null;
   restorePosition: MatrixPosition | null;
   bank: 1 | 2 | 3;
   setBank: (bank: 1 | 2 | 3) => void;
@@ -38,31 +36,26 @@ type LiveSnapshotProps = {
   pageCrcs: readonly { opcode: number; crc: number }[] | null;
   page: LivePageSummary | null;
   remap: string | null;
-  lighting: { states: Record<LightingZone, boolean> | null; brightness: number | null;
-    zoneWritable: boolean; brightnessTarget: BacklightBrightness | null; note?: string } | null;
-  fpsSpeed: { speed: FpsSpeed; target: FpsSpeed; note?: string } | null;
   trace: readonly string[];
   onActivateMagneticBank: (bank: 1 | 2 | 3) => void;
   onReadInfo: () => void;
   onReadPageCrcs: () => void;
   onReadPage: (selector: number) => void;
   onReadLayer1Macro: () => void;
-  onReadLightingZones: () => void;
-  onWriteRemap: (keyIndex: number, row: number, column: number, layer: 1 | 2 | 3) => void;
-  onWriteLight: (index: number) => void;
-  onWriteFpsSpeed: (target: FpsSpeed) => void;
-  onWriteLightingZone: (zone: LightingZone, enabled: boolean) => void;
-  onWriteBacklightBrightness: (target: BacklightBrightness) => void;
-  onWriteDks: (keyIndex: number, row: number | null, column: number, interval: number) => void;
-  onWriteMode: (mode: 'off' | 'wasdDks' | 'snap') => void;
-  onWriteType: (keyIndex: number, kind: 'fn' | 'media', mediaType: number, mediaIndex: number) => void;
   onRead: () => void;
   onDisconnect: () => void;
   onApply: (row: number, column: number, patch: KeyPatch) => void;
   onApplyMagneticBatch: (positions: readonly MatrixPosition[], change: Su68BatchChange) => void;
-  onWriteM2SpaceHead: (target: M2SpaceHeadTarget) => void;
   onRestore: () => void;
   canRestore: boolean;
+  // Verified-write panels; absent when the component is mounted without a live device.
+  scene?: LiveWritesProps['scene'];
+  writeNote?: LiveWritesProps['writeNote'];
+  onReadScene?: LiveWritesProps['onReadScene'];
+  onWrite?: LiveWritesProps['onWrite'];
+  onSave?: LiveWritesProps['onSave'];
+  onSaveBank?: LiveWritesProps['onSaveBank'];
+  onWriteMode?: LiveWritesProps['onWriteMode'];
 };
 
 function downloadSnapshot(snapshot: Snapshot, filename = `su68-m${snapshot.bank}-snapshot.json`) {
@@ -236,20 +229,19 @@ function LiveProfiles({ snapshot, reading }: { snapshot: Snapshot | null; readin
 }
 
 const capabilityRows = [
+  ['Every write', 'fresh complete preimage must equal the shown image; one frame; complete readback must equal the exact expected image, other read images unchanged; otherwise unconfirmed (no retry, no rollback)'],
+  ['Persistence', 'writes are RAM only (lost on reconnect or power cycle) until the matching save; AirRate and Combo slots save themselves'],
   ['Read M1/M2/M3 matrix', 'verified here'],
-  ['Firmware version', 'verified here (read-only)'],
-  ['Per-key AP / RT flag / RT press / RT release', 'verified here'],
-  ['RT head / fixed release / fixed dead', 'writable, firmware meaning unverified'],
-  ['Magnetic edits beyond one M1 key', 'one fixed press, RT flag, or RT threshold field per batch on active M1; one Space RT head action on active M2'],
-  ['Layered remap', 'target pair readback for record 5 on layers 1–3 and record 6 on layer 1 only'],
-  ['DKS, FN, media and clear', 'record 5 on layer 3 only; DKS trigger cannot be read back'],
+  ['Magnetic records', 'all seven raw fields of any record in M1, M2 or M3, active or not; verified against all three banks and DEV_INIT; save per bank'],
+  ['Magnetic bank activation', 'any bank; one-field DEV write verified against DEV_INIT and all three banks'],
+  ['Programming', 'remap, DKS, FN (layer 1–2), media and single reset of any key on the active layer, on factory-default records; complete-page readback; save per layer'],
   ['Counter-strafe', 'Off, WASD DKS and SNAP; verifies the full layer 3 page'],
-  ['Backlight presets', 'captured frames only when stored target parameters match; confirmation requires only the index to change on page 0x06'],
-  ['FPS speed', 'stock values 10000 and 10426 only; requires the exact active FPS and all-on brightness-255 preimages'],
-  ['Lighting zones', `read the 16 stock switch combinations at brightness 255 on page 0x${lightingZonePageSelector.toString(16)} and toggle one reported switch per write; physical lighting can change together`],
-  ['Backlight brightness', 'raw 216 or 255 only, on exact page 0x11 readback with all four zones on'],
-  ['Macros, Combo, custom SOCD, Tap Hold, OKS, polling rate, NKRO, key locks', 'no device controls in this build'],
-  ['Firmware update, bootloader, factory reset, calibration start', 'excluded by the safety gates'],
+  ['Lighting', 'all 18 LIGHT_CFG fields; backlight presets with their stored fields; EQ configuration (gains sent, not readable back); three measured MixCircle modes'],
+  ['Device settings', 'Windows-key lock, wireless sleep, sleep delays, fast sleep, Fn/Alt swap, Combo flag; raw values, physical effects unverified'],
+  ['2.4 GHz AirRate', 'raw 1 or 4; self-saving'],
+  ['Combo slots, macro descriptors', 'read-only'],
+  ['Macro and Combo writers, FPS Enhance, dev/transport/performance modes', 'no device controls in this build'],
+  ['Firmware update, bootloader, factory reset, calibration, lag test, apply-to-all', 'excluded by the safety gates'],
 ] as const;
 
 function LiveCapabilities() {
@@ -308,7 +300,7 @@ function LiveKeyMap({ snapshot, selected, onSelect }: { snapshot: Snapshot | nul
   );
 }
 
-function LiveKeyEditor({ status, snapshot, recoveryBaseline, restorePosition, onApply, onRestore, canRestore, selected, setSelected }: Pick<LiveSnapshotProps, 'status' | 'snapshot' | 'recoveryBaseline' | 'restorePosition' | 'onApply' | 'onRestore' | 'canRestore'> & { selected: string; setSelected: (position: string) => void }) {
+function LiveKeyEditor({ status, snapshot, restorePosition, onApply, onRestore, canRestore, selected, setSelected }: Pick<LiveSnapshotProps, 'status' | 'snapshot' | 'restorePosition' | 'onApply' | 'onRestore' | 'canRestore'> & { selected: string; setSelected: (position: string) => void }) {
   const [draft, setDraft] = useState<{ snapshot: Snapshot | null; position: string; values: KeyDraft }>({ snapshot, position: selected, values: {} });
   const isCurrentDraft = draft.snapshot === snapshot && draft.position === selected;
   if (!isCurrentDraft) setDraft({ snapshot, position: selected, values: {} });
@@ -316,19 +308,17 @@ function LiveKeyEditor({ status, snapshot, recoveryBaseline, restorePosition, on
   const record = snapshot?.records.find(entry => positionId(entry) === selected);
   const values = isCurrentDraft ? draft.values : {};
   const reading = status === 'reading';
-  const unsupportedLayer = snapshot !== null && (snapshot.bank !== 1 || snapshot.activeMagneticLayer !== 0);
   const unsupportedFlag = record !== undefined && record.rtFlag !== 0 && record.rtFlag !== 1;
-  const editDisabled = reading || !snapshot || unsupportedLayer || recoveryBaseline !== null;
+  const editDisabled = reading || !snapshot;
   const fieldsDisabled = editDisabled || !record || unsupportedFlag;
   const patch = !fieldsDisabled && record ? changedPatch(record, values) : null;
 
   return (
     <details open>
-      <summary>Live per-key magnetic editor</summary>
+      <summary>Live per-key magnetic editor{snapshot ? ` (M${snapshot.bank})` : ''}</summary>
       <div className="detail-body">
         <p className="muted">Key labels come from MMPanel’s stock J2W68 layout. Only physical A at row 2, column 1 has been confirmed on this sample.</p>
-        <p className="muted">The M1 matrix is read back after an edit. A recoverable failure may trigger one attempt to restore the original record.</p>
-        {unsupportedLayer && <p className="status" role="status">Editing requires bank M1 with active magnetic layer 0. The live snapshot reports bank M{snapshot.bank}, layer {snapshot.activeMagneticLayer}.</p>}
+        <p className="muted">Edits the record of the snapshot's bank (M1, M2 or M3), whether or not that bank is active. The write is built from the fresh bank and verified against all three banks and DEV_INIT; an unconfirmed write is never retried or rolled back. "Restore previous record" is a new forward write of the old values.</p>
         <label className="field"><span>Matrix key</span>
           <select value={selected} disabled={editDisabled} onChange={event => setSelected(event.currentTarget.value)}>
             {su68Matrix.map(position => (
@@ -385,7 +375,7 @@ function BatchReadback({ failure, readback }: LiveBatchSummary) {
   const expectedBankMatches = readback && readback.outsideChangedBytes === 0 && readback.records.every(record => record.changedBytes === 0);
   return (
     <div>
-      <p className="muted">{!readback ? 'Read active M1 on the original device to compare the complete bank.'
+      <p className="muted">{!readback ? 'Read the same bank on the original device to compare the complete bank.'
         : expectedBankMatches ? 'Current bank matches the expected bytes after the verified edits.'
           : `Current bank differs from the expected bytes after the verified edits. ${readback.outsideChangedBytes} changed byte(s) outside the selected records.`}</p>
       <div className="key-scroll">
@@ -406,14 +396,14 @@ function BatchReadback({ failure, readback }: LiveBatchSummary) {
   );
 }
 
-function LiveMagneticBatch({ status, snapshot, recoveryBaseline, batch, onApplyMagneticBatch }: Pick<LiveSnapshotProps, 'status' | 'snapshot' | 'recoveryBaseline' | 'batch' | 'onApplyMagneticBatch'>) {
+function LiveMagneticBatch({ status, snapshot, batch, onApplyMagneticBatch }: Pick<LiveSnapshotProps, 'status' | 'snapshot' | 'batch' | 'onApplyMagneticBatch'>) {
   const [selection, setSelection] = useState<ReadonlySet<string>>(() => new Set());
   const [field, setField] = useState<Su68BatchChange['field']>('fixedPress');
   const [value, setValue] = useState('');
   const busy = status === 'reading';
-  const activeM1 = snapshot !== null && snapshot.bank === 1 && snapshot.activeMagneticLayer === 0;
+  const hasBank = snapshot !== null;
   const records = snapshot?.records ?? [];
-  const eligible = activeM1 ? su68Matrix.flatMap(({ row, column, label }) => {
+  const eligible = hasBank ? su68Matrix.flatMap(({ row, column, label }) => {
     const record = records.find(entry => entry.row === row && entry.column === column);
     return record && (record.rtFlag === 0 || record.rtFlag === 1)
       ? [{ row, column, label, id: positionId({ row, column }), record }]
@@ -433,8 +423,8 @@ function LiveMagneticBatch({ status, snapshot, recoveryBaseline, batch, onApplyM
     change = { field, value: numericValue };
   }
   const changed = change ? selected.filter(({ record }) => record[field] !== numericValue).length : 0;
-  const interactionBlocked = busy || !activeM1;
-  const writesBlocked = interactionBlocked || recoveryBaseline !== null;
+  const interactionBlocked = busy || !hasBank;
+  const writesBlocked = interactionBlocked;
   const allSelected = eligible.length > 0 && selected.length === eligible.length;
   function toggle(id: string) {
     setSelection(previous => {
@@ -445,19 +435,17 @@ function LiveMagneticBatch({ status, snapshot, recoveryBaseline, batch, onApplyM
   }
   return (
     <details>
-      <summary>Live M1 multi-key magnetic edit{batch ? ` — ${lastBatchFieldLabel}: ${batch.applied} applied, ${batch.skipped} skipped` : ''}</summary>
+      <summary>Live multi-key magnetic edit{snapshot ? ` (M${snapshot.bank})` : ''}{batch ? ` — ${lastBatchFieldLabel}: ${batch.applied} applied, ${batch.skipped} skipped` : ''}</summary>
       <div className="detail-body">
-        <p className="muted">Writes one field on the selected stock-labelled M1 records and preserves all other fields. RT flag enables rapid trigger at 1 and disables it at 0 without changing thresholds. Editing RT thresholds does not enable rapid trigger. Each write is verified in sequence. On failure the batch stops, leaving earlier verified edits in place. Starting a batch clears the single-key restore handle.</p>
-        {!snapshot && <p className="status" role="status">Read an M1 snapshot before selecting batch targets.</p>}
-        {snapshot && !activeM1 && <p className="status" role="status">Batch magnetic edits require bank M1 with active magnetic layer 0. This snapshot reports bank M{snapshot.bank}, layer {snapshot.activeMagneticLayer}.</p>}
-        {activeM1 && eligible.length === 0 && <p className="status" role="status">No stock-labelled M1 record with RT flag 0 or 1 is available.</p>}
-        {recoveryBaseline && <p className="status" role="alert">Batch writes stay blocked until a read verifies the original bank.</p>}
+        <p className="muted">Writes one field on the selected stock-labelled records of the snapshot's bank (any bank, active or not) and preserves all other fields. RT flag enables rapid trigger at 1 and disables it at 0 without changing thresholds. Editing RT thresholds does not enable rapid trigger. Each record is its own verified transaction, in sequence on one connection. On the first unconfirmed write the batch stops, leaving earlier verified edits in place; nothing is retried or rolled back. Starting a batch clears the single-key restore handle.</p>
+        {!snapshot && <p className="status" role="status">Read a magnetic snapshot before selecting batch targets.</p>}
+        {hasBank && eligible.length === 0 && <p className="status" role="status">No stock-labelled record with RT flag 0 or 1 is available.</p>}
         {eligible.length > 0 && <>
           <label className="muted"><input type="checkbox" checked={allSelected} disabled={interactionBlocked}
             onChange={event => setSelection(event.currentTarget.checked ? new Set(eligible.map(position => position.id)) : new Set())} />{' '}
             {allSelected ? 'Clear all eligible positions' : `Select all eligible positions (${eligible.length})`}
           </label>
-          <div className="matrix-grid" role="group" aria-label="Eligible stock-labelled M1 positions">
+          <div className="matrix-grid" role="group" aria-label="Eligible stock-labelled positions">
             {su68Labels.flatMap((rowLabels, row) => rowLabels.map((label, column) => {
               const position = label === null ? undefined : eligibleByPosition.get(`${row}:${column}`);
               if (!position) return <span key={`${row}:${column}`} className="key-cell unbound" aria-hidden="true" />;
@@ -506,30 +494,6 @@ function LiveMagneticBatch({ status, snapshot, recoveryBaseline, batch, onApplyM
   );
 }
 
-function LiveM2SpaceHead({ status, snapshot, recoveryBaseline, m2SpaceHead, onWriteM2SpaceHead }: Pick<LiveSnapshotProps, 'status' | 'snapshot' | 'recoveryBaseline' | 'm2SpaceHead' | 'onWriteM2SpaceHead'>) {
-  const target = m2SpaceHeadTarget(snapshot);
-  const blocked = status === 'reading' || recoveryBaseline !== null;
-  return (
-    <details open>
-      <summary>Live M2 Space RT Head (one-field action)</summary>
-      <div className="detail-body">
-        <p className="muted">Activate M2 separately and read an M2 snapshot first. This RT Head action does not select a bank and never writes M3. It accepts only the active layer-1 Space record at row 4, column 5 with RT flag 1, RT press 320, RT release 260, fixed press 180, fixed release 30, and fixed dead 0, and offers only the opposite RT head value (149 ↔ 150).</p>
-        {snapshot && snapshot.activeMagneticLayer !== 1 && <p className="status" role="status">M2 Space RT Head requires active magnetic layer 1. This snapshot reports layer {snapshot.activeMagneticLayer}; no action is offered.</p>}
-        {snapshot && snapshot.activeMagneticLayer === 1 && target === null && <p className="status" role="status">The exact Space record at row 4, column 5 was not found in this M2 snapshot; no action is offered.</p>}
-        {target !== null && <>
-          <p className="muted">Current raw RT head: <code className="count">{target === 149 ? 150 : 149}</code>. Only the opposite value is offered.</p>
-          {recoveryBaseline && <p className="status" role="alert">RT Head action stays blocked until a read verifies the original bank.</p>}
-          <div className="button-row">
-            <button className="quiet" type="button" disabled={blocked}
-              onClick={() => onWriteM2SpaceHead(target)}>{`Set M2 Space RT Head to ${target}`}</button>
-          </div>
-        </>}
-        {m2SpaceHead && <p className="status" role="status">M2 Space RT Head set to {m2SpaceHead.target}: {m2SpaceHead.note}</p>}
-      </div>
-    </details>
-  );
-}
-
 function DeviceSettingsReadback({ config }: { config: NonNullable<LivePageSummary['deviceConfig']> | null }) {
   if (!config) return <p className="muted" role="status">Device settings unknown: the device configuration did not match the measured fragment shape.</p>;
   const { programming, magnetic, transportMode, performanceMode, comboFlag, fnAltSwap,
@@ -542,31 +506,16 @@ function DeviceSettingsReadback({ config }: { config: NonNullable<LivePageSummar
 }
 
 export function LiveSnapshot({
-  status, error, snapshot, recoveryBaseline, batch, m2SpaceHead, restorePosition, bank, setBank, firmware, pageCrcs, page, remap, lighting, fpsSpeed, trace,
-  onRead, onActivateMagneticBank, onReadInfo, onReadPageCrcs, onReadPage, onReadLayer1Macro, onReadLightingZones, onWriteRemap, onWriteLight, onWriteFpsSpeed, onWriteLightingZone, onWriteBacklightBrightness, onWriteDks, onWriteMode, onWriteType, onDisconnect, onApply, onApplyMagneticBatch, onWriteM2SpaceHead, onRestore, canRestore,
+  status, error, snapshot, batch, restorePosition, bank, setBank, firmware, pageCrcs, page, remap, trace,
+  onRead, onActivateMagneticBank, onReadInfo, onReadPageCrcs, onReadPage, onReadLayer1Macro, onDisconnect, onApply,
+  onApplyMagneticBatch, onRestore, canRestore, scene = null, writeNote = null, onReadScene, onWrite, onSave, onSaveBank, onWriteMode,
 }: LiveSnapshotProps) {
   const titleId = useId();
-  const [remapLayer, setRemapLayer] = useState<1 | 2 | 3>(1);
-  const [lightIndex, setLightIndex] = useState(22);
-  const [remapKey, setRemapKey] = useState(5);
-  const [remapRow, setRemapRow] = useState(1);
-  const [remapColumn, setRemapColumn] = useState(1);
-  const [dksRow, setDksRow] = useState(4);
-  const [dksColumn, setDksColumn] = useState(1);
-  const [dksInterval, setDksInterval] = useState(20);
-  const [mediaType, setMediaType] = useState(1);
-  const [mediaIndex, setMediaIndex] = useState(2);
   const [selected, setSelected] = useState(positionId(su68Matrix[0]));
-  const writingBlocked = status === 'reading' || recoveryBaseline !== null;
+  const writingBlocked = status === 'reading';
   const activeBank = snapshot?.activeMagneticLayer;
-  const magneticTargets = activeBank === 0 ? [2, 3] as const : activeBank === 1 || activeBank === 2 ? [1] as const : [];
-  const brightnessTarget = lighting?.brightnessTarget ?? null;
-  const lightingStates = lighting?.states ?? null;
-  const lightingZoneEntries = lightingStates === null ? null
-    : (Object.keys(lightingZones) as LightingZone[]).map(zone => ({ zone, enabled: lightingStates[zone], label: lightingZones[zone].label }));
-  const remapSelector = layerPage(remapLayer);
-  const remapKeys = Array.from({ length: 70 }, (_, index) => index)
-    .filter(index => remapPairOffset(remapSelector, index) !== null);
+  const canActivate = snapshot?.configuration !== undefined;
+  const magneticTargets = ([1, 2, 3] as const).filter(target => activeBank !== undefined && activeBank <= 2 && target !== activeBank + 1);
   const statusText = {
     idle: snapshot ? 'Ready to read again.' : 'No magnetic snapshot has been read.',
     reading: 'Working with the keyboard…',
@@ -574,19 +523,22 @@ export function LiveSnapshot({
     error: '',
   }[status];
   const errorText = error || (status === 'error' ? 'The device operation failed.' : '');
+  const writes = onReadScene && onWrite && onSave && onSaveBank && onWriteMode
+    ? { onReadScene, onWrite, onSave, onSaveBank, onWriteMode } : null;
 
   return (
     <section className="surface" aria-labelledby={titleId}>
-      <div className="surface-head"><h2 id={titleId}>M1 live snapshot</h2><span className="badge">Live device</span></div>
+      <div className="surface-head"><h2 id={titleId}>Live device</h2><span className="badge">Live device</span></div>
       <div className="panel-body">
         <p className="muted">Close MMPanel before reading or editing. The live snapshot and per-key editor are separate from the demo draft.</p>
         <p className="muted">On this SU68, browser M1 reads matched a native read. AP and RT threshold edits, physical actuation change, and restoration were verified by readback and by pressing the physical key.</p>
         <p className="muted">Immediate readback does not confirm persistence. A verified M1 RT Head edit was lost after USB reconnect. Reread the bank after reconnecting.</p>
+        <p className="muted">Every write is applied in RAM only and is lost on reconnect or power cycle until you use the matching button under "Save to keyboard".</p>
         <label className="field"><span>Magnetic bank</span>
           <select value={bank} disabled={status === 'reading'} onChange={event => setBank(Number(event.currentTarget.value) as 1 | 2 | 3)}>
-            <option value={1}>M1 (verified editing)</option>
-            <option value={2}>M2 (read, one Space RT Head action)</option>
-            <option value={3}>M3 (read only)</option>
+            <option value={1}>M1</option>
+            <option value={2}>M2</option>
+            <option value={3}>M3</option>
           </select>
         </label>
         <div className="button-row">
@@ -594,7 +546,6 @@ export function LiveSnapshot({
           <button className="quiet" type="button" disabled={status === 'reading'} onClick={onReadInfo}>Read device info</button>
           <button className="quiet" type="button" disabled={status === 'reading'} onClick={() => onReadPage(0x01)}>Read active layers</button>
           <button className="quiet" type="button" disabled={status === 'reading'} onClick={onReadPageCrcs}>Read page checksums</button>
-          <button className="quiet" type="button" disabled={status === 'reading'} onClick={onReadLightingZones}>Read lighting zones</button>
           {pageCandidates.map(selector => (
             <button className="quiet" key={selector} type="button" disabled={status === 'reading'}
               onClick={() => onReadPage(selector)}>Read page 0x{selector.toString(16)}</button>
@@ -609,17 +560,16 @@ export function LiveSnapshot({
           {snapshot && <button className="quiet" type="button" disabled={status === 'reading'} onClick={() => downloadSnapshot(snapshot)}>Download snapshot JSON</button>}
         </div>
         <section aria-label="Magnetic bank activation">
-          <p className="muted">Activate a device bank separately from the read picker. Requires the measured Programming 1, FPS 10000, all zones on at brightness 255, and all three original bank images.</p>
+          <p className="muted">Activate a device bank separately from the read picker. Activation is a one-field DEV write built from the DEV_INIT of the last snapshot and verified against DEV_INIT and all three banks. Editing a bank does not require activating it.</p>
           <p className="status" role="status">{activeBank === 0 || activeBank === 1 || activeBank === 2
             ? `Active magnetic bank: M${activeBank + 1}.` : 'Read a live snapshot before activating a bank.'}</p>
           <div className="button-row">
-            {magneticTargets.map(target => <button key={target} className="quiet" type="button" disabled={writingBlocked}
+            {canActivate && magneticTargets.map(target => <button key={target} className="quiet" type="button" disabled={writingBlocked}
               onClick={() => onActivateMagneticBank(target)}>Activate M{target}</button>)}
           </div>
         </section>
-        <p className="muted">Macro readback is limited to four keyboard steps on layer 1 record 5 (key 5), firmware 1.5.7. It makes no edits.</p>
+        <p className="muted">Macro step readback is limited to four keyboard steps on layer 1 record 5 (key 5), firmware 1.5.7. It makes no edits.</p>
         <p className="status" role="status">{statusText}</p>
-        {snapshot?.bank === 2 && <LiveM2SpaceHead {...{ status, snapshot, recoveryBaseline, m2SpaceHead, onWriteM2SpaceHead }} />}
         {page && <p className="muted">Last page read, 0x{page.selector.toString(16)}: {page.fragments} fragments, {page.bytes} advertised bytes{page.candidateBytes !== null ? `, ${page.candidateBytes} candidate bytes` : ''}, first advertised bytes{" "}
           <code className="count">{page.head}</code>.</p>}
         {page?.lightingPreset && <p className="muted" role="status">
@@ -641,136 +591,11 @@ export function LiveSnapshot({
         {page?.mode != null && <p className="muted">Counter-strafe markers from complete page 0x13:{" "}
           <code className="count">{page.mode === 'off' ? 'off' : page.mode === 'snap' ? 'A/D SNAP' : page.mode === 'wasdDks' ? 'WASD DKS' : 'unknown'}</code>.</p>}
         {firmware && <p className="muted">Device firmware: <code className="count">{firmware}</code> (read-only query).</p>}
-        <div className="muted">
-          <span>Remap record</span>{" "}
-          <select aria-label="Remap layer" value={remapLayer} disabled={status === 'reading'}
-            onChange={event => {
-              const layer = Number(event.target.value) as 1 | 2 | 3;
-              if (remapPairOffset(layerPage(layer), remapKey) === null) setRemapKey(5);
-              setRemapLayer(layer);
-            }}>
-            {[1, 2, 3].map(layer => <option key={layer} value={layer}>layer {layer} (page 0x{layerPage(layer).toString(16)})</option>)}
-          </select>{" "}
-          <select aria-label="Remap record index" value={remapKey} disabled={status === 'reading'}
-            onChange={event => setRemapKey(Number(event.target.value))}>
-            {remapKeys.map(index => <option key={index} value={index}>{index}</option>)}
-          </select>{" "}
-          <select aria-label="Remap target row" value={remapRow} disabled={status === 'reading'}
-            onChange={event => setRemapRow(Number(event.target.value))}>
-            {[1, 2, 3, 4, 5].map(row => <option key={row} value={row}>row {row}</option>)}
-          </select>{" "}
-          <select aria-label="Remap target column" value={remapColumn} disabled={status === 'reading'}
-            onChange={event => setRemapColumn(Number(event.target.value))}>
-            {Array.from({ length: 16 }, (_, index) => index).map(column =>
-              <option key={column} value={column}>{column === 0 ? 'column 0 (modifier)' : `column ${column}`}</option>)}
-          </select>{" "}
-          <button className="quiet" type="button" disabled={writingBlocked || remapPairOffset(remapSelector, remapKey) === null}
-            onClick={() => onWriteRemap(remapKey, remapRow, remapColumn, remapLayer)}>Write remap</button>{" "}
-          (requires the measured active-M1 configuration and an ordinary binding without stored macro steps. Confirms the Programming layer before writing and checking the target pair. No automatic restoration. Column 0 targets a modifier slot; only row 4 was observed, as left Shift.)
-        </div>
-        <div className="muted">
-          <span>Backlight preset</span>{" "}
-          <select aria-label="Backlight preset" value={lightIndex} disabled={status === 'reading'}
-            onChange={event => setLightIndex(Number(event.target.value))}>
-            {lightEffects.filter(effect => effect.index !== eqLightPresetIndex).map(effect =>
-              <option key={effect.index} value={effect.index}>{effect.label} ({effect.index})</option>)}
-          </select>{" "}
-          <button className="quiet" type="button" disabled={writingBlocked}
-            onClick={() => onWriteLight(lightIndex)}>Apply preset</button>{" "}
-          (skips the active preset; verifies both lighting pages and the stored target parameters; switching to or from EQ is unsupported)
-        </div>
-        <div className="muted">
-          <span>FPS speed</span>{" "}
-          {fpsSpeed && <button className="quiet" type="button" disabled={writingBlocked}
-            onClick={() => onWriteFpsSpeed(fpsSpeed.target)}>Set FPS speed to {fpsSpeed.target}</button>}{" "}
-          (use Read page 0x6 first. Requires the exact active FPS and all-on brightness-255 preimages; only 10000 and 10426 are supported.)
-        </div>
-        {fpsSpeed && <p className="muted" role="status">{fpsSpeed.note ?? `FPS speed: ${fpsSpeed.speed} (raw).`}</p>}
-        <div className="muted">
-          <span>Lighting zones (not a backlight preset)</span>{" "}
-          {lighting?.zoneWritable && lightingZoneEntries?.map(({ zone, enabled, label }) => (
-            <span key={zone}>
-              <button className="quiet" type="button" disabled={writingBlocked}
-                onClick={() => onWriteLightingZone(zone, !enabled)}>{enabled ? 'Turn off' : 'Turn on'} {label}</button>{" "}
-            </span>
-          ))}
-          (use Read lighting zones first. Each write changes one switch setting at raw brightness 255.)
-          <p>These are switch settings, not a measurement of the LEDs. On the tested SU68, turning Back Light off also darkened the underglow even though Under Light still read ON.</p>
-        </div>
-        <div className="muted">
-          <span>Backlight brightness (raw)</span>{" "}
-          {brightnessTarget !== null && <button className="quiet" type="button" disabled={writingBlocked}
-            onClick={() => onWriteBacklightBrightness(brightnessTarget)}>Set backlight brightness to {brightnessTarget}</button>}{" "}
-          (all four zones must be on; no custom values)
-        </div>
-        {lighting && <p className="muted" role="status">
-          {lightingZoneEntries && 'Reported switches: '}
-          {lightingZoneEntries?.map(({ zone, enabled, label }) => (
-            <span key={zone}>{label}{" "}
-              <code className="count">{enabled ? 'ON' : 'OFF'}</code>{' · '}
-            </span>
-          ))}
-          <span>{lighting.note ?? (lighting.brightness !== null
-            ? `Backlight brightness: ${lighting.brightness} (raw).` : 'Page 0x11 did not return a complete lighting page.')}</span>
-          {lighting.brightness !== null && lighting.states === null && ' Switch values are unrecognized.'}
-          {!lighting.zoneWritable && brightnessTarget === null && ' Zone and brightness writes are disabled for this readback.'}
-          {brightnessTarget === 255 && ' All four switch settings read ON. Restore brightness to 255 before changing a zone.'}
-        </p>}
-        <div className="muted">
-          <span>DKS record {advancedAssignmentKeyIndex} (layer 3)</span>{" "}
-          <select aria-label="DKS trigger row" value={dksRow} disabled={status === 'reading'}
-            onChange={event => setDksRow(Number(event.target.value))}>
-            {[1, 2, 3, 4, 5].map(row => <option key={row} value={row}>trigger row {row}</option>)}
-          </select>{" "}
-          <select aria-label="DKS trigger column" value={dksColumn} disabled={status === 'reading'}
-            onChange={event => setDksColumn(Number(event.target.value))}>
-            {Array.from({ length: 15 }, (_, index) => index + 1).map(column => <option key={column} value={column}>column {column}</option>)}
-          </select>{" "}
-          <label>ms{" "}
-            <input type="number" aria-label="DKS interval" min={1} max={255} value={dksInterval}
-              disabled={status === 'reading'} onChange={event => setDksInterval(Number(event.target.value))} />
-          </label>{" "}
-          <button className="quiet" type="button" disabled={writingBlocked}
-            onClick={() => onWriteDks(advancedAssignmentKeyIndex, dksRow, dksColumn, dksInterval)}>Set DKS</button>{" "}
-          <button className="quiet" type="button" disabled={writingBlocked}
-            onClick={() => onWriteDks(advancedAssignmentKeyIndex, null, 0, dksInterval)}>Clear assignment</button>{" "}
-          (selects layer 3; checks the DKS command and interval on page 0x13, not the trigger. Clear can reset a plain binding or remove a DKS, FN, or media assignment; it refuses macro and unknown types.)
-        </div>
-        <div className="muted">
-          <span>FN / Media record {advancedAssignmentKeyIndex} (layer 3)</span>{" "}
-          <label>type{" "}
-            <input type="number" aria-label="Media type" min={0} max={255} value={mediaType}
-              disabled={status === 'reading'} onChange={event => setMediaType(Number(event.target.value))} />
-          </label>{" "}
-          <label>index{" "}
-            <input type="number" aria-label="Media index" min={0} max={255} value={mediaIndex}
-              disabled={status === 'reading'} onChange={event => setMediaIndex(Number(event.target.value))} />
-          </label>{" "}
-          <button className="quiet" type="button" disabled={writingBlocked}
-            onClick={() => onWriteType(advancedAssignmentKeyIndex, 'fn', mediaType, mediaIndex)}>Set FN</button>{" "}
-          <button className="quiet" type="button" disabled={writingBlocked}
-            onClick={() => onWriteType(advancedAssignmentKeyIndex, 'media', mediaType, mediaIndex)}>Set media</button>{" "}
-          (selects layer 3 and checks the type and any media payload on page 0x13)
-        </div>
-        <div className="muted">
-          <span>Counter-strafe</span>{" "}
-          <button className="quiet" type="button" disabled={writingBlocked}
-            onClick={() => onWriteMode('off')}>Off</button>{" "}
-          <button className="quiet" type="button" disabled={writingBlocked}
-            onClick={() => onWriteMode('wasdDks')}>WASD DKS</button>{" "}
-          <button className="quiet" type="button" disabled={writingBlocked}
-            onClick={() => onWriteMode('snap')}>SNAP</button>{" "}
-          (selects layer 3, sends one mode frame, and verifies the complete page 0x13)
-        </div>
-        {remap && <p className="status" role="status">{remap}</p>}
         {pageCrcs && pageCrcs.length > 0 && <p className="muted">Page checksums (read-only, opaque device values):{" "}
           {pageCrcs.map(({ opcode, crc }) => <code className="count" key={opcode}>0x{opcode.toString(16)}: {crc.toString(16).padStart(8, '0')} </code>)}
         </p>}
         {errorText && <p className="status" role="alert">{errorText}</p>}
-        {recoveryBaseline && <div>
-          <p className="status" role="alert">Recovery required. Settings writes are blocked until a read on the original device verifies the saved original bank. Reading or disconnecting does not discard this restriction.</p>
-          <button className="quiet" type="button" onClick={() => downloadSnapshot(recoveryBaseline, 'su68-m1-recovery-baseline.json')}>Download recovery baseline JSON</button>
-        </div>}
+        {writeNote && <p className="status" role={writeNote.tone}>{writeNote.text}</p>}
         <details open>
           <summary>Live key map</summary>
           <div className="detail-body">
@@ -778,8 +603,10 @@ export function LiveSnapshot({
             <LiveKeyMap snapshot={snapshot} selected={selected} onSelect={setSelected} />
           </div>
         </details>
-        <LiveKeyEditor {...{ status, snapshot, recoveryBaseline, restorePosition, onApply, onRestore, canRestore, selected, setSelected }} />
-        <LiveMagneticBatch {...{ status, snapshot, recoveryBaseline, batch, onApplyMagneticBatch }} />
+        <LiveKeyEditor {...{ status, snapshot, restorePosition, onApply, onRestore, canRestore, selected, setSelected }} />
+        <LiveMagneticBatch {...{ status, snapshot, batch, onApplyMagneticBatch }} />
+        {writes && <LiveWrites busy={status === 'reading'} scene={scene} snapshotBank={snapshot?.bank ?? null}
+          writeNote={writeNote} remap={remap} {...writes} />}
         <LiveProfiles snapshot={snapshot} reading={status === 'reading'} />
         <LiveCapabilities />
         {trace.length > 0 && (

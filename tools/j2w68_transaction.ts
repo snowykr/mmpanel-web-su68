@@ -486,6 +486,13 @@ function planJ2w68Write(request: J2w68WriteRequest): Plan {
   }
 }
 
+// The image a request is verified against (its `base`) and every image it reads.
+// Throws for invalid or refused requests without any device access.
+export function j2w68WriteTarget(request: J2w68WriteRequest) {
+  const { target, reads } = planJ2w68Write(request);
+  return { target, reads };
+}
+
 // ---------------------------------------------------------------------------
 // Running a write
 

@@ -1,0 +1,449 @@
+import { useState, type ReactNode } from 'react';
+import { su68Labels } from './su68Matrix';
+import { ramOnlyNote, type LiveWriteNote } from './useLiveRead';
+import type { J2w68ImageKey, J2w68SaveRequest, J2w68WriteRequest, LiveScene } from './liveReadSession';
+import { lightEffects, type CounterStrakeMode } from '../../tools/encode_j2w68_remap';
+import {
+  J2W68_COLUMNS, J2W68_KEY_MODE, J2W68_LIGHT_CFG_FIELDS, J2W68_MB_LIGHTS, J2W68_MB_MODE, J2W68_MC_LIGHTS, J2W68_ROWS,
+  decodeJ2w68ComboPage, decodeJ2w68DevConfig, decodeJ2w68G24Config, decodeJ2w68KeyRecord, decodeJ2w68MixButtom,
+  decodeJ2w68MixCircle, decodeJ2w68ProgrammingPage, type J2w68LightCfgField,
+} from '../../tools/j2w68_protocol';
+import { J2W68_MB_STORED_FIELDS, J2W68_MC_STORED_FIELDS, isJ2w68KeyRecordDefault, isJ2w68KeyRecordResettable } from '../../tools/j2w68_expect';
+import type { J2w68DevWritableField } from '../../tools/j2w68_transaction';
+
+export type LiveWritesProps = {
+  busy: boolean;
+  scene: LiveScene | null;
+  snapshotBank: 1 | 2 | 3 | null;
+  writeNote: LiveWriteNote | null;
+  onReadScene: (keys: readonly J2w68ImageKey[]) => void;
+  onWrite: (request: J2w68WriteRequest, label: string) => void;
+  onSave: (request: J2w68SaveRequest, label: string) => void;
+  onSaveBank: () => void;
+  onWriteMode: (mode: CounterStrakeMode) => void;
+  remap: string | null;
+};
+
+const programmingKeys = ['p1', 'p2', 'p3'] as const;
+const programmingSelectors = [0x02, 0x04, 0x13] as const;
+const hex = (value: number, width: number) => value.toString(16).padStart(width, '0');
+const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+const keyLabel = (row: number, col: number) => su68Labels[row]?.[col] ?? 'unlabelled';
+
+// A bounded integer input that keeps its text until it parses.
+function NumberField({ label, value, min, max, disabled, onChange }: {
+  label: string; value: number; min: number; max: number; disabled?: boolean; onChange: (value: number) => void;
+}) {
+  return (
+    <label className="field"><span>{label}</span>
+      <input type="number" inputMode="numeric" min={min} max={max} step={1} value={Number.isNaN(value) ? '' : value} disabled={disabled}
+        onChange={event => onChange(event.currentTarget.value === '' ? NaN : Number(event.currentTarget.value))} />
+    </label>
+  );
+}
+
+const valid = (value: number, min: number, max: number) => Number.isInteger(value) && value >= min && value <= max;
+
+function SelectField({ label, value, options, disabled, onChange }: {
+  label: string; value: number; options: readonly (readonly [number, string])[]; disabled?: boolean; onChange: (value: number) => void;
+}) {
+  return (
+    <label className="field"><span>{label}</span>
+      <select value={value} disabled={disabled} onChange={event => onChange(Number(event.currentTarget.value))}>
+        {options.map(([option, text]) => <option key={option} value={option}>{text}</option>)}
+      </select>
+    </label>
+  );
+}
+
+function Section({ title, children, open = false }: { title: string; children: ReactNode; open?: boolean }) {
+  return <details open={open}><summary>{title}</summary><div className="detail-body">{children}</div></details>;
+}
+
+// ---------------------------------------------------------------------------
+// Programming
+
+const modeNames: Record<number, string> = {
+  [J2W68_KEY_MODE.MOD]: 'key', [J2W68_KEY_MODE.PROG]: 'macro', [J2W68_KEY_MODE.MEDIA]: 'media',
+  [J2W68_KEY_MODE.FN]: 'FN', [J2W68_KEY_MODE.DKS]: 'DKS', [J2W68_KEY_MODE.SNAP]: 'SNAP',
+};
+
+function ProgrammingPanel({ busy, scene, onReadScene, onWrite, onWriteMode, remap }: LiveWritesProps) {
+  const [row, setRow] = useState(0);
+  const [col, setCol] = useState(0);
+  const [desRow, setDesRow] = useState(1);
+  const [desCol, setDesCol] = useState(0);
+  const [dksRow, setDksRow] = useState(1);
+  const [dksCol, setDksCol] = useState(0);
+  const [dksInterval, setDksInterval] = useState(20);
+  const [fnLayer, setFnLayer] = useState<1 | 2>(1);
+  const [mediaIndex, setMediaIndex] = useState(1);
+  const [mediaData, setMediaData] = useState(0);
+  const dev = scene?.images.dev;
+  const active = dev && dev[2] <= 2 ? dev[2] as 0 | 1 | 2 : null;
+  const page = active === null ? undefined : scene?.images[programmingKeys[active]];
+  const record = page ? decodeJ2w68KeyRecord(page, row, col) : null;
+  const header = page ? decodeJ2w68ProgrammingPage(page) : null;
+  const isDefault = page ? isJ2w68KeyRecordDefault(page, row, col) : false;
+  const resettable = page ? isJ2w68KeyRecordResettable(page, row, col) && !isDefault : false;
+  const blocked = busy || !page || active === null;
+  const setBlocked = blocked || !isDefault;
+  const target = `${keyLabel(row, col)} (row ${row}, column ${col})`;
+  const layerName = active === null ? '' : `layer ${active + 1}`;
+  const key = active === null ? null : { layer: active, row, col };
+  const rows = range(0, J2W68_ROWS - 1).map(r => [r, `row ${r}`] as const);
+  const cols = range(0, J2W68_COLUMNS - 1).map(c => [c, `column ${c} (${keyLabel(row, c)})`] as const);
+  const desRows = range(1, J2W68_ROWS).map(r => [r, `row ${r} (one-based)`] as const);
+  const desCols = (oneBased: number) => range(0, J2W68_COLUMNS - 1).map(c => [c, `column ${c} (${keyLabel(oneBased - 1, c)})`] as const);
+  return (
+    <Section title="Programming (active layer)">
+      <p className="muted">KEY writes act on the active Programming layer only, are built from its fresh complete 4,808-byte page and verified against the exact expected page. Source keys use zero-based row and column; destination rows are one-based and destination columns zero-based. Set writes were measured only on a factory-default record, so reset a changed key first. {ramOnlyNote} Use "Save Programming layer" below; the save requires that layer to be active.</p>
+      <div className="button-row">
+        <button className="quiet" type="button" disabled={busy} onClick={() => onReadScene(['dev', 'p1', 'p2', 'p3'])}>Read Programming layers</button>
+        {[0, 1, 2].filter(layer => dev && layer !== active).map(layer => (
+          <button key={layer} className="quiet" type="button" disabled={busy || !dev}
+            onClick={() => onWrite({ kind: 'dev', field: 'keyLayer', value: layer }, `Select Programming layer ${layer + 1}`)}>
+            Select Programming layer {layer + 1}</button>
+        ))}
+      </div>
+      <p className="status" role="status">{!dev ? 'Read Programming layers to edit keys.'
+        : active === null ? `DEV_INIT reports an unknown Programming layer (${dev[2]}).`
+          : !header ? `Programming ${layerName} is active; read its page 0x${hex(programmingSelectors[active], 2)} to edit keys.`
+            : `Programming ${layerName} is active (page 0x${hex(programmingSelectors[active], 2)}, token 0x${hex(header.tokenValue, 8)}, macro steps ${header.allStep}).`}</p>
+      <div className="two-up">
+        <SelectField label="Programming key row" value={row} options={rows} onChange={setRow} />
+        <SelectField label="Programming key column" value={col} options={cols} onChange={setCol} />
+      </div>
+      {record && <p className="muted" role="status">
+        {target} on {layerName}: {modeNames[record.mode] ?? `mode ${record.mode}`}{isDefault ? ' (factory default)' : ''}.
+        {' '}Key target row {record.mod.keyRow}, column {record.mod.keyCol} (mod mode {record.mod.mode}).
+        {' '}Stored DKS pair row {record.dks.keyRow}, column {record.dks.keyCol}, interval {record.dks.interval}.
+        {' '}FN layer {record.layer.layerNum === 0xff ? 'none' : record.layer.layerNum}. Media index {record.media.index}, data {record.media.data}.
+        {' '}Macro steps {record.prog.step}.
+      </p>}
+      {record && !isDefault && <p className="status" role="status">This record is not the factory default; set writes are disabled until it is reset.</p>}
+      <div className="two-up">
+        <SelectField label="Remap destination row" value={desRow} options={desRows} onChange={setDesRow} />
+        <SelectField label="Remap destination column" value={desCol} options={desCols(desRow)} onChange={setDesCol} />
+      </div>
+      <div className="button-row">
+        <button className="quiet" type="button" disabled={setBlocked}
+          onClick={() => key && onWrite({ kind: 'key-remap', ...key, desRow, desCol }, `Remap ${target}`)}>Write remap</button>
+      </div>
+      <div className="two-up">
+        <SelectField label="DKS paired row" value={dksRow} options={desRows} onChange={setDksRow} />
+        <SelectField label="DKS paired column" value={dksCol} options={desCols(dksRow)} onChange={setDksCol} />
+        <NumberField label="DKS interval (raw, 1–255)" value={dksInterval} min={1} max={255} onChange={setDksInterval} />
+      </div>
+      <div className="button-row">
+        <button className="quiet" type="button" disabled={setBlocked || !valid(dksInterval, 1, 255)}
+          onClick={() => key && onWrite({ kind: 'key-dks', ...key, desRow: dksRow, desCol: dksCol, interval: dksInterval }, `DKS on ${target}`)}>Write DKS</button>
+        <span className="muted">The DKS pair is the key the DKS action emits (stored at record bytes 53–54). Only interval 20 was measured; other intervals rely on readback.</span>
+      </div>
+      <div className="two-up">
+        <SelectField label="FN layer number" value={fnLayer} options={[[1, 'layer 1'], [2, 'layer 2']]} onChange={value => setFnLayer(value as 1 | 2)} />
+        <div className="button-row">
+          <button className="quiet" type="button" disabled={setBlocked}
+            onClick={() => key && onWrite({ kind: 'key-fn', ...key, layerNum: fnLayer }, `FN on ${target}`)}>Write FN</button>
+        </div>
+        <NumberField label="Media index (raw)" value={mediaIndex} min={0} max={255} onChange={setMediaIndex} />
+        <NumberField label="Media data (raw)" value={mediaData} min={0} max={255} onChange={setMediaData} />
+      </div>
+      <div className="button-row">
+        <button className="quiet" type="button" disabled={setBlocked || !valid(mediaIndex, 0, 255) || !valid(mediaData, 0, 255)}
+          onClick={() => key && onWrite({ kind: 'key-media', ...key, index: mediaIndex, data: mediaData }, `Media on ${target}`)}>Write media</button>
+        <button className="quiet" type="button" disabled={blocked || !resettable}
+          onClick={() => key && onWrite({ kind: 'key-reset', ...key }, `Reset ${target}`)}>Reset key to default</button>
+      </div>
+      <p className="muted">Reset restores the factory default record of this key (target, DKS pair, FN and media fields, macro counts); it does not restore a previous assignment. The six macro words are firmware addresses and are kept.</p>
+      <div className="button-row">
+        <span>Counter-strafe</span>
+        <button className="quiet" type="button" disabled={busy} onClick={() => onWriteMode('off')}>Off</button>
+        <button className="quiet" type="button" disabled={busy} onClick={() => onWriteMode('wasdDks')}>WASD DKS</button>
+        <button className="quiet" type="button" disabled={busy} onClick={() => onWriteMode('snap')}>SNAP</button>
+        <span className="muted">(selects layer 3 with a verified DEV write, sends one mode frame, verifies the complete page 0x13)</span>
+      </div>
+      {remap && <p className="status" role="status">{remap}</p>}
+    </Section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Read-only: macro descriptors and Combo slots
+
+function MacroDescriptors({ scene }: { scene: LiveScene | null }) {
+  const rows = programmingKeys.flatMap((key, layer) => {
+    const page = scene?.images[key];
+    if (!page) return [];
+    return decodeJ2w68ProgrammingPage(page).keys
+      .filter(record => record.mode === J2W68_KEY_MODE.PROG || record.prog.step > 0)
+      .map(record => ({ layer, record }));
+  });
+  const read = programmingKeys.filter(key => scene?.images[key]).length;
+  return <>
+    <p className="muted" role="status">{read === 0 ? 'Read Programming layers to list macro descriptors.'
+      : `${rows.length} macro record(s) on ${read} read layer(s).`}</p>
+    {rows.length > 0 && <div className="key-scroll"><table>
+      <caption>Macro descriptors (read-only)</caption>
+      <thead><tr><th scope="col">Layer</th><th scope="col">Key</th><th scope="col">Steps</th><th scope="col">is_roll</th><th scope="col">is_combo</th><th scope="col">roll_delay</th></tr></thead>
+      <tbody>{rows.map(({ layer, record }) => <tr key={`${layer}:${record.row}:${record.col}`}>
+        <td>{layer + 1}</td><td>{keyLabel(record.row, record.col)} ({record.row}, {record.col})</td>
+        <td>{record.prog.step}</td><td>{record.prog.isRoll}</td><td>{record.prog.isCombo}</td><td>{record.prog.rollDelay}</td>
+      </tr>)}</tbody>
+    </table></div>}
+    <p className="muted">The six 32-bit words of each record are firmware RAM addresses of the step arrays, not macro content; they change after a save and restart. Step content is not shown here and there is no macro writer.</p>
+  </>;
+}
+
+function ComboSlots({ scene }: { scene: LiveScene | null }) {
+  const page = scene?.images.combo;
+  const pairs = (list: { row: number; col: number }[]) => list.filter(({ row, col }) => !(row === 0xff && col === 0xff))
+    .map(({ row, col }) => `row ${row}, column ${col} (${keyLabel(row - 1, col)})`).join(' + ') || '—';
+  return <>
+    {!page ? <p className="muted" role="status">Read Combo slots to decode page 0x0d.</p> : <div className="key-scroll"><table>
+      <caption>Combo slots (read-only; one-based rows)</caption>
+      <thead><tr><th scope="col">Slot</th><th scope="col">Active</th><th scope="col">Trigger</th><th scope="col">Command</th></tr></thead>
+      <tbody>{decodeJ2w68ComboPage(page).map(slot => <tr key={slot.slot}>
+        <td>{slot.slot}</td><td>{slot.isActived}</td><td>{pairs(slot.triggers)}</td><td>{pairs(slot.commands)}</td>
+      </tr>)}</tbody>
+    </table></div>}
+    <p className="muted">Combo slots are stored and self-saving on the keyboard; their physical behaviour is unverified. There is no Combo writer in Studio.</p>
+  </>;
+}
+
+// ---------------------------------------------------------------------------
+// Lighting
+
+const lightLabels: Record<J2w68LightCfgField, string> = {
+  baoheR: 'Saturation red (baohe_r)', baoheG: 'Saturation green (baohe_g)', baoheB: 'Saturation blue (baohe_b)',
+  swBright: 'Back Light brightness (sw_bright)', highlight: 'Highlight (dyn_bright)',
+  buttomActived: 'Back Light switch (buttom_actived)', topActived: 'Single Light switch (top_actived)',
+  enterActived: 'Enter Light switch (enter_actived)', enterUnify: 'Enter unify (enter_unify)',
+  circleActived: 'Under Light switch (circle_actived)', circleBright: 'Circle brightness (circle_bright)',
+  circleSync: 'Circle sync (circle_sync)', plateSyncActived: 'Plate sync (plate_sync_actived)',
+  monitorActived: 'Monitor (monitor_actived)', mtBreathSpeed: 'MixTop breath speed', mtGradientSpeed: 'MixTop gradient speed',
+  meArgbSpeed: 'MixEnter ARGB speed', meSpreadSpeed: 'MixEnter spread speed',
+};
+const zoneFields = [['buttomActived', 'Back Light'], ['circleActived', 'Under Light'], ['enterActived', 'Enter Light'], ['topActived', 'Single Light']] as const;
+const presetLabel = (mode: number) => lightEffects.find(effect => effect.index === mode)?.label ?? `preset ${mode}`;
+const mcLabels: Record<string, string> = { breath: 'Breath', normally: 'Normally on', apmGradient: 'APM gradient' };
+
+function LightingPanel({ busy, scene, onReadScene, onWrite }: LiveWritesProps) {
+  const light = scene?.images.light;
+  const mb = scene?.images.mb;
+  const mc = scene?.images.mc;
+  const [field, setField] = useState<J2w68LightCfgField>('swBright');
+  const [fieldValue, setFieldValue] = useState(NaN);
+  const [preset, setPreset] = useState<number>(J2W68_MB_MODE.FPS);
+  const [presetDraft, setPresetDraft] = useState<{ preset: number; page?: Uint8Array; values: Record<string, number> }>({ preset, values: {} });
+  const [eq, setEq] = useState({ mode: NaN, backMode: NaN, backSpeed: NaN, specStyle: NaN, mainGain: 70, gains: [0, 0, 0, 0, 0, 0] });
+  const [mcMode, setMcMode] = useState(3);
+  const [mcDraft, setMcDraft] = useState<{ mode: number; page?: Uint8Array; values: Record<string, number> }>({ mode: mcMode, values: {} });
+  const fieldIndex = J2W68_LIGHT_CFG_FIELDS.indexOf(field);
+  const currentFieldValue = light ? light[fieldIndex] : NaN;
+  const shownFieldValue = Number.isNaN(fieldValue) ? currentFieldValue : fieldValue;
+
+  const mbDecoded = mb ? decodeJ2w68MixButtom(mb) : null;
+  const lightRecord = mbDecoded?.lights.find(entry => entry.mode === preset);
+  const stored = lightRecord ? J2W68_MB_STORED_FIELDS[lightRecord.name] : [];
+  if (presetDraft.preset !== preset || presetDraft.page !== mb) setPresetDraft({ preset, page: mb, values: {} });
+  const presetValue = (name: string) => presetDraft.values[name] ?? (lightRecord ? (lightRecord as unknown as Record<string, number>)[name] : NaN);
+  const presetInputs = [
+    ...(stored.includes('dir') ? [['dir', 'Preset direction', 255]] as const : []),
+    ...(stored.includes('isCustomRgb') ? [['isCustomRgb', 'Preset custom RGB (0/1)', 1]] as const : []),
+    ...(stored.includes('rgb') ? [['r', 'Preset red', 255], ['g', 'Preset green', 255], ['b', 'Preset blue', 255]] as const : []),
+    ...(stored.includes('speed1') ? [['speed1', 'Preset speed1 (raw)', 65535]] as const : []),
+  ];
+  const presetValid = presetInputs.every(([name, , max]) => valid(presetValue(name), 0, max));
+  const isEq = preset === J2W68_MB_MODE.EQ;
+  const eqValue = (name: 'mode' | 'backMode' | 'backSpeed' | 'specStyle') => !Number.isNaN(eq[name]) ? eq[name]
+    : mbDecoded ? { mode: mbDecoded.eq.mode, backMode: mbDecoded.eq.backMode, backSpeed: mbDecoded.eq.backSpeed, specStyle: mbDecoded.eq.specStyle }[name] : NaN;
+  const eqValid = valid(eqValue('mode'), 0, 255) && valid(eqValue('backMode'), 0, 255) && valid(eqValue('backSpeed'), 0, 65535) &&
+    valid(eqValue('specStyle'), 0, 65535) && valid(eq.mainGain, 0, 255) && eq.gains.every(gain => valid(gain, 0, 255));
+
+  const mcDecoded = mc ? decodeJ2w68MixCircle(mc) : null;
+  const mcRecord = mcDecoded?.lights.find(entry => entry.mode === mcMode);
+  const mcStored = mcRecord ? J2W68_MC_STORED_FIELDS[mcRecord.name] ?? [] : [];
+  if (mcDraft.mode !== mcMode || mcDraft.page !== mc) setMcDraft({ mode: mcMode, page: mc, values: {} });
+  const mcValue = (name: string) => mcDraft.values[name] ?? (mcRecord ? (mcRecord as unknown as Record<string, number>)[name] : NaN);
+  const mcInputs = [
+    ...(mcStored.includes('isCustomRgb') ? [['isCustomRgb', 'MixCircle custom RGB (0/1)', 1]] as const : []),
+    ...(mcStored.includes('rgb') ? [['r', 'MixCircle red', 255], ['g', 'MixCircle green', 255], ['b', 'MixCircle blue', 255]] as const : []),
+    ...(mcStored.includes('speed1') ? [['speed1', 'MixCircle speed1 (raw)', 65535]] as const : []),
+  ];
+  const mcValid = mcInputs.every(([name, , max]) => valid(mcValue(name), 0, max));
+  const measuredMc = J2W68_MC_LIGHTS.filter(entry => J2W68_MC_STORED_FIELDS[entry.name]);
+
+  return (
+    <Section title="Lighting">
+      <p className="muted">Each lighting write is built from the fresh complete page, sends one frame and is verified by complete readback of pages 0x11 and 0x06 (and 0x09 for MixCircle). {ramOnlyNote} Use "Save device settings and lighting" below.</p>
+      <div className="button-row">
+        <button className="quiet" type="button" disabled={busy} onClick={() => onReadScene(['light', 'mb', 'mc'])}>Read lighting pages</button>
+      </div>
+      {light && <p className="muted">Current LIGHT_CFG (raw): <code className="count">{J2W68_LIGHT_CFG_FIELDS.map((name, i) => `${name} ${light[i]}`).join(' · ')}</code></p>}
+      <div className="two-up">
+        <SelectField label="Lighting field" value={fieldIndex} disabled={!light}
+          options={J2W68_LIGHT_CFG_FIELDS.map((name, i) => [i, lightLabels[name]] as const)}
+          onChange={index => { setField(J2W68_LIGHT_CFG_FIELDS[index]); setFieldValue(NaN); }} />
+        <NumberField label="Lighting field value (raw, 0–255)" value={shownFieldValue} min={0} max={255} disabled={!light} onChange={setFieldValue} />
+      </div>
+      <div className="button-row">
+        <button className="quiet" type="button" disabled={busy || !light || !valid(shownFieldValue, 0, 255) || shownFieldValue === currentFieldValue}
+          onClick={() => { onWrite({ kind: 'light', field, value: shownFieldValue }, lightLabels[field]); setFieldValue(NaN); }}>Apply lighting field</button>
+        {light && zoneFields.map(([name, label]) => {
+          const on = light[J2W68_LIGHT_CFG_FIELDS.indexOf(name)] !== 0;
+          return <button key={name} className="quiet" type="button" disabled={busy}
+            onClick={() => onWrite({ kind: 'light', field: name, value: on ? 0 : 1 }, `${label} ${on ? 'off' : 'on'}`)}>{on ? 'Turn off' : 'Turn on'} {label}</button>;
+        })}
+      </div>
+      <p className="muted">Switches are settings, not a measurement of the LEDs. On the tested SU68, turning Back Light off also darkened the underglow even though Under Light still read ON.</p>
+
+      {mbDecoded && <p className="muted" role="status">Active backlight preset: {presetLabel(mbDecoded.mode)} ({mbDecoded.mode}).</p>}
+      <div className="two-up">
+        <SelectField label="Backlight preset" value={preset} disabled={!mb}
+          options={[[J2W68_MB_MODE.EQ, `${presetLabel(J2W68_MB_MODE.EQ)} (${J2W68_MB_MODE.EQ})`] as const,
+            ...J2W68_MB_LIGHTS.map(({ mode }) => [mode, `${presetLabel(mode)} (${mode})`] as const)]}
+          onChange={setPreset} />
+        {!isEq && presetInputs.map(([name, label, max]) => <NumberField key={name} label={label} value={presetValue(name)} min={0} max={max}
+          disabled={!mb} onChange={value => setPresetDraft({ ...presetDraft, values: { ...presetDraft.values, [name]: value } })} />)}
+      </div>
+      {!isEq && <div className="button-row">
+        <button className="quiet" type="button" disabled={busy || !mb || !presetValid}
+          onClick={() => onWrite({ kind: 'mb', mode: preset, patch: Object.fromEntries(presetInputs.map(([name]) => [name, presetValue(name)])) },
+            `Backlight preset ${presetLabel(preset)}`)}>Apply preset</button>
+        <span className="muted">Firmware stores only {stored.join(', ').replace('rgb', 'r, g, b') || 'nothing'} for this preset; its other frame fields are sent from the stored record and are not stored.</span>
+      </div>}
+      {isEq && <>
+        <div className="two-up">
+          <NumberField label="EQ mode" value={eqValue('mode')} min={0} max={255} disabled={!mb} onChange={mode => setEq({ ...eq, mode })} />
+          <NumberField label="EQ back mode" value={eqValue('backMode')} min={0} max={255} disabled={!mb} onChange={backMode => setEq({ ...eq, backMode })} />
+          <NumberField label="EQ back speed (raw)" value={eqValue('backSpeed')} min={0} max={65535} disabled={!mb} onChange={backSpeed => setEq({ ...eq, backSpeed })} />
+          <NumberField label="EQ spectrum style (raw)" value={eqValue('specStyle')} min={0} max={65535} disabled={!mb} onChange={specStyle => setEq({ ...eq, specStyle })} />
+          <NumberField label="EQ main gain (sent, not readable back)" value={eq.mainGain} min={0} max={255} disabled={!mb} onChange={mainGain => setEq({ ...eq, mainGain })} />
+          {eq.gains.map((gain, i) => <NumberField key={i} label={`EQ spectrum gain ${i + 1} (sent, not readable back)`} value={gain} min={0} max={255} disabled={!mb}
+            onChange={value => setEq({ ...eq, gains: eq.gains.map((old, j) => j === i ? value : old) })} />)}
+        </div>
+        <div className="button-row">
+          <button className="quiet" type="button" disabled={busy || !mb || !eqValid}
+            onClick={() => onWrite({ kind: 'mb-eq', mode: eqValue('mode'), backMode: eqValue('backMode'), backSpeed: eqValue('backSpeed'),
+              specStyle: eqValue('specStyle'), mainGain: eq.mainGain, specGains: eq.gains }, 'EQ')}>Send EQ</button>
+          <span className="muted">Readback verifies the active preset and the four EQ configuration fields only. The gains are sent but no readable page reflects them.</span>
+        </div>
+      </>}
+
+      {mcDecoded && <p className="muted" role="status">Active MixCircle mode: {mcDecoded.mode}.</p>}
+      <div className="two-up">
+        <SelectField label="MixCircle mode" value={mcMode} disabled={!mc}
+          options={measuredMc.map(({ name, mode }) => [mode, `${mcLabels[name] ?? name} (${mode})`] as const)} onChange={setMcMode} />
+        {mcInputs.map(([name, label, max]) => <NumberField key={name} label={label} value={mcValue(name)} min={0} max={max} disabled={!mc}
+          onChange={value => setMcDraft({ ...mcDraft, values: { ...mcDraft.values, [name]: value } })} />)}
+      </div>
+      <div className="button-row">
+        <button className="quiet" type="button" disabled={busy || !mc || !mcValid}
+          onClick={() => onWrite({ kind: 'mc', mode: mcMode, patch: Object.fromEntries(mcInputs.map(([name]) => [name, mcValue(name)])) },
+            `MixCircle mode ${mcMode}`)}>Apply MixCircle mode</button>
+        <span className="muted">Only the three measured MixCircle modes are offered, with the fields firmware stores for them.</span>
+      </div>
+    </Section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Device settings
+
+const devLabels: Record<Exclude<J2w68DevWritableField, 'keyLayer' | 'magCfgLayer'>, [string, number]> = {
+  isWinLock: ['Windows-key lock (is_win_lock)', 1], wirelessSleep: ['Wireless sleep (wireless_sleep)', 1],
+  sleepDelay: ['Sleep delay (sleep_delay, raw)', 255], fastSleep: ['Fast sleep (fast_sleep)', 1],
+  fastSleepDelay: ['Fast sleep delay (fast_sleep_delay, raw)', 255], isFnAltSwap: ['Fn/Alt swap (is_fn_alt_swap)', 1],
+  cbkActived: ['Combo enabled (cbk_actived)', 1],
+};
+const devFields = Object.keys(devLabels) as (keyof typeof devLabels)[];
+
+function DevicePanel({ busy, scene, onReadScene, onWrite }: LiveWritesProps) {
+  const dev = scene?.images.dev;
+  const g24 = scene?.images.g24;
+  const [fieldIndex, setFieldIndex] = useState(0);
+  const [value, setValue] = useState(NaN);
+  const field = devFields[fieldIndex];
+  const config = dev ? decodeJ2w68DevConfig(dev) : null;
+  const current = config ? config[field] : NaN;
+  const shown = Number.isNaN(value) ? current : value;
+  const [label, max] = devLabels[field];
+  const airRate = g24 ? decodeJ2w68G24Config(g24).speed : null;
+  return (
+    <Section title="Device settings">
+      <p className="muted">One field per write, built from the fresh complete DEV_INIT and verified against the exact expected DEV_INIT. {ramOnlyNote} DEV is saved together with lighting by "Save device settings and lighting" below. Raw values; delay units and physical effects are unverified. dev_mode, trans_mode, pfm_mode and FPS Enhance (which reboots the keyboard) are not offered.</p>
+      <div className="button-row">
+        <button className="quiet" type="button" disabled={busy} onClick={() => onReadScene(['dev', 'g24'])}>Read device settings</button>
+      </div>
+      {config && <p className="muted" role="status">Raw DEV_INIT: {devFields.map(name => `${devLabels[name][0]} ${config[name]}`).join(' · ')}. Programming layer {config.keyLayer + 1}, magnetic bank M{config.magCfgLayer + 1}, transport {config.transMode}, performance {config.pfmMode}, FPS Enhance {config.fpsEnhance}.</p>}
+      <div className="two-up">
+        <SelectField label="Device setting" value={fieldIndex} disabled={!dev}
+          options={devFields.map((name, i) => [i, devLabels[name][0]] as const)} onChange={index => { setFieldIndex(index); setValue(NaN); }} />
+        <NumberField label={`Device setting value (0–${max})`} value={shown} min={0} max={max} disabled={!dev} onChange={setValue} />
+      </div>
+      <div className="button-row">
+        <button className="quiet" type="button" disabled={busy || !dev || !valid(shown, 0, max) || shown === current}
+          onClick={() => { onWrite({ kind: 'dev', field, value: shown }, label); setValue(NaN); }}>Apply device setting</button>
+      </div>
+      <p className="muted" role="status">{airRate === null ? 'Read device settings to show the 2.4 GHz AirRate.'
+        : `2.4 GHz AirRate (raw G24_INIT[0]): ${airRate}. Not a wired polling rate.`}</p>
+      <div className="button-row">
+        {([1, 4] as const).filter(speed => g24 && speed !== airRate).map(speed => (
+          <button key={speed} className="quiet" type="button" disabled={busy}
+            onClick={() => onWrite({ kind: 'g24', speed }, `AirRate ${speed}`)}>Set AirRate to {speed}</button>
+        ))}
+        <span className="muted">G24_SET is self-saving: the keyboard saves it itself and answers with SAVE_END. Only raw values 1 and 4 were verified.</span>
+      </div>
+    </Section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Saving
+
+function SavePanel({ busy, scene, snapshotBank, onSave, onSaveBank, onReadScene }: LiveWritesProps) {
+  const dev = scene?.images.dev;
+  const active = dev && dev[2] <= 2 ? dev[2] as 0 | 1 | 2 : null;
+  const hasPage = active !== null && scene?.images[programmingKeys[active]] !== undefined;
+  const hasDriverImage = ['dev', 'light', 'mb', 'mc', 'mt'].some(key => scene?.images[key as J2w68ImageKey]);
+  return (
+    <Section title="Save to keyboard" open>
+      <p className="muted">Writes are applied in RAM only and are lost on reconnect or power cycle. A save sends one command with a fresh token derived from the saved content (so the vendor app's cache is invalidated), waits for SAVE_END and verifies the image is unchanged apart from its token. A save is never resent.</p>
+      <div className="button-row">
+        <button className="primary" type="button" disabled={busy || snapshotBank === null} onClick={onSaveBank}>
+          {snapshotBank === null ? 'Save magnetic bank to keyboard' : `Save M${snapshotBank} to keyboard`}</button>
+        <button className="primary" type="button" disabled={busy || !hasPage}
+          onClick={() => active !== null && onSave({ kind: 'key', layer: active }, `Save Programming layer ${active + 1}`)}>
+          {active === null ? 'Save Programming layer to keyboard' : `Save Programming layer ${active + 1} to keyboard`}</button>
+        <button className="primary" type="button" disabled={busy || !hasDriverImage}
+          onClick={() => onSave({ kind: 'driver' }, 'Save device settings and lighting')}>Save device settings and lighting to keyboard</button>
+      </div>
+      <p className="muted">The magnetic save covers the bank of the last snapshot (any bank, active or not). The Programming save covers the active layer only. The device-settings save (08 f2) covers DEV, LIGHT_CFG, backlight presets, MixCircle and MixTop together. AirRate and Combo slots save themselves.</p>
+      <div className="button-row">
+        <button className="quiet" type="button" disabled={busy} onClick={() => onReadScene(['me'])}>Read MixEnter page</button>
+        <button className="quiet" type="button" disabled={busy || !scene?.images.me}
+          onClick={() => onSave({ kind: 'mix-enter' }, 'Save MixEnter')}>Save MixEnter to keyboard</button>
+      </div>
+    </Section>
+  );
+}
+
+export function LiveWrites(props: LiveWritesProps) {
+  const { busy, onReadScene, scene } = props;
+  return (
+    <section aria-label="Verified writes">
+      <SavePanel {...props} />
+      <ProgrammingPanel {...props} />
+      <LightingPanel {...props} />
+      <DevicePanel {...props} />
+      <Section title="Combo and macro descriptors (read-only)">
+        <div className="button-row">
+          <button className="quiet" type="button" disabled={busy} onClick={() => onReadScene(['combo'])}>Read Combo slots</button>
+        </div>
+        <ComboSlots scene={scene} />
+        <MacroDescriptors scene={scene} />
+      </Section>
+    </section>
+  );
+}
