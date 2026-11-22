@@ -379,6 +379,7 @@ test('reports a complete 401×8 programming page from the full candidate prefix'
     assert.equal(page.candidateFullPrefixHex, candidate.toString('hex'));
     assert.equal(page.coordinateMatches, 75);
     assert.equal(page.descriptorAllStepCount, count);
+    assert.deepEqual(page.macroDescriptorCandidate, { records: [], recordStepTotal: 0 });
     assert.equal(page.fragmentIndexes.length, 401);
     assert.deepEqual(page.fragmentIndexes.slice(0, 3), [1, 2, 3]);
     assert.equal(page.fragmentIndexes.at(-1), 401);
@@ -439,6 +440,7 @@ test('rejects unattributed page fragments and marks repeat, partial, and non-401
   for (const page of [wrongAddress, repeated, partial, missingLast, otherCount, otherSize]) {
     assert.equal(page.projectedHex, null);
     assert.equal(page.candidateFullPrefixHex, null);
+    assert.equal(page.macroDescriptorCandidate, null);
   }
 });
 
@@ -467,9 +469,33 @@ test('reconstructs exact lighting pages, including nonfinal tails but not final 
   assert.deepEqual(capture.ignored, []);
 });
 
+test('reconstructs auxiliary lighting pages independently of lighting write readbacks', () => {
+  const mixTop = Buffer.from(Array.from({ length: 750 }, (_, i) => i % 251));
+  const mixCircle = Buffer.from(Array.from({ length: 106 }, (_, i) => 255 - i));
+  const mixEnter = Buffer.from(Array.from({ length: 612 }, (_, i) => (i * 5) % 256));
+  const capture = inspectSu68Capture(pcap([
+    ...identity(),
+    pageRequest(0x09), ...pageFragments(0x09, mixCircle, { total: 9, length: 10 }),
+    pageRequest(0x07), ...pageFragments(0x07, mixTop, { total: 63, length: 6 }),
+    pageRequest(0x08), ...pageFragments(0x08, mixEnter, { total: 51, length: 12 }),
+  ]));
+  assert.deepEqual(capture.auxiliaryLightingPages.map(page => [
+    page.selector, page.requestFrame, page.lastFragmentFrame, page.status,
+    page.advertisedProjectionHex.length / 2, page.candidateFullHex,
+  ]), [
+    [0x09, 3, 12, 'complete', 90, mixCircle.toString('hex')],
+    [0x07, 13, 76, 'complete', 378, mixTop.toString('hex')],
+    [0x08, 77, 128, 'complete', 612, mixEnter.toString('hex')],
+  ]);
+  assert.deepEqual(capture.lightingPages, []);
+  assert.deepEqual(capture.lightingReadbacks, []);
+  assert.deepEqual(capture.ignored, []);
+});
+
 test('withholds fixed page bytes for partial, anomalous, or unattributed replies', () => {
   for (const [selector, total, length, pages] of [
     [0x06, 19, 2, 'lightingPages'], [0x11, 2, 6, 'lightingPages'], [0x0d, 19, 4, 'comboPages'],
+    [0x07, 63, 6, 'auxiliaryLightingPages'], [0x08, 51, 12, 'auxiliaryLightingPages'], [0x09, 9, 10, 'auxiliaryLightingPages'],
   ]) {
     const inspect = frames => inspectSu68Capture(pcap([...identity(), ...frames]));
     const request = pageRequest(selector, 2n);
@@ -494,15 +520,16 @@ test('withholds fixed page bytes for partial, anomalous, or unattributed replies
     }]);
     assert.equal(wrongDevice.reports.length, 1);
 
+    const otherLength = length === 12 ? 11 : length + 1;
     const anomalies = [
       { frames: [...complete].reverse(), status: 'invalid' },
       { frames: [...complete, part(total)], status: 'invalid' },
       { frames: [part(0), ...complete], status: 'invalid' },
       { frames: [part(1, { length: 13 }), ...complete], status: 'invalid' },
-      { frames: [...complete.slice(0, -1), part(total, { length: length + 1 })], status: 'invalid' },
+      { frames: [...complete.slice(0, -1), part(total, { length: otherLength })], status: 'invalid' },
       { frames: [part(1, { total: total + 1 }), ...complete.slice(1)], status: 'invalid' },
       { frames: [part(1, { total: total + 1 })], status: 'unknown' },
-      { frames: [part(1, { length: length + 1 })], status: 'unknown' },
+      { frames: [part(1, { length: otherLength })], status: 'unknown' },
       { frames: [...complete, packet({ endpoint: 0x03, status: 1 })], status: 'invalid' },
     ];
     for (const { frames, status } of anomalies) {
@@ -573,6 +600,223 @@ test('retains exact stock lighting submissions and USB statuses separately from 
   assert.deepEqual(capture.lightingPages, []);
 });
 
+function magneticReadbackFixture(bank) {
+  const selector = 0x18 + bank;
+  const flagsAndFields = Buffer.from('0104000102ff03140515061607', 'hex');
+  const row = 4;
+  const column = 5;
+  const offset = (row * 15 + column) * 14;
+  const base = Buffer.alloc(1052);
+  base[offset + 1] = 0x99; // untransmitted record byte
+  base[1051] = 0x55; // untransmitted bank trailer
+  const changed = Buffer.from(base);
+  changed[offset] = flagsAndFields[0];
+  flagsAndFields.copy(changed, offset + 2, 1);
+  const readBank = (bytes, readSelector = selector) => [pageRequest(readSelector),
+    ...pageFragments(readSelector, bytes, { total: 88, length: 8 })];
+  return {
+    selector, base, changed, readBank,
+    write: outFrame([8, 0x31, 1, bank - 1, row, column, ...flagsAndFields]),
+    completion: packet({ endpoint: 3 }),
+  };
+}
+
+test('compares a type-1 write with the full target bank, including opaque bytes and trailer', () => {
+  for (const bank of [1, 2, 3]) {
+    const { base, changed, readBank, write, completion } = magneticReadbackFixture(bank);
+    const capture = inspectSu68Capture(pcap([
+      ...identity(), ...readBank(base), write, completion,
+      pageRequest(0x00), pageRequest(0xc7 + bank - 1), ...readBank(changed),
+    ]));
+    const changes = [...changed].flatMap((after, offset) =>
+      base[offset] === after ? [] : [{ offset, before: base[offset], after }]);
+    assert.deepEqual(capture.magneticReadbacks, [{ writeFrame: 92, bank, row: 4, column: 5,
+      beforeRequestFrame: 3, afterRequestFrame: 96, changes, matchesExpectedBank: true,
+      deviceConfig: null, nonTargetBanks: [] }]);
+  }
+
+  const { base, changed, readBank, write, completion } = magneticReadbackFixture(2);
+  changed[911] = 0x98; // opaque byte at the target
+  changed[0] = 1; // another record
+  changed[1051] = 0x44; // trailer
+  const [diff] = inspectSu68Capture(pcap([
+    ...identity(), ...readBank(base), write, completion, ...readBank(changed),
+  ])).magneticReadbacks;
+  assert.equal(diff.matchesExpectedBank, false);
+  const offsets = new Set([0, 911, 1051]);
+  assert.deepEqual(diff.changes.filter(d => offsets.has(d.offset)), [
+    { offset: 0, before: 0, after: 1 },
+    { offset: 911, before: 0x99, after: 0x98 },
+    { offset: 1051, before: 0x55, after: 0x44 },
+  ]);
+});
+
+test('reports independent active layers and non-target bank changes in the same type-1 bracket', () => {
+  const { base, changed, readBank, write, completion } = magneticReadbackFixture(2);
+  const readConfig = bytes => [pageRequest(1), ...pageFragments(1, bytes, { total: 2, length: 2 })];
+  const preConfig = Buffer.from('050002010100010a013700010100', 'hex');
+  const postConfig = Buffer.from(preConfig);
+  postConfig[11] = 0;
+  const m3After = Buffer.from(base);
+  m3After[1051] = 0x44;
+  const prefix = [...identity(), ...readBank(base, 0x19), ...readBank(base, 0x1b), ...readConfig(preConfig),
+    ...readBank(base), write, completion, ...readBank(changed), ...readBank(base, 0x19)];
+  const inspect = suffix => inspectSu68Capture(pcap([...prefix, ...suffix])).magneticReadbacks[0];
+  const complete = inspect([...readBank(m3After, 0x1b), ...readConfig(postConfig)]);
+  assert.equal(complete.matchesExpectedBank, true); // about the target bank only
+  assert.deepEqual(complete.nonTargetBanks, [
+    { bank: 1, beforeRequestFrame: 3, afterRequestFrame: 364, changes: [] },
+    { bank: 3, beforeRequestFrame: 92, afterRequestFrame: 453, changes: [{ offset: 1051, before: 0x55, after: 0x44 }] },
+  ]);
+  assert.deepEqual(complete.deviceConfig, {
+    beforeRequestFrame: 181, afterRequestFrame: 542, changes: [{ offset: 11, before: 1, after: 0 }],
+    beforeProgrammingIndex: 2, afterProgrammingIndex: 2, beforeMagneticIndex: 1, afterMagneticIndex: 0,
+  });
+
+  const incomplete = inspect([pageRequest(1), ...readConfig(preConfig), ...readBank(m3After, 0x1b).slice(0, -1)]);
+  assert.equal(incomplete.deviceConfig, null);
+  assert.deepEqual(incomplete.nonTargetBanks, [complete.nonTargetBanks[0]]);
+  assert.equal(incomplete.matchesExpectedBank, true);
+});
+
+test('rejects archived magnetic readbacks with an unexpected nonfinal advertised length', () => {
+  const { base, changed, readBank, write, completion, selector } = magneticReadbackFixture(2);
+  for (const [replySlot, advertised] of [[1, 12], [87, 0]]) {
+    const after = readBank(changed);
+    after[replySlot] = pageFragment(selector, replySlot, changed.subarray((replySlot - 1) * 12, replySlot * 12),
+      { total: 88, length: advertised });
+    const result = inspectSu68Capture(pcap([...identity(), ...readBank(base), write, completion, ...after]));
+    assert.equal(result.banks[0].status, 'complete');
+    assert.equal(result.banks[1].status, 'invalid');
+    assert.equal(result.banks[1].fullHex, null);
+    assert.deepEqual(result.magneticReadbacks, []);
+    assert.equal(result.magneticWrites[0].outputCompletion.status, 0);
+  }
+});
+
+test('distinguishes a matching no-op from an unchanged bank missing the requested edit', () => {
+  const { base, changed, readBank, write, completion } = magneticReadbackFixture(2);
+  for (const [image, matchesExpectedBank] of [[changed, true], [base, false]]) {
+    const [diff] = inspectSu68Capture(pcap([
+      ...identity(), ...readBank(image), write, completion, ...readBank(image),
+    ])).magneticReadbacks;
+    assert.deepEqual(diff.changes, []);
+    assert.equal(diff.matchesExpectedBank, matchesExpectedBank);
+  }
+});
+
+test('does not infer a target-bank comparison from other banks, aggregate writes, or unsafe brackets', () => {
+  const { selector, base, changed, readBank, write, completion } = magneticReadbackFixture(2);
+  const before = readBank(base);
+  const after = readBank(changed);
+  const cases = {
+    'other bank': [...before, write, completion, ...readBank(changed, 0x19)],
+    'aggregate report': [...before, outFrame([8, 0x31, 7, 1]), completion, ...after],
+    'unknown layer index': [...before, outFrame([8, 0x31, 1, 3]), completion, ...after],
+    'out-of-range position': [...before, outFrame([8, 0x31, 1, 1, 0, 15]), completion, ...after],
+    'reserved byte differs': [...before, outFrame([8, 0x31, 1, 1, ...Array(15).fill(0), 1]), completion, ...after],
+    'missing completion': [...before, write, ...after],
+    'failed completion': [...before, write, packet({ endpoint: 3, status: 1 }), ...after],
+    'overlap on write IRP': [...before, write, outFrame([4]), completion, ...after],
+    'post request precedes completion': [...before, write, after[0], completion, ...after.slice(1)],
+    'pre read straddles write': [...before.slice(0, -1), write, completion, before.at(-1), ...after],
+    'incomplete post read': [...before, write, completion, ...after.slice(0, -1)],
+    'closer pre request': [...before, pageRequest(selector), write, completion, ...after],
+    'closer post request': [...before, write, completion, pageRequest(selector), ...after],
+    'layer selection': [...before, write, completion, layerSettings(), completion, ...after],
+    'second magnetic write': [...before, write, completion, write, completion, ...after],
+    'unmeasured startup INIT': [...before, write, completion, outFrame([8, 0, 0, 1]), completion, ...after],
+  };
+  for (const [label, frames] of Object.entries(cases)) {
+    const capture = inspectSu68Capture(pcap([...identity(), ...frames]));
+    assert.ok(capture.magneticWrites.length > 0, label);
+    assert.deepEqual(capture.magneticReadbacks, [], label);
+  }
+});
+
+function lightingReadbackFixture() {
+  const preset = Buffer.alloc(218);
+  const updated = Buffer.from(preset);
+  updated[0] = 8;
+  updated[74] = 0x46; // outside the advertised projection
+  const zones = Buffer.alloc(18);
+  const readPreset = bytes => [pageRequest(0x06), ...pageFragments(0x06, bytes, { total: 19, length: 2 })];
+  const readZones = () => [pageRequest(0x11), ...pageFragments(0x11, zones, { total: 2, length: 6 })];
+  return {
+    before: [...readZones(), ...readPreset(preset)],
+    after: [...readPreset(updated), ...readZones()],
+    write: outFrame([8, 5, 8]),
+    completion: packet({ endpoint: 3 }),
+  };
+}
+
+test('compares both complete lighting pages around one successfully completed write', () => {
+  const { before, after, write, completion } = lightingReadbackFixture();
+  const capture = inspectSu68Capture(pcap([
+    ...identity(), ...before, write, completion, ...after,
+    outFrame([8, 0x26]), // after both readbacks, not in the bracket
+  ]));
+  assert.deepEqual(capture.lightingReadbacks, [{ writeFrame: 26, pages: [
+    { selector: 6, beforeRequestFrame: 6, afterRequestFrame: 28,
+      changes: [{ offset: 0, before: 0, after: 8 }, { offset: 74, before: 0, after: 0x46 }] },
+    { selector: 17, beforeRequestFrame: 3, afterRequestFrame: 48, changes: [] },
+  ] }]);
+});
+
+test('withholds isolated lighting comparisons when the closest bracket is ambiguous or incomplete', () => {
+  const { before, after, write, completion } = lightingReadbackFixture();
+  const otherWrite = packet({ endpoint: 3, complete: false, irp: 55n, data: report([8, 0x11], txMask) });
+  const cases = {
+    'missing completion': [...before, write, ...after],
+    'failed completion': [...before, write, packet({ endpoint: 3, status: 1 }), ...after],
+    'wrong IRP completion': [...before, write, packet({ endpoint: 3, irp: 55n }), ...after],
+    'reused outstanding IRP': [...before, write, outFrame([4]), completion, ...after],
+    'post request precedes completion': [...before, write, after[0], completion, ...after.slice(1)],
+    'pre read straddles write': [...before.slice(0, -1), write, completion, before.at(-1), ...after],
+    'incomplete post zone page': [...before, write, completion, ...after.slice(0, -1)],
+    'do not fall back to earlier pre page': [...before, pageRequest(0x11), write, completion, ...after],
+    'do not skip closer post request': [...before, write, completion, pageRequest(0x06), ...after],
+    'other lighting write': [...before, write, completion, otherWrite, packet({ endpoint: 3, irp: 55n }), ...after],
+    'settings write before target': [...before, layerSettings(), completion, write, completion, ...after],
+    'unknown report after first post read': [...before, write, completion, ...after.slice(0, -3), outFrame([0x99]), ...after.slice(-3)],
+    'unmeasured lighting INIT': [...before, write, completion, ...after.slice(0, -3),
+      outFrame([8, 0, 0x06, 1]), ...after.slice(-3)],
+    'malformed target report': [...before, write, completion,
+      packet({ endpoint: 3, complete: false, data: Buffer.from([4]) }), ...after],
+  };
+  for (const [label, frames] of Object.entries(cases)) {
+    const capture = inspectSu68Capture(pcap([...identity(), ...frames]));
+    assert.ok(capture.lightingWrites.length > 0, label);
+    assert.deepEqual(capture.lightingReadbacks, [], label);
+  }
+});
+
+test('checks late HAND failures and IRP overlaps against the original write bracket', () => {
+  const magnetic = magneticReadbackFixture(2);
+  const handIrp = 55n;
+  const hand = packet({ endpoint: 3, complete: false, irp: handIrp, data: report([4, 0x17], txMask) });
+  const completion = (status = 0) => packet({ endpoint: 3, irp: handIrp, status });
+  for (const { before, after, write, completion: writeCompletion, result, submissions } of [
+    { ...lightingReadbackFixture(), result: 'lightingReadbacks', submissions: 'lightingWrites' },
+    { ...magnetic, before: magnetic.readBank(magnetic.base), after: magnetic.readBank(magnetic.changed),
+      result: 'magneticReadbacks', submissions: 'magneticWrites' },
+  ]) {
+    const inspect = frames => inspectSu68Capture(pcap([...identity(), ...frames]));
+    for (const tail of [[completion(1)], [hand, completion(), completion()]]) {
+      for (const frames of [
+        [...before, hand, write, writeCompletion, ...after, ...tail],
+        [...before, write, writeCompletion, hand, ...after, ...tail],
+      ]) {
+        const capture = inspect(frames);
+        assert.equal(capture[result].length, 0, result);
+        assert.equal(capture[submissions][0].outputCompletion?.status, 0);
+      }
+    }
+    assert.equal(inspect([...before, hand, write, writeCompletion, ...after, completion()])[result].length, 1);
+    assert.equal(inspect([...before, write, writeCompletion, ...after, hand, completion(1)])[result].length, 1);
+  }
+});
+
 test('retains full DEV_INIT pages and raw settings submissions without asserting device effects', () => {
   const before = Buffer.from('050000010100010a013700000100', 'hex');
   const after = Buffer.from(before);
@@ -583,17 +827,24 @@ test('retains full DEV_INIT pages and raw settings submissions without asserting
   const unknownSettings = Buffer.from(sent);
   unknownSettings[14] = 0;
   const capture = inspectSu68Capture(pcap([
-    ...identity(), ...read(before), outFrame(sent), inFrame(sent), ...read(after),
+    ...identity(), ...read(before), outFrame(sent), inFrame(sent), packet({ endpoint: 3 }), ...read(after),
     outFrame(unknownSettings), packet({ endpoint: 3, status: 1 }),
+    outFrame(sent), outFrame([4]), packet({ endpoint: 3 }), packet({ endpoint: 3 }),
+    outFrame(sent),
   ]));
   assert.deepEqual(capture.deviceConfigPages, [before, after].map((bytes, index) => ({
-    selector: 1, requestFrame: index === 0 ? 3 : 8, lastFragmentFrame: index === 0 ? 5 : 10,
+    selector: 1, requestFrame: index === 0 ? 3 : 9, lastFragmentFrame: index === 0 ? 5 : 11,
     fragmentIndexes: [1, 2], status: 'complete',
     advertisedProjectionHex: '05000100', candidateFullHex: bytes.toString('hex'),
   })));
-  assert.deepEqual(capture.settingsWrites, [{ frame: 6, logicalHex: sent.toString('hex') }, { frame: 11, logicalHex: unknownSettings.toString('hex') }]);
-  assert.equal(capture.reports.find(r => r.frame === 11).magneticLayerIndex, undefined);
-  assert.deepEqual(capture.ignored, [{ frame: 12, reason: 'Output completion failed' }]);
+  assert.deepEqual(capture.settingsWrites, [
+    { frame: 6, logicalHex: sent.toString('hex'), outputCompletion: { frame: 8, status: 0 } },
+    { frame: 12, logicalHex: unknownSettings.toString('hex'), outputCompletion: { frame: 13, status: 1 } },
+    { frame: 14, logicalHex: sent.toString('hex'), outputCompletion: null },
+    { frame: 18, logicalHex: sent.toString('hex'), outputCompletion: null },
+  ]);
+  assert.equal(capture.reports.find(r => r.frame === 12).magneticLayerIndex, undefined);
+  assert.deepEqual(capture.ignored, [{ frame: 13, reason: 'Output completion failed' }]);
   assert.deepEqual(capture.lightingPages, []);
 });
 
@@ -706,7 +957,8 @@ test('links the latest complete same-layer descriptor to each sequence request',
   const capture = inspectSu68Capture(pcap([
     ...identity(), ...readDescriptor(0x02, 6), ...readDescriptor(0x04, 0),
     ...readDescriptor(0x13, 1), ...readDescriptor(0x13, 0x0102),
-    outFrame(Buffer.from([0x04, 0xc3])), pageRequest(0x03), pageRequest(0x05), pageRequest(0x14),
+    outFrame(Buffer.from([0x04, 0xc3])), packet({ endpoint: 0x03 }), outFrame([0x10]), pageRequest(0x0d),
+    pageRequest(0x03), pageRequest(0x05), pageRequest(0x14),
     pageFragment(0x03, 1, Buffer.from([1, 0]), { total: 1, length: 2 }),
   ]));
   assert.deepEqual(capture.macroSequencePages.map(page => [page.status, page.precedingDescriptor]), [
@@ -733,6 +985,9 @@ test('does not link a stale, incomplete, or contradicted macro descriptor', () =
     [descriptor[0], ...fragments.toReversed(), request],      // unordered even though all indexes are present
     [...descriptor, outFrame(Buffer.from([0xff])), request], // unclassified outbound report
     [...descriptor, outFrame([8, 0, 0x06, 1]), request],      // unmeasured INIT payload
+    [...descriptor, pageRequest(0xff), request],             // unclassified INIT selector
+    [...descriptor, pageRequest(0xc1), request],             // opaque INIT cache selector
+    [...descriptor, outFrame([0x10, 1]), request],           // unmeasured DEV_INFO payload
     [...descriptor, malformed, request],                     // lost target report
     [...descriptor, failed, request],                        // failed output before the request
     [...descriptor, request, fragments.at(-1)],               // later duplicate contradicts selected descriptor
@@ -741,6 +996,39 @@ test('does not link a stale, incomplete, or contradicted macro descriptor', () =
     const [page] = inspectSu68Capture(pcap([...identity(), ...frames])).macroSequencePages;
     assert.equal(page.precedingDescriptor, null);
   }
+});
+
+test('distinguishes captured descriptor echoes from the stored macro steps', () => {
+  const descriptor = Buffer.alloc(4808);
+  const prefix = Buffer.from('f44ffc930400000000000100ff000000000100000000000000000000000000011e000000', 'hex');
+  descriptor.set(prefix);
+  descriptor[328] = 1;
+  descriptor.writeUInt16LE(4, 348);
+  const base = [...identity(), pageRequest(0x02), ...pageFragments(0x02, descriptor)];
+  const reply = bytes => pageFragments(0x03, bytes, { total: 3, length: 4 });
+  // Both the exact native echo and the stock reply with a changed final tail
+  // have the expected 7N length and repeat the first two descriptor payloads.
+  for (const tail of ['00000000', '01000100']) {
+    const echoed = Buffer.concat([prefix.subarray(0, 24), Buffer.from(tail, 'hex')]);
+    const [page] = inspectSu68Capture(pcap([...base, pageRequest(0x03), ...reply(echoed)])).macroSequencePages;
+    assert.equal(page.status, 'complete');
+    assert.equal(page.precedingDescriptor.allStepCount, 4);
+    assert.equal(page.candidateFullHex, echoed.toString('hex'));
+    assert.equal(page.hostLayoutCandidate, null);
+  }
+
+  const stored = Buffer.from('0100110018020a000000000001010303030304040000000001000100', 'hex');
+  const [page] = inspectSu68Capture(pcap([
+    ...base, pageRequest(0x06), ...pageFragments(0x06, Buffer.alloc(218), { total: 19, length: 2 }),
+    pageRequest(0x03), ...reply(stored),
+  ])).macroSequencePages;
+  assert.equal(page.candidateFullHex, stored.toString('hex'));
+  assert.deepEqual(page.hostLayoutCandidate, [{ recordIndex: 5, steps: [
+    { interval: 1, type: 0, keyColumn: 1, keyRow: 3, mouseButton: 0, status: 1 },
+    { interval: 17, type: 0, keyColumn: 1, keyRow: 3, mouseButton: 0, status: 0 },
+    { interval: 536, type: 0, keyColumn: 3, keyRow: 4, mouseButton: 0, status: 1 },
+    { interval: 10, type: 0, keyColumn: 3, keyRow: 4, mouseButton: 0, status: 0 },
+  ] }]);
 });
 
 test('decodes field-wise macro data only from exact same-layer capture pairs', () => {
@@ -760,7 +1048,16 @@ test('decodes field-wise macro data only from exact same-layer capture pairs', (
     pageFragment(selector, 1, bytes.subarray(0, 12), { total: 2, length: 12 }),
     pageFragment(selector, 2, bytes.subarray(12), { total: 2, length: bytes.length - 12 }),
   ];
-  const read = (frames) => inspectSu68Capture(pcap([...identity(), ...frames])).macroSequencePages[0];
+  const inspect = frames => inspectSu68Capture(pcap([...identity(), ...frames]));
+  const read = frames => inspect(frames).macroSequencePages[0];
+  for (const allStepCount of [0, 3, 4]) {
+    const [page] = inspect(descriptor(allStepCount)).programmingPages;
+    assert.equal(page.descriptorAllStepCount, allStepCount);
+    assert.deepEqual(page.macroDescriptorCandidate, {
+      recordStepTotal: 3,
+      records: [{ recordIndex: 5, stepCount: 2 }, { recordIndex: 31, stepCount: 1 }],
+    });
+  }
   const request = pageRequest(0x03);
   const parts = reply(0x03, sequence);
   const base = descriptor(3);
@@ -792,6 +1089,9 @@ test('decodes field-wise macro data only from exact same-layer capture pairs', (
     [...base, request, outFrame(settingsShape), ...parts],
     [...base, request, parts[0], outFrame(Buffer.of(0xff)), parts[1]],
     [...base, request, parts[0], outFrame([8, 0, 0x06, 1]), parts[1]],
+    [...base, request, parts[0], pageRequest(0xff), parts[1]],
+    [...base, request, parts[0], pageRequest(0xc1), parts[1]],
+    [...base, request, parts[0], outFrame([0x10, 1]), parts[1]],
     [...base, request, parts[0], pageRequest(0x02), parts[1]],
     [...base, request, ...reply(0x03, sequence.subarray(0, -1))],
     [...base, request, ...reply(0x03, Buffer.concat([sequence, Buffer.of(0xff)]))],
@@ -803,6 +1103,59 @@ test('decodes field-wise macro data only from exact same-layer capture pairs', (
     assert.equal(result.hostLayoutCandidate, null);
   }
   assert.equal(read([...base, request, parts[0]]).hostLayoutCandidate, null);
+
+  const handIrp = 12n;
+  const hand = packet({ endpoint: 0x03, complete: false, irp: handIrp, data: report([4, 0x12], txMask) });
+  const completion = options => packet({ endpoint: 0x03, irp: handIrp, ...options });
+  const truncated = completion({ data: Buffer.of(1, 2) }).subarray(0, -1);
+  truncated.writeUInt32LE(truncated.length - 16, 8);
+  for (const frames of [
+    [hand, parts[1], completion({ status: 1 })],
+    [hand, parts[1], truncated],
+    [hand, parts[1], hand, completion(), completion()],
+  ]) {
+    const result = read([...base, request, parts[0], ...frames]);
+    assert.equal(result.status, 'complete');
+    assert.equal(result.candidateFullHex, sequence.toString('hex'));
+    assert.equal(result.hostLayoutCandidate, null);
+  }
+
+  const failedBeforeRequest = read([...base, hand, request, ...parts, completion({ status: 1 })]);
+  assert.equal(failedBeforeRequest.precedingDescriptor, null);
+  for (const frames of [
+    [...base, request, parts[0], hand, parts[1], completion()],
+    [...base, request, ...parts, hand, completion({ status: 1 })],
+    [...base, request, ...parts, hand, hand, completion(), completion()],
+  ]) {
+    assert.deepEqual(read(frames).hostLayoutCandidate, expected);
+  }
+});
+
+test('keeps raw macro sequence bytes but never pairs them across INIT session markers', () => {
+  const candidate = Buffer.alloc(4808);
+  candidate.writeUInt16LE(2, 4);
+  candidate[328] = 1; // Record 5 is in macro mode with two steps.
+  candidate.writeUInt16LE(2, 348);
+  const descriptor = () => [pageRequest(0x02), ...pageFragments(0x02, candidate)];
+  const sequence = Buffer.from('01005e0001010101030300000100', 'hex');
+  const parts = pageFragments(0x03, sequence, { total: 2, length: 2 });
+  const inspect = frames => {
+    const [page] = inspectSu68Capture(pcap([...identity(), ...frames])).macroSequencePages;
+    assert.equal(page.status, 'complete');
+    assert.equal(page.candidateFullHex, sequence.toString('hex'));
+    return page;
+  };
+  for (const marker of [0x00, 0xfe]) {
+    const before = inspect([...descriptor(), pageRequest(marker), pageRequest(0x03), ...parts]);
+    assert.equal(before.precedingDescriptor, null);
+    assert.equal(before.hostLayoutCandidate, null);
+    const during = inspect([...descriptor(), pageRequest(0x03), parts[0], pageRequest(marker), parts[1]]);
+    assert.equal(during.precedingDescriptor?.allStepCount, 2);
+    assert.equal(during.hostLayoutCandidate, null);
+    const fresh = inspect([pageRequest(marker), ...descriptor(), pageRequest(0x03), ...parts, pageRequest(marker)]);
+    assert.deepEqual(fresh.precedingDescriptor, { selector: 0x02, requestFrame: 4, allStepCount: 2 });
+    assert.equal(fresh.hostLayoutCandidate?.[0]?.steps.length, 2);
+  }
 });
 
 test('does not credit readback to INIT lookalikes with nonzero payload bytes', () => {
@@ -1180,6 +1533,19 @@ test('keeps macro step counts ordered and does not infer a write from wrappers a
     assert.equal('macroRecord' in entry, false);
     assert.equal('macroStep' in entry, false);
   }
+});
+
+test('retains a complete five-byte wireless configuration without interpreting the other bytes', () => {
+  const bytes = Buffer.from('0409cd20ab', 'hex');
+  const result = inspectSu68Capture(pcap([
+    ...identity(), pageRequest(0x0f), pageFragment(0x0f, 1, bytes, { total: 1, length: 5 }),
+    pageRequest(0x0f), pageFragment(0x0f, 1, bytes, { total: 1, length: 4 }),
+  ]));
+  assert.deepEqual(result.wirelessConfigPages.map(page => [page.status, page.candidateFullHex]), [
+    ['complete', bytes.toString('hex')], ['unknown', null],
+  ]);
+  assert.deepEqual(result.deviceConfigPages, []);
+  assert.deepEqual(result.settingsWrites, []);
 });
 
 test('lists alternate HID transport independently without decoding its payload', () => {

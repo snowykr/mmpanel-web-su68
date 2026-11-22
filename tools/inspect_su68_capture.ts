@@ -1,7 +1,8 @@
 import {
   assembleJ2w68Bank, decodeJ2w68Input, decodeJ2w68Output, matchesJ2w68Type1Receipt,
   j2w68BankAdvertisedFragmentBytes, j2w68BankFragmentCount, j2w68MagneticRecordBytes,
-  j2w68ProgrammingPageProfile, j2w68ProgrammingPageSelectors as programmingPageSelectors, readJ2w68MacroDescriptor,
+  decodeJ2w68MacroSteps, echoesJ2w68MacroDescriptor, j2w68MacroSequenceBytesPerStep,
+  j2w68AuxiliaryLightingPageProfiles, j2w68ComboPageProfile, j2w68WirelessConfigPageProfile, j2w68ComboPageSelector, j2w68ProgrammingPageProfile, j2w68ProgrammingPageSelectors as programmingPageSelectors, readJ2w68MacroDescriptor,
 } from './decode_j2w68.ts';
 
 export const maxCaptureBytes = 32 * 1024 * 1024;
@@ -9,12 +10,21 @@ type Bank = 1 | 2 | 3;
 
 const initNames: Readonly<Record<number, string>> = {
   0x00: 'INIT_START', 0x01: 'DEV_INIT', 0x0f: 'G24_INIT', 0x11: 'LIGHT_INIT',
-  0x09: 'MC_INIT', 0x07: 'MT_INIT', 0x0d: 'CBK_M1_INIT', 0x12: 'MONITOR_CFG_INIT',
+  0x09: 'MC_INIT', 0x07: 'MT_INIT', 0x08: 'ME_INIT', 0x0d: 'CBK_M1_INIT', 0x12: 'MONITOR_CFG_INIT',
   0x03: 'KEY_M1_SEQ_INIT', 0x05: 'KEY_M2_SEQ_INIT', 0x14: 'KEY_M3_SEQ_INIT',
   0x18: 'MAG_CAL_INIT', 0x19: 'MAG_CFG_M1_INIT', 0x1a: 'MAG_CFG_M2_INIT', 0x1b: 'MAG_CFG_M3_INIT',
   0xc7: 'MAG_CFG_M1_CRC_INIT', 0xc8: 'MAG_CFG_M2_CRC_INIT', 0xc9: 'MAG_CFG_M3_CRC_INIT',
   0xfe: 'INIT_END',
 };
+
+// Measured read requests and the three statically identified sequence reads.
+// Session markers (INIT_START and INIT_END), opaque cache selectors, and
+// unknown INIT-shaped reports cannot carry descriptor context forward.
+const macroContextReadSelectors = new Set([
+  0x01, ...programmingPageSelectors, 0x03, 0x05, 0x14,
+  0x06, 0x07, 0x08, 0x09, 0x0d, 0x0f, 0x11, 0x18, 0x19, 0x1a, 0x1b,
+  0xc7, 0xc8, 0xc9,
+]);
 
 function* packets(bytes: Uint8Array) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -90,10 +100,12 @@ type ProgrammingPageSelector = typeof programmingPageSelectors[number];
 const { fragments: programmingPageFragmentCount, advertised: programmingPageAdvertisedBytes } = j2w68ProgrammingPageProfile;
 const pageCandidateFragmentBytes = 12;
 const fixedPageProfiles = {
-  0x01: { count: 2, advertised: 2 },
-  0x06: { count: 19, advertised: 2 },
-  0x0d: { count: 19, advertised: 4 },
-  0x11: { count: 2, advertised: 6 },
+  0x01: { fragments: 2, advertised: 2 },
+  0x06: { fragments: 19, advertised: 2 },
+  ...j2w68AuxiliaryLightingPageProfiles,
+  [j2w68ComboPageSelector]: j2w68ComboPageProfile,
+  0x0f: j2w68WirelessConfigPageProfile,
+  0x11: { fragments: 2, advertised: 6 },
 } as const;
 type FixedPageSelector = keyof typeof fixedPageProfiles;
 const macroSequenceLayers = { 0x03: 1, 0x05: 2, 0x14: 3 } as const;
@@ -101,10 +113,6 @@ type MacroSequenceSelector = keyof typeof macroSequenceLayers;
 const macroSequenceBufferBytes = 24_576;
 const keyRows = 5;
 const keyColumns = 15;
-const programmingRecordBytes = 64;
-const programmingHeaderBytes = 8;
-const macroStepCountOffset = 20;
-const macroSequenceBytesPerStep = 7;
 
 interface FragmentExchange {
   requestFrame: number;
@@ -151,6 +159,119 @@ interface LightingWriteObservation extends OutputSubmission {
   logicalHex: string;
 }
 
+const lightingPageSelectors = [0x06, 0x11] as const;
+type LightingPageSelector = typeof lightingPageSelectors[number];
+
+interface WriteBracket {
+  frame: number;
+  completionFrame: number;
+  previousBoundary: number;
+  nextBoundary: number;
+}
+
+function* isolatedWriteBrackets<Write extends OutputSubmission & { frame: number }>(
+  writes: readonly Write[], boundaries: readonly number[],
+) {
+  let boundaryIndex = 0;
+  for (const write of writes) {
+    const { frame, outputCompletion } = write;
+    while (boundaryIndex < boundaries.length && boundaries[boundaryIndex] < frame) boundaryIndex++;
+    if (boundaries[boundaryIndex] !== frame || outputCompletion?.status !== 0) continue;
+    yield { write, frame, completionFrame: outputCompletion.frame,
+      previousBoundary: boundaries[boundaryIndex - 1] ?? 0,
+      nextBoundary: boundaries[boundaryIndex + 1] ?? Infinity };
+  }
+}
+
+function readbackMatcher<Read extends { requestFrame: number; lastFragmentFrame: number | null }>(
+  reads: readonly Read[], getHex: (read: Read) => string | null,
+) {
+  let next = 0;
+  return ({ frame, completionFrame, previousBoundary, nextBoundary }: WriteBracket) => {
+    while (next < reads.length && reads[next].requestFrame < frame) next++;
+    const before = reads[next - 1];
+    const after = reads[next];
+    // Do not skip a nearer incomplete or straddling exchange in either direction.
+    if (!before || before.requestFrame <= previousBoundary ||
+        before.lastFragmentFrame === null || before.lastFragmentFrame >= frame ||
+        !after || after.requestFrame <= completionFrame ||
+        after.lastFragmentFrame === null || after.lastFragmentFrame >= nextBoundary) return null;
+    const beforeHex = getHex(before);
+    const afterHex = getHex(after);
+    if (!beforeHex || !afterHex || beforeHex.length !== afterHex.length) return null;
+    const changes: Array<{ offset: number; before: number; after: number }> = [];
+    for (let i = 0; i < beforeHex.length; i += 2) {
+      const from = beforeHex.slice(i, i + 2);
+      const to = afterHex.slice(i, i + 2);
+      if (from !== to) changes.push({ offset: i / 2, before: parseInt(from, 16), after: parseInt(to, 16) });
+    }
+    return { beforeHex, afterHex, comparison: {
+      beforeRequestFrame: before.requestFrame, afterRequestFrame: after.requestFrame, changes,
+    } };
+  };
+}
+
+function compareLightingReadbacks(
+  pages: readonly FixedPageObservation<LightingPageSelector>[],
+  writes: readonly LightingWriteObservation[],
+  boundaries: readonly number[],
+) {
+  const [matchPreset, matchZones] = lightingPageSelectors.map(selector =>
+    readbackMatcher(pages.filter(page => page.selector === selector), page => page.candidateFullHex));
+  const comparisons = [];
+  for (const bracket of isolatedWriteBrackets(writes, boundaries)) {
+    const preset = matchPreset(bracket);
+    const zones = matchZones(bracket);
+    if (preset && zones) comparisons.push({ writeFrame: bracket.frame, pages: [
+      { selector: 0x06, ...preset.comparison }, { selector: 0x11, ...zones.comparison },
+    ] });
+  }
+  return comparisons;
+}
+
+const magneticReadSelectors = new Set([0x00, 0x0f, 0x01, 0x11, 0x18, 0xc7, 0xc8, 0xc9, 0x19, 0x1a, 0x1b]);
+const magneticBanks = [1, 2, 3] as const;
+
+function compareMagneticReadbacks(
+  banks: readonly { bank: Bank; requestFrame: number; lastFragmentFrame: number | null; fullHex: string | null }[],
+  deviceConfigPages: readonly FixedPageObservation<0x01>[],
+  writes: readonly MagneticWriteObservation[],
+  boundaries: readonly number[],
+) {
+  const matchBank = magneticBanks.map(bank =>
+    readbackMatcher(banks.filter(read => read.bank === bank), read => read.fullHex));
+  const matchDeviceConfig = readbackMatcher(deviceConfigPages, page => page.candidateFullHex);
+  const comparisons = [];
+  for (const bracket of isolatedWriteBrackets(writes, boundaries)) {
+    const { subtype, logicalHex } = bracket.write;
+    const layer = parseInt(logicalHex.slice(6, 8), 16);
+    const row = parseInt(logicalHex.slice(8, 10), 16);
+    const column = parseInt(logicalHex.slice(10, 12), 16);
+    const bank = magneticBanks[layer];
+    if (subtype !== 1 || bank === undefined || row >= keyRows || column >= keyColumns || !logicalHex.endsWith('00')) continue;
+    const match = matchBank[layer](bracket);
+    if (!match) continue;
+    const offset = (row * keyColumns + column) * j2w68MagneticRecordBytes * 2;
+    // The wire flag and six LE16 fields map onto a record with an opaque second byte.
+    const expected = match.beforeHex.slice(0, offset) + logicalHex.slice(12, 14) +
+      match.beforeHex.slice(offset + 2, offset + 4) + logicalHex.slice(14, 38) +
+      match.beforeHex.slice(offset + j2w68MagneticRecordBytes * 2);
+    const nonTargetBanks = magneticBanks.flatMap((other, index) => {
+      const context = other === bank ? null : matchBank[index](bracket);
+      return context ? [{ bank: other, ...context.comparison }] : [];
+    });
+    const config = matchDeviceConfig(bracket);
+    const deviceConfig = config && { ...config.comparison,
+      beforeProgrammingIndex: parseInt(config.beforeHex.slice(4, 6), 16),
+      afterProgrammingIndex: parseInt(config.afterHex.slice(4, 6), 16),
+      beforeMagneticIndex: parseInt(config.beforeHex.slice(22, 24), 16),
+      afterMagneticIndex: parseInt(config.afterHex.slice(22, 24), 16) };
+    comparisons.push({ writeFrame: bracket.frame, bank, row, column, ...match.comparison,
+      matchesExpectedBank: match.afterHex === expected, deviceConfig, nonTargetBanks });
+  }
+  return comparisons;
+}
+
 interface ProgrammingWriteObservation extends OutputSubmission {
   frame: number;
   command: 0x03 | 0x04;
@@ -175,6 +296,10 @@ interface MacroSequenceExchange {
   fragments: MacroSequenceFragment[];
   invalid: boolean;
 }
+
+// A counted entry represents one unclassified submission or multiple
+// submissions that share an IRP and cannot be matched to their completions.
+type PendingOutput = (OutputSubmission & { frame: number }) | FragmentExchange | MacroSequenceExchange | { frame: number; count: number };
 
 interface MacroTransferIdentity {
   assignedRow: number;
@@ -219,13 +344,13 @@ function programmingPageSelector(selector: number): ProgrammingPageSelector | nu
 }
 
 function isFixedPageSelector(selector: number): selector is FixedPageSelector {
-  return selector === 0x01 || selector === 0x06 || selector === 0x0d || selector === 0x11;
+  return Object.hasOwn(fixedPageProfiles, selector);
 }
 
 function summarizeFixedPage<Selector extends FixedPageSelector>(
   { selector, requestFrame, lastFragmentFrame, fragments, indexes, invalid, total, advertisedLength }: PageExchange<Selector>,
 ): FixedPageObservation<Selector> {
-  const { count, advertised } = fixedPageProfiles[selector];
+  const { fragments: count, advertised } = fixedPageProfiles[selector];
   const status = invalid ? 'invalid'
     : total !== count || advertisedLength !== advertised ? 'unknown'
       : fragments.length !== count ? 'partial'
@@ -248,44 +373,8 @@ function isCompleteMacroSequence(exchange: MacroSequenceExchange): boolean {
   return !exchange.invalid && exchange.fragments.length === exchange.fragments[0]?.total;
 }
 
-interface MacroDescriptorRecord {
-  recordIndex: number;
-  stepCount: number;
-}
-
-function macroDescriptorRecords(candidate: Uint8Array, allStepCount: number): MacroDescriptorRecord[] | null {
-  const view = new DataView(candidate.buffer, candidate.byteOffset, candidate.byteLength);
-  const records: MacroDescriptorRecord[] = [];
-  let total = 0;
-  for (let recordIndex = 0; recordIndex < keyRows * keyColumns; recordIndex++) {
-    const offset = programmingHeaderBytes + recordIndex * programmingRecordBytes;
-    if (view.getUint8(offset) !== 1) continue;
-    const stepCount = view.getUint16(offset + macroStepCountOffset, true);
-    total += stepCount;
-    records.push({ recordIndex, stepCount });
-  }
-  return total === allStepCount ? records : null;
-}
-
-// Pinned HidRcvProc (0x0600623b). Each macro key consumes six
-// consecutive field arrays. Preserve raw values; there is no positive device
-// fixture that verifies their meanings, coordinate numbering, or timing units.
-function decodeMacroHostLayout(sequenceHex: string, allStepCount: number, records: MacroDescriptorRecord[]) {
-  if (sequenceHex.length !== allStepCount * macroSequenceBytesPerStep * 2) return null;
-  const byte = (offset: number) => Number.parseInt(sequenceHex.slice(offset * 2, offset * 2 + 2), 16);
-  let base = 0;
-  return records.map(({ recordIndex, stepCount }) => {
-    const steps = Array.from({ length: stepCount }, (_, i) => ({
-      interval: byte(base + 2 * i) | (byte(base + 2 * i + 1) << 8),
-      type: byte(base + 2 * stepCount + i),
-      keyColumn: byte(base + 3 * stepCount + i),
-      keyRow: byte(base + 4 * stepCount + i),
-      mouseButton: byte(base + 5 * stepCount + i),
-      status: byte(base + 6 * stepCount + i),
-    }));
-    base += macroSequenceBytesPerStep * stepCount;
-    return { recordIndex, steps };
-  });
+function bytesFromHex(value: string): Uint8Array {
+  return Uint8Array.from({ length: value.length / 2 }, (_, index) => Number.parseInt(value.slice(2 * index, 2 * index + 2), 16));
 }
 
 function hex(bytes: Uint8Array): string {
@@ -373,12 +462,13 @@ export function inspectSu68Capture(bytes: Uint8Array) {
   }> = [];
   const exchanges: BankExchange[] = [];
   const magneticWrites: MagneticWriteObservation[] = [];
-  // One outstanding submission may carry a read exchange or write receipt.
-  // A count represents untracked commands or submissions in conflict.
-  const pendingOutputs = new Map<bigint, OutputSubmission | FragmentExchange | MacroSequenceExchange | number>();
+  const pendingOutputs = new Map<bigint, PendingOutput>();
+  const uncertainOutputFrames = new Set<number>();
+  const submissionFrame = (output: PendingOutput) =>
+    'frame' in output ? output.frame : output.requestFrame;
   let openMagneticWrite: { write: MagneticWriteObservation; layer: number } | null = null;
   const pageExchanges: PageExchange<ProgrammingPageSelector | FixedPageSelector>[] = [];
-  const settingsWrites: Array<{ frame: number; logicalHex: string }> = [];
+  const settingsWrites: Array<OutputSubmission & { frame: number; logicalHex: string }> = [];
   const lightingWrites: LightingWriteObservation[] = [];
   const programmingWrites: ProgrammingWriteObservation[] = [];
   const comboWrites: Array<{ frame: number; logicalHex: string }> = [];
@@ -409,7 +499,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
   // first fragment and rejects any later change.
   function acceptFragment(
     exchange: FragmentExchange, logical: Uint8Array, frame: number,
-    expectedTotal: number | null, expectedFinalLength: number | null, ordered = false,
+    expectedTotal: number | null, expectedAdvertisedLength: number | null, ordered = false,
   ) {
     const view = new DataView(logical.buffer, logical.byteOffset, logical.byteLength);
     const total = view.getUint16(3, true);
@@ -422,7 +512,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     } else {
       valid = valid && total === expectedTotal;
     }
-    if (expectedFinalLength !== null && index === total) valid = valid && length === expectedFinalLength;
+    if (expectedAdvertisedLength !== null) valid = valid && length === expectedAdvertisedLength;
     if (ordered) {
       const previous = exchange.fragments.at(-1);
       // A missing reply leaves a partial stream; a reply that goes backward
@@ -466,9 +556,9 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     const direction = p.endpoint === 0x83 ? 'in' : 'out';
     if (direction === 'out' && p.completion) {
       const output = pendingOutputs.get(p.irp);
-      if (typeof output === 'number' && output > 1) pendingOutputs.set(p.irp, output - 1);
+      if (output && 'count' in output && output.count > 1) output.count--;
       else pendingOutputs.delete(p.irp);
-      if (typeof output === 'object') {
+      if (output && !('count' in output)) {
         if ('outputCompletion' in output) {
           if (!p.truncated) output.outputCompletion = { frame: p.frame, status: p.status };
         } else if (p.truncated || p.status !== 0) {
@@ -476,6 +566,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
         }
       }
       if (p.truncated || p.status !== 0) {
+        if (output) uncertainOutputFrames.add(submissionFrame(output));
         closeMagneticWindow(p.frame, 'invalid-transfer');
         lastDescriptorBarrier = p.frame;
         ignored.push({ frame: p.frame, reason: p.truncated ? 'Truncated output completion' : 'Output completion failed' });
@@ -488,11 +579,15 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     if (direction === 'out') {
       // Ambiguous completions cannot certify a write or rule out a failed read.
       // Drain the observed conflict before permitting this IRP again.
-      if (typeof outstandingOutput === 'object' && !('outputCompletion' in outstandingOutput)) {
-        outstandingOutput.invalid = true;
+      if (outstandingOutput) {
+        uncertainOutputFrames.add(submissionFrame(outstandingOutput));
+        uncertainOutputFrames.add(p.frame);
+        if (!('count' in outstandingOutput) && !('outputCompletion' in outstandingOutput)) {
+          outstandingOutput.invalid = true;
+        }
       }
-      const count = typeof outstandingOutput === 'number' ? outstandingOutput : Number(outstandingOutput !== undefined);
-      pendingOutputs.set(p.irp, count + 1);
+      const count = outstandingOutput && 'count' in outstandingOutput ? outstandingOutput.count : Number(!uniqueOutput);
+      pendingOutputs.set(p.irp, { frame: p.frame, count: count + 1 });
     }
     if (p.payload.length === 0 && p.status === 0 && !p.truncated) continue;
     if (p.truncated || p.payload.length !== 21 || p.payload[0] !== 0x04 || (p.completion && p.status !== 0)) {
@@ -525,9 +620,10 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     const initRequestVariant = direction === 'out' && logical[0] === 0x08 && logical[1] === 0 &&
       logical.subarray(3).some(byte => byte !== 0);
     if (initRequestVariant) ignored.push({ frame: p.frame, reason: 'Unmeasured INIT request payload' });
-    if (direction === 'out' && logical[0] !== 0x04 && logical[0] !== 0x10 &&
-        (!(logical[0] === 0x08 && logical[1] === 0) || initRequestVariant)) {
-      // A setting write or unknown outbound report can break descriptor context.
+    if (direction === 'out' && logical[0] !== 0x04 &&
+        !(logical[0] === 0x10 && logical.subarray(1).every(byte => byte === 0)) &&
+        !(logical[0] === 0x08 && logical[1] === 0 && !initRequestVariant && macroContextReadSelectors.has(logical[2]))) {
+      // A setting write, session marker, or unknown OUT breaks descriptor context.
       lastDescriptorBarrier = p.frame;
     }
     // Group only adjacent outbound steps. A later session with the same
@@ -605,7 +701,9 @@ export function inspectSu68Capture(bytes: Uint8Array) {
         }
       }
       if (logical[1] === 0x02 && direction === 'out') {
-        settingsWrites.push({ frame: p.frame, logicalHex: hex(logical) });
+        const write = { frame: p.frame, logicalHex: hex(logical), outputCompletion: null };
+        settingsWrites.push(write);
+        if (uniqueOutput) pendingOutputs.set(p.irp, write);
         const layers = settingsLayerIndexes(logical);
         if (layers) {
           entry.programmingLayerIndex = layers.programmingLayerIndex;
@@ -730,7 +828,6 @@ export function inspectSu68Capture(bytes: Uint8Array) {
   const programmingExchanges = pageExchanges.filter(
     (exchange): exchange is PageExchange<ProgrammingPageSelector> => programmingPageSelector(exchange.selector) !== null,
   );
-  const macroRecordsByRequest = new Map<number, MacroDescriptorRecord[]>();
   const programmingPages = programmingExchanges.map(({ selector, requestFrame, lastFragmentFrame, fragments, indexes, invalid, total, advertisedLength }) => {
     const status = invalid ? 'invalid'
       : total !== programmingPageFragmentCount ? 'unknown'
@@ -740,7 +837,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     const provenance = { selector, requestFrame, lastFragmentFrame, fragmentIndexes: [...indexes].sort((a, b) => a - b), status };
     if (status !== 'complete') {
       return { ...provenance, projectedBytes: null, projectedHex: null, candidateFullPrefixBytes: null,
-        candidateFullPrefixHex: null, coordinateMatches: null, descriptorAllStepCount: null };
+        candidateFullPrefixHex: null, coordinateMatches: null, descriptorAllStepCount: null, macroDescriptorCandidate: null };
     }
     // A page advertises eight bytes per fragment but each nonfinal report still
     // carries the bank-sized twelve-byte payload. The projected page is the
@@ -761,25 +858,45 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     for (let key = 0; key < keyRows * keyColumns; key++) {
       const row = Math.floor(key / keyColumns) + 1;
       const column = key % keyColumns;
-      const offset = key * programmingRecordBytes;
+      const offset = key * j2w68ProgrammingPageProfile.recordBytes;
       if (candidate[offset + 17] === row && candidate[offset + 18] === column) coordinateMatches++;
     }
-    const descriptorAllStepCount = readJ2w68MacroDescriptor(selector, candidate)?.allStepCount ?? null;
-    if (descriptorAllStepCount !== null && descriptorAllStepCount > 0 &&
-        descriptorAllStepCount * macroSequenceBytesPerStep <= macroSequenceBufferBytes) {
-      const records = macroDescriptorRecords(candidate, descriptorAllStepCount);
-      if (records) macroRecordsByRequest.set(requestFrame, records);
-    }
+    const descriptor = readJ2w68MacroDescriptor(selector, candidate);
+    const descriptorAllStepCount = descriptor?.allStepCount ?? null;
+    const macroDescriptorCandidate = descriptor && { recordStepTotal: descriptor.recordStepTotal, records: descriptor.records };
     return {
       ...provenance, projectedBytes: projected.length, projectedHex: hex(projected),
       candidateFullPrefixBytes: candidate.length, candidateFullPrefixHex: hex(candidate), coordinateMatches, descriptorAllStepCount,
+      macroDescriptorCandidate,
     };
   });
   const deviceConfigPages = pageExchanges.filter(
     (exchange): exchange is PageExchange<0x01> => exchange.selector === 0x01,
   ).map(summarizeFixedPage);
+  const wirelessConfigPages = pageExchanges.filter(
+    (exchange): exchange is PageExchange<0x0f> => exchange.selector === 0x0f,
+  ).map(summarizeFixedPage);
   const lightingPages = pageExchanges.filter(
-    (exchange): exchange is PageExchange<0x06 | 0x11> => exchange.selector === 0x06 || exchange.selector === 0x11,
+    (exchange): exchange is PageExchange<LightingPageSelector> => exchange.selector === 0x06 || exchange.selector === 0x11,
+  ).map(summarizeFixedPage);
+  function readbackBoundaries(writes: readonly OutputSubmission[], readSelectors: ReadonlySet<number>) {
+    if (writes.length === 0) return [];
+    // INIT variants are also listed in ignored, so they remain barriers.
+    return [...new Set([
+      ...reports.filter(report => report.direction === 'out' && report.head !== 0x04 &&
+        !(report.command === 0 && report.init !== undefined && readSelectors.has(report.init))).map(report => report.frame),
+      ...ignored.map(report => report.frame),
+      // A flagged completion or IRP collision can appear after the full readback.
+      ...uncertainOutputFrames,
+    ])].sort((a, b) => a - b);
+  }
+  const magneticReadbacks = compareMagneticReadbacks(banks, deviceConfigPages, magneticWrites,
+    readbackBoundaries(magneticWrites, magneticReadSelectors));
+  const lightingReadbacks = compareLightingReadbacks(lightingPages, lightingWrites,
+    readbackBoundaries(lightingWrites, new Set(lightingPageSelectors)));
+  const auxiliaryLightingPages = pageExchanges.filter(
+    (exchange): exchange is PageExchange<keyof typeof j2w68AuxiliaryLightingPageProfiles> =>
+      Object.hasOwn(j2w68AuxiliaryLightingPageProfiles, exchange.selector),
   ).map(summarizeFixedPage);
   const comboPages = pageExchanges.filter(
     (exchange): exchange is PageExchange<0x0d> => exchange.selector === 0x0d,
@@ -794,11 +911,26 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     status: invalid ? 'invalid' : steps.length !== record.stepCount ? 'partial' : 'observed',
   }));
   const programmingByRequest = new Map(programmingPages.map(page => [page.requestFrame, page]));
+  // A later USB completion or IRP collision can discredit an earlier OUT.
+  // Check the submission frame, even when the pair had already ended by then.
+  const uncertainFrames = [...uncertainOutputFrames].sort((a, b) => a - b);
+  function firstUncertainOutput(start: number) {
+    let low = 0;
+    let high = uncertainFrames.length;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (uncertainFrames[mid] < start) low = mid + 1;
+      else high = mid;
+    }
+    return uncertainFrames[low] ?? Infinity;
+  }
   const macroSequencePages = macroSequenceExchanges.map(exchange => {
     const { invalid, fragments, precedingDescriptorRequestFrame, interveningBarrier, ...request } = exchange;
     const descriptor = !invalid && precedingDescriptorRequestFrame !== null
       ? programmingByRequest.get(precedingDescriptorRequestFrame) : undefined;
-    const precedingDescriptor = descriptor?.status === 'complete' && descriptor.descriptorAllStepCount !== null ? {
+    const firstUncertainFrame = descriptor ? firstUncertainOutput(descriptor.requestFrame) : Infinity;
+    const precedingDescriptor = descriptor?.status === 'complete' && descriptor.descriptorAllStepCount !== null &&
+      firstUncertainFrame > request.requestFrame ? {
       selector: descriptor.selector, requestFrame: descriptor.requestFrame, allStepCount: descriptor.descriptorAllStepCount,
     } : null;
     const status = invalid ? 'invalid'
@@ -811,10 +943,19 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       const length = index === total ? advertisedLength : pageCandidateFragmentBytes;
       return logicalHex.slice(8 * 2, (8 + length) * 2);
     }).join('') : null;
-    const records = precedingDescriptor && macroRecordsByRequest.get(precedingDescriptor.requestFrame);
-    const hostLayoutCandidate = !interveningBarrier && candidateFullHex !== null && precedingDescriptor && records
-      ? decodeMacroHostLayout(candidateFullHex, precedingDescriptor.allStepCount, records) : null;
+    const descriptorCandidate = descriptor?.macroDescriptorCandidate;
+    const lastFragmentFrame = fragments.at(-1)?.frame ?? request.requestFrame;
+    let hostLayoutCandidate = null;
+    if (!interveningBarrier && firstUncertainFrame > lastFragmentFrame && candidateFullHex !== null && precedingDescriptor &&
+        descriptor && descriptorCandidate && precedingDescriptor.allStepCount > 0 &&
+        precedingDescriptor.allStepCount * j2w68MacroSequenceBytesPerStep <= macroSequenceBufferBytes) {
+      const body = bytesFromHex(candidateFullHex);
+      const prefix = bytesFromHex(descriptor.candidateFullPrefixHex.slice(0, 4 * pageCandidateFragmentBytes));
+      if (!echoesJ2w68MacroDescriptor(body, prefix)) {
+        hostLayoutCandidate = decodeJ2w68MacroSteps(body, { ...descriptorCandidate, allStepCount: precedingDescriptor.allStepCount });
+      }
+    }
     return { ...request, precedingDescriptor, fragments, status, candidateFullHex, hostLayoutCandidate };
   });
-  return { device, reports, alternateHidInterrupts, banks, magneticWrites, deviceConfigPages, settingsWrites, programmingPages, programmingWrites, lightingPages, lightingWrites, comboPages, comboWrites, macroSequencePages, macros, ignored };
+  return { device, reports, alternateHidInterrupts, banks, magneticWrites, magneticReadbacks, deviceConfigPages, wirelessConfigPages, settingsWrites, programmingPages, programmingWrites, lightingPages, lightingWrites, lightingReadbacks, auxiliaryLightingPages, comboPages, comboWrites, macroSequencePages, macros, ignored };
 }
