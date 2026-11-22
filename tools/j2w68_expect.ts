@@ -1,0 +1,342 @@
+// Pure "expected after-image" helpers for verifying J2W68 writes by complete
+// readback. Each helper takes the complete before-image and the frame(s) that
+// were sent and returns the exact image firmware 1.5.7 produced in the
+// measured cases. Cases that were not measured throw instead of guessing, so a
+// caller can never confirm a write against an invented expectation.
+//
+// These describe RAM state right after the write. Persistence needs the save
+// commands (KEY/MAG CRC, DRIVER_ED); see j2w68_frames.ts.
+import { j2w68FrameLogical, type J2w68Frame } from './j2w68_frames.ts';
+import {
+  J2W68_CBK_CMD, J2W68_COMBO_PAIRS, J2W68_COMBO_RECORD_BYTES, J2W68_DEV_CFG_FIELDS, J2W68_IMAGE_BYTES, J2W68_KEY_FIELD,
+  J2W68_KEY_MODE, J2W68_KEY_RECORD_BYTES, J2W68_MACRO_WORD_BYTES, J2W68_MASTER_CMD,
+  J2W68_MB_LIGHTS, J2W68_MB_MODE, J2W68_PROG_CMD, J2W68_SEQ_CMD, j2w68FactoryKeyRecord, j2w68KeyRecordOffset,
+  j2w68MagRecordOffset, j2w68MbLightOffset, type J2w68DevCfgField, type J2w68MbLightName,
+} from './j2w68_protocol.ts';
+
+function requireImage(bytes: Uint8Array, length: number, name: string) {
+  if (!(bytes instanceof Uint8Array) || bytes.length !== length) {
+    throw new RangeError(`${name} must be a complete ${length}-byte image`);
+  }
+}
+
+function logicalOf(frame: J2w68Frame, command: number, name: string) {
+  const logical = j2w68FrameLogical(frame);
+  if (logical[0] !== 0x08 || logical[1] !== command) throw new RangeError(`Not a ${name} frame`);
+  return logical;
+}
+
+const le16 = (bytes: Uint8Array, offset: number) => bytes[offset] | (bytes[offset + 1] << 8);
+
+export function diffJ2w68Images(before: Uint8Array, after: Uint8Array) {
+  if (before.length !== after.length) throw new RangeError('Images differ in length');
+  const changed: number[] = [];
+  for (let i = 0; i < before.length; i++) if (before[i] !== after[i]) changed.push(i);
+  return changed;
+}
+
+function sameBytes(a: Uint8Array, b: Uint8Array) {
+  return a.length === b.length && a.every((byte, i) => byte === b[i]);
+}
+
+// ---------------------------------------------------------------------------
+// Magnetic bank: MAG_CFG single set. The frame's bank byte must name the bank
+// whose image is supplied; the reserved byte and all other records are kept.
+
+export function expectJ2w68MagBankAfter(bank: Uint8Array, bankIndex: 0 | 1 | 2, frame: J2w68Frame) {
+  requireImage(bank, J2W68_IMAGE_BYTES.MAG_BANK, 'Magnetic bank');
+  const logical = logicalOf(frame, J2W68_MASTER_CMD.MAG_CFG, 'MAG_CFG');
+  if (logical[2] !== 0x01) throw new RangeError('Only the MAG_CFG single set has a measured effect');
+  if (logical[3] !== bankIndex) throw new RangeError('The frame targets a different magnetic bank');
+  const offset = j2w68MagRecordOffset(logical[4], logical[5]);
+  const after = Uint8Array.from(bank);
+  after[offset] = logical[6];
+  after.set(logical.subarray(7, 19), offset + 2);
+  return after;
+}
+
+// ---------------------------------------------------------------------------
+// Programming pages. The six u4 words at key_t[28..52) are firmware RAM
+// addresses of the macro step arrays: a macro write assigns new ones, a reset
+// keeps them, and a save + reboot relocates them. Compare macro records only
+// with the words masked.
+
+const wordsOffset = J2W68_KEY_FIELD.progWords;
+
+export function maskJ2w68MacroWords(page: Uint8Array) {
+  requireImage(page, J2W68_IMAGE_BYTES.PROGRAMMING, 'Programming page');
+  const masked = Uint8Array.from(page);
+  for (let row = 0; row < 5; row++) {
+    for (let col = 0; col < 15; col++) {
+      const start = j2w68KeyRecordOffset(row, col) + wordsOffset;
+      masked.fill(0, start, start + J2W68_MACRO_WORD_BYTES);
+    }
+  }
+  return masked;
+}
+
+function recordWithoutWords(page: Uint8Array, offset: number) {
+  const record = Uint8Array.from(page.subarray(offset, offset + J2W68_KEY_RECORD_BYTES));
+  record.fill(0, wordsOffset, wordsOffset + J2W68_MACRO_WORD_BYTES);
+  return record;
+}
+
+function requireFactoryRecord(page: Uint8Array, row: number, col: number, what: string) {
+  const offset = j2w68KeyRecordOffset(row, col);
+  if (!sameBytes(recordWithoutWords(page, offset), j2w68FactoryKeyRecord(row, col))) {
+    throw new RangeError(`${what} was only measured on a factory-default record`);
+  }
+  return offset;
+}
+
+// Fields that differed from the factory record in the measured reset preimages
+// (remap, DKS and macro records).
+const resettableFields = new Set<number>([
+  J2W68_KEY_FIELD.mode, J2W68_KEY_FIELD.modKeyRow, J2W68_KEY_FIELD.modKeyCol, J2W68_KEY_FIELD.modMode,
+  J2W68_KEY_FIELD.progStep, J2W68_KEY_FIELD.progStep + 1, J2W68_KEY_FIELD.progIsRoll, J2W68_KEY_FIELD.progIsCombo,
+  J2W68_KEY_FIELD.progRollDelay, J2W68_KEY_FIELD.progRollDelay + 1, J2W68_KEY_FIELD.dksKeyRow, J2W68_KEY_FIELD.dksKeyCol,
+]);
+
+function allStepOf(page: Uint8Array) {
+  return new DataView(page.buffer, page.byteOffset, page.byteLength).getUint32(4, true);
+}
+
+function setAllStep(page: Uint8Array, value: number) {
+  new DataView(page.buffer, page.byteOffset, page.byteLength).setUint32(4, value, true);
+}
+
+export type J2w68ProgrammingExpectation = {
+  // The expected page; words of `macroRecords` are copied from the preimage.
+  expected: Uint8Array;
+  // Records whose six words the firmware reassigns and that are masked by matches().
+  macroRecords: { row: number; col: number }[];
+  matches(actual: Uint8Array): boolean;
+};
+
+// Applies a sequence of KEY / KEY_SEQ frames, all sent while the page's layer
+// was active. Measured: MOD remap and DKS set on a factory-default record with
+// an unchanged total step count, PROG_SINGE_RESET of remap/DKS/macro records,
+// and macro headers (each followed by its KEY_SEQ packs) on factory-default
+// records. FN and MEDIA have no complete-page measurement and throw.
+export function expectJ2w68ProgrammingAfter(
+  page: Uint8Array, frames: J2w68Frame | readonly J2w68Frame[],
+): J2w68ProgrammingExpectation {
+  requireImage(page, J2W68_IMAGE_BYTES.PROGRAMMING, 'Programming page');
+  const queue = (Array.isArray(frames) ? frames : [frames]).map(frame => j2w68FrameLogical(frame));
+  const after = Uint8Array.from(page);
+  const macroRecords: { row: number; col: number }[] = [];
+  const f = J2W68_KEY_FIELD;
+  for (let index = 0; index < queue.length; index++) {
+    const logical = queue[index];
+    if (logical[0] !== 0x08 || logical[1] !== J2W68_MASTER_CMD.KEY) throw new RangeError('Not a KEY frame');
+    const row = logical[6];
+    const col = logical[7];
+    const allStep = le16(logical, 4);
+    if (logical[2] === J2W68_PROG_CMD.PROG_SINGE_RESET) {
+      const offset = j2w68KeyRecordOffset(row, col);
+      const factory = j2w68FactoryKeyRecord(row, col);
+      const current = recordWithoutWords(after, offset);
+      if (current.some((byte, i) => byte !== factory[i] && !resettableFields.has(i))) {
+        throw new RangeError('A reset was only measured on remap, DKS and macro records');
+      }
+      factory.set(after.subarray(offset + wordsOffset, offset + wordsOffset + J2W68_MACRO_WORD_BYTES), wordsOffset);
+      after.set(factory, offset);
+      setAllStep(after, allStep);
+      continue;
+    }
+    if (logical[2] !== J2W68_PROG_CMD.PROG_SINGE_SET) throw new RangeError('Only single set and single reset were measured');
+    const mode = logical[8];
+    if (mode === J2W68_KEY_MODE.PROG) {
+      const offset = requireFactoryRecord(after, row, col, 'A macro write');
+      const steps = le16(logical, 9);
+      const packs = queue.slice(index + 1, index + 1 + steps);
+      if (packs.length !== steps || packs.some((pack, i) => pack[0] !== 0x08 || pack[1] !== J2W68_MASTER_CMD.KEY_SEQ ||
+          pack[2] !== J2W68_SEQ_CMD.SET || le16(pack, 3) !== steps || le16(pack, 5) !== i || pack[7] !== 1 ||
+          pack[8] !== col || pack[9] !== row || le16(pack, 10) !== steps)) {
+        throw new RangeError('A macro header must be followed by its one-step KEY_SEQ packs');
+      }
+      index += steps;
+      after[offset + f.mode] = J2W68_KEY_MODE.PROG;
+      after.set(logical.subarray(9, 11), offset + f.progStep);
+      after[offset + f.progIsRoll] = logical[11];
+      after[offset + f.progIsCombo] = logical[12];
+      after.set(logical.subarray(13, 15), offset + f.progRollDelay);
+      setAllStep(after, allStep);
+      macroRecords.push({ row, col });
+      continue;
+    }
+    if (mode !== J2W68_KEY_MODE.MOD && mode !== J2W68_KEY_MODE.DKS) {
+      throw new RangeError('FN, MEDIA and SNAP records have no complete-page measurement');
+    }
+    const offset = requireFactoryRecord(after, row, col, mode === J2W68_KEY_MODE.MOD ? 'A remap' : 'A DKS write');
+    if (allStep !== allStepOf(after)) throw new RangeError('A KEY frame that changes the total step count was not measured');
+    if (mode === J2W68_KEY_MODE.MOD) {
+      if (logical[9] !== 0) throw new RangeError('Only keyboard remaps were measured');
+      after[offset + f.modKeyRow] = logical[10];
+      after[offset + f.modKeyCol] = logical[11];
+      after[offset + f.modMode] = logical[16];
+    } else {
+      after[offset + f.mode] = J2W68_KEY_MODE.DKS;
+      after[offset + f.dksKeyRow] = logical[10];
+      after[offset + f.dksKeyCol] = logical[11];
+      after.set(logical.subarray(17, 19), offset + f.dksInterval);
+    }
+  }
+  const maskRecords = (image: Uint8Array) => {
+    const copy = Uint8Array.from(image);
+    for (const { row, col } of macroRecords) {
+      const start = j2w68KeyRecordOffset(row, col) + wordsOffset;
+      copy.fill(0, start, start + J2W68_MACRO_WORD_BYTES);
+    }
+    return copy;
+  };
+  const maskedExpected = maskRecords(after);
+  return {
+    expected: after,
+    macroRecords,
+    matches: actual => actual instanceof Uint8Array && actual.length === after.length && sameBytes(maskRecords(actual), maskedExpected),
+  };
+}
+
+// KEY_M1/M2/M3_SEQ_INIT block for one record: LE16 intervals, then types,
+// columns, one-based rows, mouse buttons and states, one byte per step each.
+// The page holds the blocks of all macro records in record order. Before a
+// save and reboot firmware 1.5.7 returned zeros instead of the RAM steps.
+export function expectJ2w68MacroSequenceBlock(steps: readonly { row: number; col: number; down: boolean; interval: number }[]) {
+  const n = steps.length;
+  const block = new Uint8Array(7 * n);
+  steps.forEach(({ row, col, down, interval }, i) => {
+    block[2 * i] = interval & 0xff;
+    block[2 * i + 1] = interval >> 8;
+    block[3 * n + i] = col;
+    block[4 * n + i] = row;
+    block[6 * n + i] = down ? 1 : 0;
+  });
+  return block;
+}
+
+// ---------------------------------------------------------------------------
+// DEV_INIT. Only one-field changes were measured (key_layer, mag_cfg_layer
+// and each of the seven settings fields); a changed fps_enhance reboots the
+// keyboard instead of producing a RAM after-image.
+
+export function expectJ2w68DevInitAfter(devInit: Uint8Array, frame: J2w68Frame) {
+  requireImage(devInit, J2W68_IMAGE_BYTES.DEV_INIT, 'DEV_INIT');
+  const logical = logicalOf(frame, J2W68_MASTER_CMD.DEV, 'DEV');
+  const after = Uint8Array.from(devInit);
+  after.set(logical.subarray(2, 15), 0);
+  const changed = diffJ2w68Images(devInit, after).map(i => J2W68_DEV_CFG_FIELDS[i]);
+  const frozen: readonly J2w68DevCfgField[] = ['devMode', 'transMode', 'pfmMode'];
+  if (changed.some(name => frozen.includes(name))) throw new RangeError('dev_mode, trans_mode and pfm_mode changes are not supported');
+  if (changed.includes('fpsEnhance')) throw new RangeError('A changed fps_enhance reboots the keyboard; there is no RAM after-image');
+  if (changed.length > 1) throw new RangeError('Only one-field DEV changes were measured');
+  return after;
+}
+
+// ---------------------------------------------------------------------------
+// LIGHT_INIT: the frame's 18 bytes replace the page.
+
+export function expectJ2w68LightConfigAfter(page: Uint8Array, frame: J2w68Frame) {
+  requireImage(page, J2W68_IMAGE_BYTES.LIGHT_CFG, 'LIGHT_INIT page');
+  return Uint8Array.from(logicalOf(frame, J2W68_MASTER_CMD.LIGHT_CFG, 'LIGHT_CFG').subarray(2, 20));
+}
+
+// ---------------------------------------------------------------------------
+// MB_INIT. Sending a preset activates it (page[0]) and stores only these frame
+// fields into its mb_light record; speed2 is never stored. EQ stores mode,
+// back_mode, back_speed and spec_style at page[2..8); its gains are not readable.
+
+export type J2w68MbStoredField = 'dir' | 'isCustomRgb' | 'rgb' | 'speed1';
+const allStored: readonly J2w68MbStoredField[] = ['dir', 'isCustomRgb', 'rgb', 'speed1'];
+const colourStored: readonly J2w68MbStoredField[] = ['isCustomRgb', 'rgb', 'speed1'];
+
+export const J2W68_MB_STORED_FIELDS: Readonly<Record<J2w68MbLightName, readonly J2w68MbStoredField[]>> = {
+  normally: ['rgb'],
+  breath: colourStored,
+  gradient: ['speed1'],
+  stream: allStored,
+  star: ['rgb', 'speed1'],
+  roll: allStored,
+  ripple: colourStored,
+  wind: ['dir', 'rgb', 'speed1'],
+  wave: colourStored,
+  ladder: allStored,
+  rain: colourStored,
+  cross: colourStored,
+  bump: colourStored,
+  wv: colourStored,
+  rotation: colourStored,
+  blink: allStored,
+  donut: colourStored,
+  love: colourStored,
+  moba: colourStored,
+  fps: colourStored,
+  helix: colourStored,
+};
+
+export function expectJ2w68MixButtomAfter(page: Uint8Array, frame: J2w68Frame) {
+  requireImage(page, J2W68_IMAGE_BYTES.MB, 'MB_INIT page');
+  const logical = logicalOf(frame, J2W68_MASTER_CMD.MB, 'MB');
+  const mode = logical[2];
+  const after = Uint8Array.from(page);
+  after[0] = mode;
+  if (mode === J2W68_MB_MODE.EQ) {
+    after[2] = logical[8];
+    after[3] = logical[9];
+    after.set(logical.subarray(4, 8), 4);
+    return after;
+  }
+  const light = J2W68_MB_LIGHTS.find(candidate => candidate.mode === mode);
+  if (!light) throw new RangeError('This MB mode has no measured effect');
+  const offset = j2w68MbLightOffset(mode);
+  for (const field of J2W68_MB_STORED_FIELDS[light.name]) {
+    if (field === 'dir') after[offset] = logical[3];
+    if (field === 'isCustomRgb') after[offset + 2] = logical[8];
+    if (field === 'rgb') after.set(logical.subarray(9, 12), offset + 3);
+    if (field === 'speed1') after.set(logical.subarray(4, 6), offset + 6);
+  }
+  return after;
+}
+
+// ---------------------------------------------------------------------------
+// CBK_M1_INIT. Trigger and command sets overwrite the slot's five trigger or
+// five command pairs with the frame's pairs; reset returns the slot to the
+// empty factory record `01 00 ff×20`. Only measured with an unchanged
+// is_actived and with ff ff in every pair the frame leaves unused.
+
+export function expectJ2w68ComboAfter(page: Uint8Array, frame: J2w68Frame) {
+  requireImage(page, J2W68_IMAGE_BYTES.CBK, 'CBK_M1_INIT page');
+  const logical = logicalOf(frame, J2W68_MASTER_CMD.CBK, 'CBK');
+  const slot = logical[3];
+  if (slot >= page.length / J2W68_COMBO_RECORD_BYTES) throw new RangeError('Invalid combo slot');
+  const offset = slot * J2W68_COMBO_RECORD_BYTES;
+  const after = Uint8Array.from(page);
+  if (logical[2] === J2W68_CBK_CMD.CBK_RESET) {
+    after.set([1, 0], offset);
+    after.fill(0xff, offset + 2, offset + J2W68_COMBO_RECORD_BYTES);
+    return after;
+  }
+  if (logical[2] !== J2W68_CBK_CMD.CBK_TRIG_SET && logical[2] !== J2W68_CBK_CMD.CBK_CMD_SET) {
+    throw new RangeError('This CBK command has no measured effect');
+  }
+  if (logical[4] !== page[offset]) throw new RangeError('A change of is_actived was not measured');
+  const start = offset + (logical[2] === J2W68_CBK_CMD.CBK_TRIG_SET ? 2 : 12);
+  for (let pair = 0; pair < J2W68_COMBO_PAIRS; pair++) {
+    const unused = logical[5 + 2 * pair] === 0xff && logical[6 + 2 * pair] === 0xff;
+    if (unused && (page[start + 2 * pair] !== 0xff || page[start + 2 * pair + 1] !== 0xff)) {
+      throw new RangeError('Clearing a used combo pair by omission was not measured');
+    }
+  }
+  after.set(logical.subarray(5, 15), start);
+  return after;
+}
+
+// ---------------------------------------------------------------------------
+// G24_INIT: G24_SET changes only the speed byte.
+
+export function expectJ2w68G24After(page: Uint8Array, frame: J2w68Frame) {
+  requireImage(page, J2W68_IMAGE_BYTES.G24, 'G24_INIT page');
+  const after = Uint8Array.from(page);
+  after[0] = logicalOf(frame, J2W68_MASTER_CMD.G24_SET, 'G24_SET')[2];
+  return after;
+}
