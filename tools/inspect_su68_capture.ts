@@ -35,6 +35,8 @@ function* packets(bytes: Uint8Array) {
   let frame = 0;
   for (let cursor = 24; cursor < bytes.length;) {
     if (cursor + 16 > bytes.length) throw new RangeError('Incomplete pcap record header');
+    const seconds = view.getUint32(cursor, true);
+    const microseconds = view.getUint32(cursor + 4, true);
     const retained = view.getUint32(cursor + 8, true);
     const original = view.getUint32(cursor + 12, true);
     const start = cursor + 16;
@@ -47,6 +49,7 @@ function* packets(bytes: Uint8Array) {
     }
     yield {
       frame: ++frame,
+      timestampUs: microseconds < 1_000_000 ? seconds * 1_000_000 + microseconds : null,
       irp: view.getBigUint64(start + 2, true),
       status: view.getUint32(start + 10, true),
       completion: (bytes[start + 16] & 1) !== 0,
@@ -94,6 +97,39 @@ function identify(bytes: Uint8Array) {
   const targets = [...devices.values()].filter(id => id.vid === 0x2233 && id.pid === 0x0061);
   if (targets.length !== 1) throw new RangeError('Capture must include exactly one unambiguous normal-mode SU68 device descriptor');
   return targets[0];
+}
+
+// MI_01 report 1 has one modifier byte followed by one bit per usage 0x04–0x73.
+// An explicit allowlist prevents the analysis from listing unrelated keys.
+export function inspectSu68KeyboardReports(bytes: Uint8Array, usages: readonly number[]) {
+  if (usages.length === 0 || usages.some(usage => !Number.isInteger(usage) || usage < 0x04 || usage > 0x73) ||
+      new Set(usages).size !== usages.length) {
+    throw new RangeError('Expected distinct keyboard usage IDs in 0x04–0x73');
+  }
+  const device = identify(bytes);
+  const selected = new Uint8Array(14);
+  const keys = usages.map(usage => {
+    const bit = usage - 4;
+    const byte = bit >> 3;
+    const mask = 1 << (bit & 7);
+    selected[byte] |= mask;
+    return { usage, byte, mask };
+  });
+  const reports: Array<{ frame: number; timestampUs: number; pressed: number[]; otherKeysActive: boolean }> = [];
+  const invalid: Array<{ frame: number; timestampUs: number | null; status: number }> = [];
+  for (const p of packets(bytes)) {
+    if (p.frame <= device.frame || p.bus !== device.bus || p.address !== device.address ||
+        p.transfer !== 1 || p.endpoint !== 0x82 || !p.completion) continue;
+    if (!p.truncated && p.status === 0 && p.payload.length === 0) continue;
+    if (p.truncated || p.status !== 0 || p.timestampUs === null || p.payload.length !== 16 || p.payload[0] !== 1) {
+      invalid.push({ frame: p.frame, timestampUs: p.timestampUs, status: p.status });
+      continue;
+    }
+    reports.push({ frame: p.frame, timestampUs: p.timestampUs,
+      pressed: keys.filter(({ byte, mask }) => (p.payload[2 + byte] & mask) !== 0).map(key => key.usage),
+      otherKeysActive: p.payload[1] !== 0 || p.payload.subarray(2).some((value, i) => (value & ~selected[i]) !== 0) });
+  }
+  return { device, reports, invalid };
 }
 
 type ProgrammingPageSelector = typeof programmingPageSelectors[number];

@@ -480,7 +480,7 @@ The same OUT filter was used to compare full 20-byte logical macro record header
 | `reset-e43.pcap` | `bb1cd57a0f88c61f` | `02` | `08` | `02` | `01 1e` |
 | `repof-e54.pcap` (repeat off) | `02a80c9709cd7f6f` | `04` | `07` | `04` | `01 1e` |
 
-Matching bytes 12–13 do not isolate a repeat setting: the assigned key and steps differed, and `press hold` was not controlled. Playback on the repeat-off save and a controlled tap-versus-hold comparison were not tested. The [stock serializer trace](MMPanel_STATIC_ANALYSIS.md#macro-toggle-serialization) identifies candidate header bytes 11–14 for the two flags and repeat delay, but the captures do not establish the values for each UI state or their playback effect.
+Matching bytes 12–13 do not isolate a repeat setting: the assigned key and steps differed, and `press hold` was not controlled. Playback of the repeat-off save and a comparison across toggle states were not tested. The [MI_01 bitmap inspection](USB_HID_INVENTORY.md#verified-interface-traffic-on-the-wire) confirms that `repof-e54.pcap` contains key-state transitions while recording the macro (through frame 745, before submission at 747), but only a released state at frame 763 after the save. `macroplay-e41.pcap` (`ac2a2a8378b3878b`) contains no keyboard interrupt data. Neither archive attributes generated key repeat to firmware or Windows. The [stock serializer trace](MMPanel_STATIC_ANALYSIS.md#macro-toggle-serialization) identifies candidate header bytes 11–14 for the two flags and repeat delay, but the captures do not establish the values for each UI state or their playback effect.
 
 ### The backlight preset is one bare frame
 

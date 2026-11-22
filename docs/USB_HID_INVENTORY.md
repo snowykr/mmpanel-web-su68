@@ -45,7 +45,11 @@ independently confirming the bus and address for that connection.
 | `0x03` | OUT | `0x04` | stock settings traffic: 1-byte Report ID followed by 20 masked bytes |
 | `0x80`/`0x00` | control | — | descriptor and feature requests; this does not establish a Feature report for `MI_02` or `MI_03` |
 
-The keyboard report is a binary bitmap, not an analog reading. Frames captured
+The keyboard report is a binary bitmap, not an analog reading. The 57-byte MI_01 report descriptor (request/reply 3079/3080 in `e10-root2-alternate-hid.pcap`, descriptor SHA-256 `eb1a9339f256077e100f62e900f3b5efcf1286ff46102db647e5aca18c70c74f`) defines Report ID `0x01`, an eight-bit modifier bitmap, then 112 bits for keyboard usages `0x04`–`0x73` in ascending order. For example, `A` and `C` are byte 2 bits `0x01` and `0x04`; number-row `5` is byte 5 bit `0x40`, counting the Report ID at byte 0.
+
+Use the opt-in `inspectSu68KeyboardReports(bytes, usages)` export from `tools/inspect_su68_capture.ts` to compare frame order and microsecond PCAP timestamps for explicitly named usages. It requires a matched device descriptor and exact successful, untruncated `0x82` input completions, omits empty polls, and records other active keys only as a boolean. Its output describes sampled device state; duplicate identical reports are not up/down transitions. The default settings inspector does not expose keyboard content.
+
+Frames captured
 while keys were held part-way down alternate between one bit set and all zeros:
 
 ```

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { inspectSu68Capture } from '../tools/inspect_su68_capture.ts';
+import { inspectSu68Capture, inspectSu68KeyboardReports } from '../tools/inspect_su68_capture.ts';
 
 const txMask = Buffer.from('8e96ce6af272994858612758e89a7f0195eeed2f', 'hex');
 const rxMask = Buffer.from('6a6d64663f2ef0430a41ea8f2bfce0e7d5527ba5', 'hex');
@@ -1568,6 +1568,53 @@ test('lists alternate HID transport independently without decoding its payload',
   assert.deepEqual(result.reports, []);
   assert.deepEqual(result.deviceConfigPages, []);
   assert.deepEqual(result.ignored, []);
+});
+
+test('reads only requested usages from attributable MI_01 completions', () => {
+  const data = Buffer.from('01000500004000000000000000000000', 'hex'); // A, C and digit 5.
+  const reported = packet({ endpoint: 0x82, data });
+  reported.writeUInt32LE(1800000000, 0);
+  reported.writeUInt32LE(534567, 4);
+  const modifier = Buffer.from(data);
+  modifier[1] = 2;
+  const unrelated = Buffer.from(data);
+  unrelated[15] = 0x80;
+  const empty = Buffer.alloc(16);
+  empty[0] = 1;
+  const result = inspectSu68KeyboardReports(pcap([
+    reported, ...identity(), packet({ endpoint: 0x82, data, address: 3 }),
+    packet({ endpoint: 0x82, data, complete: false }), packet({ endpoint: 0x84, data }),
+    packet({ endpoint: 0x82 }), reported, packet({ endpoint: 0x82, data: modifier }),
+    packet({ endpoint: 0x82, data: unrelated }), packet({ endpoint: 0x82, data: empty }),
+  ]), [0x04, 0x06, 0x22]);
+  assert.deepEqual(result.reports, [
+    { frame: 8, timestampUs: 1800000000534567, pressed: [4, 6, 0x22], otherKeysActive: false },
+    { frame: 9, timestampUs: 0, pressed: [4, 6, 0x22], otherKeysActive: true },
+    { frame: 10, timestampUs: 0, pressed: [4, 6, 0x22], otherKeysActive: true },
+    { frame: 11, timestampUs: 0, pressed: [], otherKeysActive: false },
+  ]);
+  assert.deepEqual(result.invalid, []);
+});
+
+test('withholds malformed, failed and truncated keyboard completions', () => {
+  const data = Buffer.from('01000100000000000000000000000000', 'hex');
+  const truncated = packet({ endpoint: 0x82, data }).subarray(0, -1);
+  truncated.writeUInt32LE(truncated.length - 16, 8);
+  const badTime = packet({ endpoint: 0x82, data });
+  badTime.writeUInt32LE(1_000_000, 4);
+  const trace = pcap([...identity(), packet({ endpoint: 0x82, data, status: 0xc0000011 }), truncated,
+    packet({ endpoint: 0x82, data: data.subarray(0, -1) }), packet({ endpoint: 0x82, data: Buffer.alloc(16) }), badTime]);
+  const result = inspectSu68KeyboardReports(trace, [4]);
+  assert.deepEqual(result.reports, []);
+  assert.deepEqual(result.invalid, [
+    { frame: 3, timestampUs: 0, status: 0xc0000011 }, { frame: 4, timestampUs: 0, status: 0 },
+    { frame: 5, timestampUs: 0, status: 0 }, { frame: 6, timestampUs: 0, status: 0 },
+    { frame: 7, timestampUs: null, status: 0 },
+  ]);
+  for (const usages of [[], [3], [116], [4, 4], [4.5]]) {
+    assert.throws(() => inspectSu68KeyboardReports(trace, usages), /distinct keyboard usage/);
+  }
+  assert.throws(() => inspectSu68KeyboardReports(pcap([packet({ endpoint: 0x82, data })]), [4]), /unambiguous/);
 });
 
 test('rejects false, ambiguous, and truncated attribution', () => {
