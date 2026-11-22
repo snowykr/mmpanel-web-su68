@@ -845,7 +845,7 @@ A fresh independent read in `su68-wasd-ws-recovery-20261122T180728302Z/trace.pca
 
 A second WASD capture, `su68-wasd-ws-20261122T180850908Z/trace.pcap` (SHA-256 prefix `8b2680eb1e9eebe4c`), independently returned the same `c9` variant at 9819, 2.012 s after `08 03 09` at 9817/9818, with no intervening read. It is therefore not an Off-only distinction or evidence of a specific command outcome on its own.
 
-Studio now waits for one of the exact observed mode statuses before starting `0x13` readback, for at most 6.5 seconds. The `c9` variant is accepted only for WASD DKS and Off, where it was observed; SNAP still requires the first shape. Neither status replaces the full-page comparison; unexpected or missing status stops without retry or automatic restoration. The delayed status replayed against complete pages in 1280 × 720 Chromium for WASD and Off. Each operation reported success and closed the mock HID handle. This software verification did not send hardware writes.
+Studio now waits for one of the two exact observed mode statuses before starting `0x13` readback, for at most 6.5 seconds. Neither status identifies the selected mode or replaces the full-page comparison; unexpected or missing status stops without retry or automatic restoration. The delayed status replayed against complete pages in 1280 × 720 Chromium for WASD and Off. Each operation reported success and closed the mock HID handle. This software verification did not send hardware writes.
 
 #### Physical A/D overlap
 
@@ -875,6 +875,14 @@ The subsequent form-driven test `su68-wasd-ws-form-20261122T181338389Z/trace.pca
 | S first, W released first | `S → W+S → S → ∅ → W → ∅` (14737–14749) | W started after 0.373 ms and lasted 20.125 ms. |
 
 The only settings OUTs were Programming 3 at 4911, WASD at 9817, Off at 16363, and Programming 1 at 21271, each with a matched status-zero completion. Final `DEV_INIT` at 21273, three Programming pages at 21281/22885/24489, and both lighting pages at 26093/26169 all matched the original fixture. This verifies the tested W/S WASD DKS sequences, not W/S in SNAP, other release orders, magnetic coordinate mapping, or retention after reconnect.
+
+#### Physical W/S overlap in A/D SNAP
+
+`su68-wasd-snap-ws-form-20261122T182107509Z/trace.pcap` (SHA-256 `3b23b03f34c18c6e343e10cc0ce050353792a4f7dfb3f423dd827abfff96818d`) sent `08 03 0b` at 9817 after confirming Programming 3 and the complete Off scene. The status-zero OUT completion was 9818; frame 9819 decoded to `00 c8 00 c9 00 00 00 00 ff 00 00 00 ff 00 ff 00 00 00 00 00`. The old matcher rejected this exact status for SNAP and stopped before any further command. No SNAP report was retried. The independent `su68-snap-ws-confirmed-state-20261122T182143338Z/trace.pcap` (SHA-256 `d53e12a43b4f883426cac5ce1fc4b988ccd3c27c05a2b9d13ec7fd2a68866ae2`) confirmed that only page `0x13` bytes 1992 and 2120 changed from `00` to `05`, as in the earlier A/D SNAP trial. This establishes the second status shape for all three measured mode selectors.
+
+After verifying the entire SNAP scene, the operator held W and S in both orders, releasing the second key first. Frames 4911/4913/4915/4917 recorded `W → W+S → W → ∅`; 4919/4921/4923/4925 recorded `S → W+S → S → ∅`. There were no retrigger pulses between the last releases and the inverse, nor any `MI_03` interrupt packets. Thus W/S remained ordinary overlap in this A/D SNAP scene, unlike the measured WASD DKS behavior. Off at 6539 and returning to Programming 1 at 11447 were the only settings reports in the second capture. Final reads at 11449/11457/13061/14665/16269/16345 restored the original `DEV_INIT`, all three Programming pages, and both lighting pages byte-for-byte.
+
+At 1280 × 720, rebuilt Studio accepted the `c9` status in a mock-HID replay of these full SNAP and Off images. The visible **SNAP** button sent exactly one `08 03 0b`, reported confirmation after the final `0x13` read, and closed the handle. The real SU68 trial above used the native Windows probe, not the browser replay.
 
 ### Combo page baseline
 
