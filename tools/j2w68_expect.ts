@@ -85,7 +85,7 @@ function recordWithoutWords(page: Uint8Array, offset: number) {
 function requireFactoryRecord(page: Uint8Array, row: number, col: number, what: string) {
   const offset = j2w68KeyRecordOffset(row, col);
   if (!sameBytes(recordWithoutWords(page, offset), j2w68FactoryKeyRecord(row, col))) {
-    throw new RangeError(`${what} was only measured on a factory-default record`);
+    throw new RangeError(`${what} was only measured on a default record`);
   }
   return offset;
 }

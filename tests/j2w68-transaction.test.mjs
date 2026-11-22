@@ -167,7 +167,7 @@ test('Programming: DKS on layer 3 stores the pair and interval; a remap over it 
   const record = 8 + 64 * 5;
   assert.deepEqual([dks.after.images.p3[record], dks.after.images.p3[record + 53], dks.after.images.p3[record + 54]], [4, 4, 2]);
   await assert.rejects(write(fake, { kind: 'key-remap', layer: 2, row: 0, col: 5, desRow: 3, desCol: 1 }, dks.after.images.p3),
-    /factory-default record/);
+    /measured on a default record/);
   assert.equal(fake.log.writes.length, 1);
 });
 

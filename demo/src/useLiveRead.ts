@@ -2,22 +2,23 @@ import { useEffect, useRef, useState } from 'react';
 import {
   activateOwnedSu68MagneticBank, applyOwnedSu68Edit, applyOwnedSu68MagneticBatch, readOwnedSu68Info,
   readOwnedSu68Layer1Macro, readOwnedSu68Page, readOwnedSu68PageCrcs, readOwnedSu68Scene, readOwnedSu68Session,
-  saveOwnedSu68, Su68BatchEditError, writeOwnedSu68, writeOwnedSu68Steps,
+  saveOwnedSu68, Su68BatchEditError, writeOwnedSu68,
   type J2w68ImageKey, type J2w68SaveRequest, type J2w68WriteRequest, type LiveHid, type MagneticRecord, type Su68BatchChange,
 } from './liveReadSession';
 import {
-  adoptScene, adoptSnapshot, afterFailure, afterMagneticEdit, afterSave, afterWrite, emptyLiveState,
-  hidDisconnected, markUnsaved, ramOnlyNote, saveBase, sessionDisconnected, writeBase, type LiveNote, type LiveState,
+  adoptScene, adoptSnapshot, afterBatch, afterBatchFailure, afterFailure, afterMagneticEdit, afterSave, afterWrite,
+  disconnectedNote, emptyLiveState, hidDisconnected, ramOnlyNote, saveBase, savedFamilyOf, sessionDisconnected,
+  unsavedFamilyOf, writeBase, type InFlightTask, type LiveNote, type LiveState,
 } from './liveState';
 import { lightPageSelector, readCounterStrakeMode, readProgrammingBindings } from '../../tools/encode_j2w68_remap';
 import { j2w68ComboPageSelector, readJ2w68ComboBaseline, readJ2w68DeviceConfig, readJ2w68MacroDescriptor } from '../../tools/decode_j2w68';
 import { j2w68BankKey, j2w68WriteTarget } from '../../tools/j2w68_transaction';
+import { afterCounterStrafe, planCounterStrafe, runCounterStrafe, type CounterStrafeOutcome } from './liveCounterStrafe';
 import type { J2w68CounterStrafeMode } from '../../tools/j2w68_frames';
 import type { J2w68Bank } from '../../tools/read_j2w68';
 
 export { ramOnlyNote };
 const traceLimit = 120;
-const disconnectedNote = 'The keyboard disconnected. Unsaved RAM edits on it are gone; read it again.';
 function hex(wire: Uint8Array) {
   return Array.from(wire, value => value.toString(16).padStart(2, '0')).join(' ');
 }
@@ -50,7 +51,6 @@ function message(failure: unknown) {
   return failure instanceof Error ? failure.message : String(failure);
 }
 
-const counterStrafeLabels: Record<J2w68CounterStrafeMode, string> = { off: 'Counter-strafe off', wasdDks: 'Counter-strafe WASD DKS', snap: 'Counter-strafe SNAP' };
 
 export function useLiveRead() {
   const [status, setStatus] = useState<'idle' | 'reading' | 'ready' | 'error'>('idle');
@@ -65,6 +65,8 @@ export function useLiveRead() {
   const [batch, setBatch] = useState<BatchResult | null>(null);
   const liveRef = useRef<LiveState>(emptyLiveState);
   const active = useRef<AbortController | null>(null);
+  // The write or save in progress, so the UI Disconnect can list it as "outcome unknown".
+  const inFlight = useRef<InFlightTask | null>(null);
   const mounted = useRef(true);
   // Every transition goes through the pure module; the ref lets a task read the
   // state it started from without waiting for a render.
@@ -101,47 +103,52 @@ export function useLiveRead() {
   // The disconnect notice has done its job once the keyboard has been read again.
   const clearDisconnectedNote = () => setWriteNote(note => note?.text === disconnectedNote ? null : note);
 
-  // One device task at a time. `done` runs only for a mounted, unaborted task.
+  // One device task at a time. `done` and `failed` run only for a mounted task
+  // whose device has not disconnected (and no UI Disconnect happened) since it
+  // started; otherwise the outcome is dropped and the disconnect notice stays.
   async function task<T>(work: (hid: LiveHid, signal: AbortSignal) => Promise<T>, done: (value: T) => void,
-    failed?: (failure: unknown) => string | void) {
+    failed?: (failure: unknown) => string | void, flight: InFlightTask | null = null) {
     if (active.current) return;
     const controller = new AbortController();
     active.current = controller;
+    inFlight.current = flight;
+    const generation = liveRef.current.generation;
+    const current = () => mounted.current && liveRef.current.generation === generation;
     setStatus('reading');
     setError(null);
     const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
+    let failedNow = false;
     try {
       if (!hid) throw new Error('Use desktop Chromium on HTTPS or localhost.');
       const value = await work(hid, controller.signal);
       controller.signal.throwIfAborted();
-      if (mounted.current) {
-        done(value);
-        setStatus(liveRef.current.snapshot ? 'ready' : 'idle');
-      }
+      if (current()) done(value);
     } catch (failure) {
-      if (mounted.current) {
+      if (current()) {
+        failedNow = true;
         const replaced = failed?.(failure);
         setError(replaced ?? message(failure));
-        setStatus(liveRef.current.snapshot ? 'ready' : 'error');
       }
     } finally {
-      active.current = null;
+      if (active.current === controller) { active.current = null; inFlight.current = null; }
+      if (mounted.current) setStatus(liveRef.current.snapshot ? 'ready' : failedNow ? 'error' : 'idle');
     }
   }
 
   function disconnect() {
+    const flight = active.current ? inFlight.current : null;
     active.current?.abort(new DOMException('Session disconnected', 'AbortError'));
-    setLive(sessionDisconnected);
+    active.current = null;
+    inFlight.current = null;
+    setLive(state => sessionDisconnected(state, flight));
     setBatch(current => current?.failure ? current : null);
     setFirmware(null);
     setPageCrcs(null);
     setPage(null);
     setWriteNote(null);
     setTrace([]);
-    if (!active.current) {
-      setError(null);
-      setStatus('idle');
-    }
+    setError(null);
+    setStatus('idle');
   }
 
   function read() {
@@ -177,40 +184,28 @@ export function useLiveRead() {
         setLive(state => { const next = afterFailure(state, failure, label, target.reads); error = next.error; return next.state; });
         return error;
       },
+      { families: [unsavedFamilyOf(request)].filter(f => f !== null), label, owner },
     );
   }
 
-  // Counter-strafe: select layer 3 (if needed) with the shown DEV_INIT as base,
-  // then the mode frame with the shown page 0x13 as base, on one handle.
+  // Counter-strafe: planned from the shown images before any I/O (liveCounterStrafe.ts).
   function writeCounterStrafe(mode: J2w68CounterStrafeMode) {
-    const owner = bound();
-    const images = liveRef.current.scene?.images;
-    if (!owner || !images?.dev || !images.p3) { setError('Read Programming layers before a counter-strafe change. No settings frame was sent.'); return; }
-    const steps: { request: J2w68WriteRequest; base: Uint8Array; label: string }[] = [];
-    if (images.dev[2] !== 2) steps.push({ request: { kind: 'dev', field: 'keyLayer', value: 2 }, base: images.dev, label: 'Select Programming layer 3' });
-    steps.push({ request: { kind: 'counter-strafe', mode }, base: images.p3, label: counterStrafeLabels[mode] });
-    const reads = (['dev', 'p3'] as const);
+    const plan = planCounterStrafe(liveRef.current, mode);
+    if (plan.kind === 'refused') { setError(plan.error); return; }
     setWriteNote(null);
+    if (plan.kind === 'nothing') { setWriteNote(plan.note); return; }
+    let outcome: CounterStrafeOutcome | undefined;
+    const settle = (value: CounterStrafeOutcome) => {
+      let note: LiveNote | undefined;
+      setLive(state => { const next = afterCounterStrafe(state, plan, value); note = next.note; return next.state; });
+      return note!;
+    };
     return task(
-      (hid, signal) => writeOwnedSu68Steps(hid, signal, steps, owner, { trace: record }),
-      ({ results, failure }) => {
-        let note: LiveNote | undefined;
-        setLive(state => {
-          let next = state;
-          results.forEach((result, i) => {
-            const outcome = afterWrite(next, steps[i].request, result, steps[i].label, j2w68WriteTarget(steps[i].request).reads);
-            next = outcome.state;
-            note = outcome.note;
-          });
-          if (failure !== undefined || results.length < steps.length && results.at(-1)?.outcome !== 'unconfirmed') {
-            const outcome = afterFailure(next, failure ?? new Error('The sequence stopped early.'), counterStrafeLabels[mode], reads);
-            next = outcome.state;
-            note = { tone: 'alert', text: outcome.error };
-          }
-          return next;
-        });
-        setWriteNote(note ?? null);
-      },
+      async (hid, signal) => (outcome = await runCounterStrafe(hid, signal, plan, { trace: record })),
+      value => setWriteNote(settle(value)),
+      // An abort or another failure after the steps ran still reports every step.
+      failure => { setWriteNote(settle({ results: outcome?.results ?? [], failure })); return ''; },
+      { families: plan.families, label: `Counter-strafe ${mode}`, owner: plan.owner },
     );
   }
 
@@ -236,6 +231,7 @@ export function useLiveRead() {
         setLive(state => { const next = afterFailure(state, failure, label, reads); error = next.error; return next.state; });
         return error;
       },
+      { families: [savedFamilyOf(request)], label, owner },
     );
   }
 
@@ -257,6 +253,7 @@ export function useLiveRead() {
         setLive(state => { const next = afterFailure(state, failure, `The ${where} edit`, reads); error = next.error; return next.state; });
         return error;
       },
+      { families: [j2w68BankKey(baseline.bank - 1)], label: where, owner: baseline },
     );
   }
 
@@ -268,27 +265,21 @@ export function useLiveRead() {
     setBatch(null);
     setLive(state => ({ ...state, previous: null }));
     setWriteNote(null);
-    const family = j2w68BankKey(baseline.bank - 1);
     const label = `Batch ${field} ${value} on M${baseline.bank}`;
     return task(
       (hid, signal) => applyOwnedSu68MagneticBatch(hid, baseline, positions, change, signal, { trace: record }),
       result => {
-        setLive(state => {
-          const next = adoptSnapshot(state, result.snapshot);
-          return result.applied.length ? { ...next, unsaved: markUnsaved(next.unsaved, family, `${label} (${result.applied.length} record(s))`) } : next;
-        });
+        setLive(state => afterBatch(state, result, label, baseline.bank).state);
         setBatch({ ...change, applied: result.applied.length, skipped: result.skipped, failure: null });
         if (result.applied.length) setWriteNote({ tone: 'status', text: `Batch on M${baseline.bank}: ${result.applied.length} record(s) verified. ${ramOnlyNote}` });
       },
       failure => {
-        if (failure instanceof Su68BatchEditError) {
-          setBatch({ ...change, applied: failure.applied.length, skipped: failure.skipped, failure });
-          if (failure.applied.length) {
-            setLive(state => ({ ...state, unsaved: markUnsaved(state.unsaved, family, `${label} (${failure.applied.length} record(s), then stopped)`) }));
-          }
-        }
-        setLive(state => afterFailure(state, failure, label, ['dev', 'm1', 'm2', 'm3']).state);
+        if (failure instanceof Su68BatchEditError) setBatch({ ...change, applied: failure.applied.length, skipped: failure.skipped, failure });
+        let error: string | undefined;
+        setLive(state => { const next = afterBatchFailure(state, failure, label, baseline.bank); error = next.error; return next.state; });
+        return failure instanceof Su68BatchEditError ? undefined : error;
       },
+      { families: [j2w68BankKey(baseline.bank - 1)], label, owner: baseline },
     );
   }
 
@@ -318,6 +309,7 @@ export function useLiveRead() {
         setLive(state => { const next = afterFailure(state, failure, label, reads); error = next.error; return next.state; });
         return error;
       },
+      { families: ['driver'], label, owner: baseline },
     );
   }
 

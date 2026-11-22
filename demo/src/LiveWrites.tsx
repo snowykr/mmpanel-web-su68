@@ -97,7 +97,7 @@ function ProgrammingPanel({ busy, scene, onReadScene, onWrite, onWriteCounterStr
   const strafeBlocked = busy || !dev || !layer3 || strafe === null;
   return (
     <Section title="Programming (active layer)">
-      <p className="muted">KEY writes act on the active Programming layer only, are built from its fresh complete 4,808-byte page and verified against the exact expected page. The source key is shown with its zero-based matrix row and column; destination and stored rows are one-based, destination columns zero-based. Set writes were measured only on a factory-default record, so reset a changed key first. {ramOnlyNote} Use "Save Programming layer" above; the save requires that layer to be active.</p>
+      <p className="muted">KEY writes act on the active Programming layer only, are built from its fresh complete 4,808-byte page and verified against the exact expected page. The source key is shown with its zero-based matrix row and column; destination and stored rows are one-based, destination columns zero-based. Set writes were measured only on a default record (the state found on this keyboard), so reset a changed key first. {ramOnlyNote} Use "Save Programming layer" above; the save requires that layer to be active.</p>
       <div className="button-row">
         <button className="quiet" type="button" disabled={busy} onClick={() => onReadScene(['dev', 'p1', 'p2', 'p3'])}>Read Programming layers</button>
         {[0, 1, 2].filter(layer => dev && layer !== active).map(layer => (
@@ -114,13 +114,13 @@ function ProgrammingPanel({ busy, scene, onReadScene, onWrite, onWriteCounterStr
         options={su68Matrix.map((entry, i) => [i, `${entry.label} (row ${entry.row}, column ${entry.column})`] as const)}
         onChange={setPosition} />
       {record && <p className="muted" role="status">
-        {target} on {layerName}: {modeNames[record.mode] ?? `mode ${record.mode}`}{isDefault ? ' (factory default)' : ''}.
+        {target} on {layerName}: {modeNames[record.mode] ?? `mode ${record.mode}`}{isDefault ? ' (default record)' : ''}.
         {' '}Key target row {record.mod.keyRow} (one-based), column {record.mod.keyCol} (mod mode {record.mod.mode}).
         {' '}Stored DKS pair row {record.dks.keyRow} (one-based), column {record.dks.keyCol}, interval {record.dks.interval}.
         {' '}FN layer {record.layer.layerNum === 0xff ? 'none' : record.layer.layerNum}. Media index {record.media.index}, data {record.media.data}.
         {' '}Macro steps {record.prog.step}.
       </p>}
-      {record && !isDefault && <p className="status" role="status">This record is not the factory default; set writes are disabled until it is reset.</p>}
+      {record && !isDefault && <p className="status" role="status">This record is not the default record; set writes are disabled until it is reset.</p>}
       <div className="two-up">
         <SelectField label="Remap destination row" value={desRow} options={desRows} onChange={setDesRow} />
         <SelectField label="Remap destination column" value={desCol} options={desCols(desRow)} onChange={setDesCol} />
@@ -154,7 +154,7 @@ function ProgrammingPanel({ busy, scene, onReadScene, onWrite, onWriteCounterStr
         <button className="quiet" type="button" disabled={blocked || !resettable}
           onClick={() => key && onWrite({ kind: 'key-reset', ...key }, `Reset ${target}`)}>Reset key to default</button>
       </div>
-      <p className="muted">Reset restores the factory default record of this key (target, DKS pair, FN and media fields, macro counts); it does not restore a previous assignment. The six macro words are firmware addresses and are kept.</p>
+      <p className="muted">Reset restores the default record of this key (target, DKS pair, FN and media fields, macro counts); it does not restore a previous assignment. The six macro words are firmware addresses and are kept.</p>
       <p className="muted" role="status">{!layer3 || !dev ? 'Counter-strafe: read Programming layers first (DEV_INIT and page 0x13).'
         : strafe === null ? 'Counter-strafe markers on page 0x13 are not in a measured state; no counter-strafe write is offered.'
           : `Counter-strafe on page 0x13: ${{ off: 'off', wasdDks: 'WASD DKS', snap: 'A/D SNAP', mixed: 'WASD DKS with A/D SNAP' }[strafe]}.`}</p>

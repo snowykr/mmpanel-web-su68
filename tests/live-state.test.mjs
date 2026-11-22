@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import { bases } from './fixtures/j2w68-hardware.mjs';
 import { createFakeSu68 } from './fixtures/fake-su68-hid.mjs';
 import {
-  readOwnedSu68Scene, readOwnedSu68Session, saveOwnedSu68, writeOwnedSu68, applyOwnedSu68Edit,
+  readOwnedSu68Scene, readOwnedSu68Session, saveOwnedSu68, writeOwnedSu68, applyOwnedSu68Edit, applyOwnedSu68MagneticBatch,
 } from '../demo/src/liveReadSession.ts';
 import {
-  adoptScene, adoptSnapshot, afterFailure, afterMagneticEdit, afterSave, afterWrite, clearUnsaved, emptyLiveState,
-  hidDisconnected, markUnsaved, saveBase, sessionDisconnected, unsavedFamilyOf, writeBase,
+  adoptScene, adoptSnapshot, afterBatch, afterBatchFailure, afterFailure, afterMagneticEdit, afterSave, afterWrite,
+  applyIfCurrent, clearUnsaved, emptyLiveState, hidDisconnected, markUnsaved, saveBase, sessionDisconnected,
+  unsavedFamilyOf, writeBase,
 } from '../demo/src/liveState.ts';
 import { J2w68StaleError } from '../tools/j2w68_transaction.ts';
 
@@ -119,7 +120,7 @@ test('a HID disconnect of the bound device clears images, snapshot, restore hand
   let state = adoptSnapshot(emptyLiveState, await readOwnedSu68Session(hid, signal(), undefined, { bank: 1 }));
   state = { ...state, unsaved: markUnsaved([], 'm1', 'x'), previous: { record: state.snapshot.records[0], snapshot: state.snapshot } };
   assert.equal(hidDisconnected(state, disconnectEvent({})), state, 'another device');
-  assert.deepEqual(hidDisconnected(state, disconnectEvent(fake.device)), emptyLiveState);
+  assert.deepEqual(hidDisconnected(state, disconnectEvent(fake.device)), { ...emptyLiveState, generation: state.generation + 1 });
   // The UI's own Disconnect keeps the list: the keyboard still holds the RAM edits.
   const ui = sessionDisconnected(state);
   assert.equal(ui.snapshot, null);
@@ -131,7 +132,7 @@ test('a snapshot from another device starts a new unsaved list', async () => {
   const first = rig();
   const second = rig();
   let state = adoptSnapshot(emptyLiveState, await readOwnedSu68Session(first.hid, signal(), undefined, { bank: 1 }));
-  state = { ...state, unsaved: markUnsaved([], 'm1', 'x') };
+  state = { ...state, unsaved: markUnsaved([], 'm1', 'x'), unsavedDevice: state.snapshot };
   state = adoptSnapshot(state, await readOwnedSu68Session(second.hid, signal(), undefined, { bank: 1 }));
   assert.deepEqual(state.unsaved, []);
 });
@@ -142,4 +143,99 @@ test('the 08 f2 save base needs all five images', async () => {
   assert.deepEqual(saveBase(state, { kind: 'driver' }).missing, ['mc', 'mt']);
   state = adoptScene(state, await readOwnedSu68Scene(hid, signal(), ['mc', 'mt'], state.scene));
   assert.deepEqual(saveBase(state, { kind: 'driver' }).missing, []);
+});
+
+async function withUnsavedM1(r) {
+  let state = adoptSnapshot(emptyLiveState, await readOwnedSu68Session(r.hid, signal(), undefined, { bank: 1 }));
+  const record = state.snapshot.records.find(x => x.row === 2 && x.column === 1);
+  const edit = await applyOwnedSu68Edit(r.hid, state.snapshot, { ...record, fixedPress: 150 }, signal());
+  ({ state } = afterMagneticEdit(state, edit, 1, 'M1 row 2, column 1', false));
+  assert.deepEqual(state.unsaved.map(e => e.family), ['m1']);
+  return state;
+}
+
+test('UI Disconnect keeps the list bound to its device: a later HID disconnect of it clears the list', async () => {
+  const a = rig();
+  let state = sessionDisconnected(await withUnsavedM1(a));
+  assert.equal(state.scene, null);
+  assert.deepEqual(state.unsaved.map(e => e.family), ['m1']);
+  state = hidDisconnected(state, disconnectEvent(a.fake.device));
+  assert.deepEqual(state.unsaved, []);
+  assert.equal(state.unsavedDevice, null);
+});
+
+test('UI Disconnect, then reading a different keyboard (snapshot or scene) resets the list', async () => {
+  const a = rig();
+  const kept = sessionDisconnected(await withUnsavedM1(a));
+  const b = rig();
+  const viaSnapshot = adoptSnapshot(kept, await readOwnedSu68Session(b.hid, signal(), undefined, { bank: 1 }));
+  assert.deepEqual(viaSnapshot.unsaved, []);
+  const viaScene = adoptScene(kept, await readOwnedSu68Scene(b.hid, signal(), ['dev']));
+  assert.deepEqual(viaScene.unsaved, []);
+  // The same keyboard read again keeps it.
+  const same = adoptScene(kept, await readOwnedSu68Scene(a.hid, signal(), ['dev'], kept.unsavedDevice));
+  assert.deepEqual(same.unsaved.map(e => e.family), ['m1']);
+});
+
+test('a save of another keyboard cannot clear the list', async () => {
+  const a = rig();
+  const state = await withUnsavedM1(a);
+  const b = rig();
+  const other = adoptSnapshot(emptyLiveState, await readOwnedSu68Session(b.hid, signal(), undefined, { bank: 1 }));
+  const result = await saveOwnedSu68(b.hid, signal(), { kind: 'mag', bank: 0 }, { m1: other.snapshot.rawBank }, other.snapshot);
+  assert.equal(result.outcome, 'saved');
+  // The device gate alone: a confirmed save of keyboard B does not mark keyboard A's entry saved.
+  const after = afterSave(state, { kind: 'mag', bank: 0 }, { ...result, after: null }, 'Save M1', []);
+  assert.deepEqual(after.state.unsaved.map(e => e.family), ['m1']);
+  // Showing B's readback instead resets the list (it no longer describes the keyboard shown).
+  assert.deepEqual(afterSave(state, { kind: 'mag', bank: 0 }, result, 'Save M1', []).state.unsaved, []);
+});
+
+test('UI Disconnect while a write is in flight lists its family with an unknown outcome', async () => {
+  const a = rig();
+  const state = adoptSnapshot(emptyLiveState, await readOwnedSu68Session(a.hid, signal(), undefined, { bank: 1 }));
+  const next = sessionDisconnected(state, { families: ['m2'], label: 'M2 row 0, column 0', owner: state.snapshot });
+  assert.equal(next.generation, state.generation + 1);
+  assert.deepEqual(next.unsaved, [{ family: 'm2', changes: ['M2 row 0, column 0: outcome unknown (Disconnect was pressed while it was in progress; read the keyboard again)'] }]);
+  assert.equal(hidDisconnected(next, disconnectEvent(a.fake.device)).unsaved.length, 0);
+});
+
+test('a batch that finishes after a HID disconnect puts nothing back', async () => {
+  let n = 0;
+  const r = rig({ onWrite(logical) {
+    if (logical[1] === 0x31 && ++n === 2) setTimeout(() => r.hid.dispatchEvent(disconnectEvent(r.fake.device)), 0);
+    return undefined;
+  } });
+  let state = adoptSnapshot(emptyLiveState, await readOwnedSu68Session(r.hid, signal(), undefined, { bank: 1 }));
+  const generation = state.generation;
+  r.hid.addEventListener('disconnect', event => { state = hidDisconnected(state, event); });
+  const failure = await applyOwnedSu68MagneticBatch(r.hid, state.snapshot, [{ row: 2, column: 1 }, { row: 2, column: 2 }, { row: 2, column: 3 }],
+    { field: 'fixedPress', value: 150 }, signal()).then(() => null, error => error);
+  assert.ok(failure);
+  assert.equal(applyIfCurrent(state, generation, s => afterBatchFailure(s, failure, 'Batch', 1)), null);
+  assert.deepEqual(state.unsaved, []);
+  assert.equal(state.snapshot, null);
+});
+
+test('an unconfirmed DEV write drops the snapshot DEV_INIT too, and an all-skipped batch adopts nothing', async () => {
+  const r = rig({ onWrite(logical, f) {
+    if (logical[1] !== 0x02) return undefined;
+    f.pages[0x01].set(logical.subarray(2, 15), 0);
+    f.pages[0x01][9] ^= 1; // collateral
+    return [];
+  } });
+  let state = adoptSnapshot(emptyLiveState, await readOwnedSu68Session(r.hid, signal(), undefined, { bank: 1 }));
+  const request = { kind: 'dev', field: 'isWinLock', value: 1 };
+  const result = await writeOwnedSu68(r.hid, signal(), request, state.scene.images.dev, state.snapshot);
+  state = afterWrite(state, request, result, 'Win lock', ['dev']).state;
+  assert.equal(result.outcome, 'unconfirmed');
+  assert.equal(state.scene.images.dev, undefined);
+  assert.equal(state.snapshot.configuration, undefined, 'activation now needs a re-read');
+  const record = state.snapshot.records.find(x => x.row === 2 && x.column === 1);
+  const batch = await applyOwnedSu68MagneticBatch(r.hid, state.snapshot, [{ row: 2, column: 1 }], { field: 'fixedPress', value: record.fixedPress }, signal());
+  assert.equal(batch.applied.length, 0);
+  const after = afterBatch(state, batch, 'Batch', 1).state;
+  assert.equal(after, state);
+  assert.equal(after.scene.images.dev, undefined);
+  assert.deepEqual(saveBase(after, { kind: 'driver' }).missing.includes('dev'), true);
 });

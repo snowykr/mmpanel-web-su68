@@ -233,7 +233,7 @@ const capabilityRows = [
   ['Read M1/M2/M3 matrix', 'verified here'],
   ['Magnetic records', 'all seven raw fields of any record in M1, M2 or M3, active or not; verified against all three banks and DEV_INIT; save per bank'],
   ['Magnetic bank activation', 'any bank; one-field DEV write verified against DEV_INIT and all three banks'],
-  ['Programming', 'remap, DKS, FN (layer 1–2), media and single reset of any key on the active layer, on factory-default records; complete-page readback; save per layer'],
+  ['Programming', 'remap, DKS, FN (layer 1–2), media and single reset of any key on the active layer, on default records; complete-page readback; save per layer'],
   ['Counter-strafe', 'Off, WASD DKS and SNAP; verifies the full layer 3 page'],
   ['Lighting', 'all 18 LIGHT_CFG fields; backlight presets with their stored fields; EQ configuration (gains sent, not readable back); three measured MixCircle modes'],
   ['Device settings', 'Windows-key lock, wireless sleep, sleep delays, fast sleep, Fn/Alt swap, Combo flag; raw values, physical effects unverified'],

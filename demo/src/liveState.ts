@@ -3,11 +3,13 @@
 // each outcome. No device access, no React; useLiveRead.ts drives it.
 import {
   forgetLiveImages, isBoundLiveDevice, isSameLiveDevice, mergeLiveScene, sceneFromSnapshot, snapshotFromScene,
+  snapshotWithoutConfiguration,
   type J2w68ImageKey, type J2w68Images, type J2w68SaveRequest, type J2w68SaveResult, type J2w68WriteRequest,
   type J2w68WriteResult, type LiveScene, type LiveSnapshot, type MagneticRecord,
 } from './liveReadSession.ts';
 import { J2W68_DRIVER_SAVE_KEYS, J2w68FirmwareError, J2w68StaleError, j2w68BankKey, j2w68ProgrammingKey } from '../../tools/j2w68_transaction.ts';
 
+export const disconnectedNote = 'The keyboard disconnected. Unsaved RAM edits on it are gone; read it again.';
 export const ramOnlyNote = 'Applied (RAM only): lost on reconnect or power cycle until it is saved to the keyboard.';
 
 // One entry per table a save command persists.
@@ -26,9 +28,37 @@ export type LiveState = {
   scene: LiveScene | null;
   previous: { record: MagneticRecord; snapshot: LiveSnapshot } | null;
   unsaved: readonly UnsavedEntry[];
+  // Any object bound to the device the unsaved list belongs to (it outlives the
+  // images across the UI Disconnect); null while the list is empty.
+  unsavedDevice: object | null;
+  // Bumped when the bound device disconnects or the UI Disconnect is pressed.
+  // A task that started under another generation must not change anything.
+  generation: number;
 };
 
-export const emptyLiveState: LiveState = { snapshot: null, scene: null, previous: null, unsaved: [] };
+export const emptyLiveState: LiveState = { snapshot: null, scene: null, previous: null, unsaved: [], unsavedDevice: null, generation: 0 };
+
+// A task's outcome applies only if no disconnect happened since it started.
+export function isCurrent(state: LiveState, generation: number) {
+  return state.generation === generation;
+}
+
+// Something on the keyboard is now RAM-only: list it under its save family.
+export function recordUnsaved(state: LiveState, family: UnsavedFamily | null, change: string, owner: object): LiveState {
+  if (!family) return state;
+  const sameDevice = state.unsavedDevice === null || isSameLiveDevice(state.unsavedDevice, owner);
+  return {
+    ...state,
+    unsaved: markUnsaved(sameDevice ? state.unsaved : [], family, change),
+    unsavedDevice: sameDevice && state.unsavedDevice ? state.unsavedDevice : owner,
+  };
+}
+
+// Images of another device: the list of this device's unsaved edits no longer applies to what is shown.
+function resetUnsavedForDevice(state: LiveState, owner: object): LiveState {
+  if (state.unsavedDevice === null || isSameLiveDevice(state.unsavedDevice, owner)) return state;
+  return { ...state, unsaved: [], unsavedDevice: null };
+}
 
 // The table a verified write leaves unsaved; AirRate saves itself.
 export function unsavedFamilyOf(request: J2w68WriteRequest): UnsavedFamily | null {
@@ -63,7 +93,8 @@ export function clearUnsaved(list: readonly UnsavedEntry[], family: UnsavedFamil
 
 // Newer images of the same device replace older ones; the bank snapshot follows
 // its bank (and its DEV_INIT) when the readback covers it.
-export function adoptScene(state: LiveState, next: LiveScene): LiveState {
+export function adoptScene(current: LiveState, next: LiveScene): LiveState {
+  const state = resetUnsavedForDevice(current, next);
   const scene = mergeLiveScene(state.scene, next);
   let snapshot = state.snapshot;
   if (snapshot) {
@@ -76,13 +107,13 @@ export function adoptScene(state: LiveState, next: LiveScene): LiveState {
   return { ...state, scene, snapshot };
 }
 
-export function adoptSnapshot(state: LiveState, snapshot: LiveSnapshot): LiveState {
+export function adoptSnapshot(current: LiveState, snapshot: LiveSnapshot): LiveState {
   // A snapshot of another device starts over, including the unsaved list.
+  const state = resetUnsavedForDevice(current, snapshot);
   const sameDevice = !state.scene || isSameLiveDevice(state.scene, snapshot);
   return {
-    snapshot, previous: null,
+    ...state, snapshot, previous: null,
     scene: mergeLiveScene(sameDevice ? state.scene : null, sceneFromSnapshot(snapshot)),
-    unsaved: sameDevice ? state.unsaved : [],
   };
 }
 
@@ -90,22 +121,36 @@ export function adoptSnapshot(state: LiveState, snapshot: LiveSnapshot): LiveSta
 // they can no longer serve as a base until they are read again.
 export function forget(state: LiveState, keys: readonly J2w68ImageKey[]): LiveState {
   const snapshotLost = state.snapshot !== null && keys.includes(j2w68BankKey(state.snapshot.bank - 1));
+  // The snapshot's DEV_INIT is a shown image too: drop it with the scene's.
+  let snapshot = snapshotLost ? null : state.snapshot;
+  if (snapshot?.configuration && keys.includes('dev')) snapshot = snapshotWithoutConfiguration(snapshot);
   return {
     ...state,
     scene: forgetLiveImages(state.scene, keys),
-    snapshot: snapshotLost ? null : state.snapshot,
-    previous: snapshotLost ? null : state.previous,
+    snapshot,
+    previous: snapshot === state.snapshot ? state.previous : null,
   };
 }
 
-// The keyboard re-enumerated or was unplugged: its RAM edits are gone.
+// The keyboard re-enumerated or was unplugged: its RAM edits are gone, whether
+// or not any image of it is still shown.
 export function hidDisconnected(state: LiveState, event: Event): LiveState {
-  return isBoundLiveDevice(state.scene, event) || isBoundLiveDevice(state.snapshot, event) ? emptyLiveState : state;
+  const bound = isBoundLiveDevice(state.scene, event) || isBoundLiveDevice(state.snapshot, event) ||
+    isBoundLiveDevice(state.unsavedDevice, event);
+  return bound ? { ...emptyLiveState, generation: state.generation + 1 } : state;
 }
 
+// A write or save in progress when the UI Disconnect was pressed: its result
+// callback will not run, so its families are listed with an unknown outcome.
+export type InFlightTask = { families: readonly UnsavedFamily[]; label: string; owner: object };
+
 // The UI's own Disconnect: images go, but the keyboard still holds its RAM edits.
-export function sessionDisconnected(state: LiveState): LiveState {
-  return { ...emptyLiveState, unsaved: state.unsaved };
+export function sessionDisconnected(state: LiveState, inFlight: InFlightTask | null = null): LiveState {
+  let next: LiveState = { ...emptyLiveState, unsaved: state.unsaved, unsavedDevice: state.unsavedDevice, generation: state.generation + 1 };
+  for (const family of inFlight?.families ?? []) {
+    next = recordUnsaved(next, family, `${inFlight!.label}: outcome unknown (Disconnect was pressed while it was in progress; read the keyboard again)`, inFlight!.owner);
+  }
+  return next;
 }
 
 // The shown image a write is verified against.
@@ -149,7 +194,7 @@ export function afterWrite(
     };
   }
   let next = result.after ? adoptScene(state, result.after) : state;
-  if (result.persistence !== 'self-saved') next = { ...next, unsaved: markUnsaved(next.unsaved, unsavedFamilyOf(request), label) };
+  if (result.persistence !== 'self-saved') next = recordUnsaved(next, unsavedFamilyOf(request), label, result.before);
   if (result.outcome === 'sent-unverifiable') {
     return { state: next, note: { tone: 'alert', text: `${label}: sent once, but no readable field can confirm it. The readback is unchanged as expected; EQ gains cannot be read back or restored. ${ramOnlyNote}` } };
   }
@@ -184,7 +229,11 @@ export function afterSave(state: LiveState, request: J2w68SaveRequest, result: J
     ? ' 08 f2 carries no token, so the result rests on SAVE_END alone.'
     : result.restsOnSaveEnd ? ' The content and token are unchanged, so the result rests on SAVE_END alone.' : '';
   if (result.outcome === 'saved') {
-    next = { ...next, unsaved: clearUnsaved(next.unsaved, savedFamilyOf(request)) };
+    // Only entries of the device that was saved; an empty list stays empty.
+    if (next.unsavedDevice && isSameLiveDevice(next.unsavedDevice, result.before)) {
+      const unsaved = clearUnsaved(next.unsaved, savedFamilyOf(request));
+      next = { ...next, unsaved, unsavedDevice: unsaved.length ? next.unsavedDevice : null };
+    }
     return { state: next, note: { tone: 'status', text: `${label}: saved to keyboard (SAVE_END received, readback as expected).${token}${basis}` } };
   }
   return { state: next, note: { tone: 'alert', text: `${label}: the keyboard did not answer with SAVE_END in time, so persistence is unknown. The save was not resent; the readback was otherwise as expected.${token}` } };
@@ -206,9 +255,30 @@ export function afterMagneticEdit(state: LiveState, outcome: {
     };
   }
   let next = result.after ? adoptScene(state, result.after) : state;
-  next = {
-    ...next, snapshot, previous: restoring ? null : { record: original, snapshot },
-    unsaved: markUnsaved(next.unsaved, j2w68BankKey(bank - 1), where),
-  };
+  next = recordUnsaved({ ...next, snapshot, previous: restoring ? null : { record: original, snapshot } },
+    j2w68BankKey(bank - 1), where, result.before);
   return { state: next, note: { tone: 'status', text: `${where}: verified against all three banks and DEV_INIT. ${ramOnlyNote}` } };
+}
+
+// Run a task's transition only if no disconnect happened since it started.
+export function applyIfCurrent<T extends { state: LiveState }>(state: LiveState, generation: number, transition: (state: LiveState) => T): T | null {
+  return isCurrent(state, generation) ? transition(state) : null;
+}
+
+// A finished magnetic batch. A batch in which every record was skipped changed
+// nothing and adopts nothing (its snapshot is the possibly older baseline).
+export function afterBatch(state: LiveState, result: { snapshot: LiveSnapshot; applied: readonly unknown[] }, label: string, bank: number) {
+  if (result.applied.length === 0) return { state };
+  const next = adoptSnapshot(state, result.snapshot);
+  return { state: recordUnsaved(next, j2w68BankKey(bank - 1), `${label} (${result.applied.length} record(s))`, result.snapshot) };
+}
+
+// A batch that stopped: verified records stay RAM-only edits; the rest is forgotten.
+export function afterBatchFailure(state: LiveState, failure: unknown, label: string, bank: number) {
+  let next = state;
+  const stopped = failure as { applied?: readonly unknown[]; baseline?: object };
+  if (stopped?.applied?.length && stopped.baseline) {
+    next = recordUnsaved(next, j2w68BankKey(bank - 1), `${label} (${stopped.applied.length} record(s), then stopped)`, stopped.baseline);
+  }
+  return afterFailure(next, failure, label, ['dev', 'm1', 'm2', 'm3']);
 }

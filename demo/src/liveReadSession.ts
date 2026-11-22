@@ -242,6 +242,14 @@ export function snapshotFromScene(scene: LiveScene, bank: J2w68Bank): LiveSnapsh
   return device ? bind(snapshot, device) : snapshot;
 }
 
+// The same snapshot without its DEV_INIT (after that image became untrustworthy).
+export function snapshotWithoutConfiguration(snapshot: LiveSnapshot): LiveSnapshot {
+  const { configuration: _configuration, ...rest } = snapshot;
+  const copy: LiveSnapshot = rest;
+  const device = boundDevices.get(snapshot);
+  return device ? bind(copy, device) : copy;
+}
+
 // The images of a bank snapshot, so other panels can use the DEV_INIT it read.
 export function sceneFromSnapshot(snapshot: LiveSnapshot): LiveScene {
   const key = j2w68BankKey(snapshot.bank - 1);
