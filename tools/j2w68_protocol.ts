@@ -1,0 +1,520 @@
+// Pure J2W68 protocol dictionary, wire-structure decoders and status-frame
+// classifiers. This module never opens a device or sends a report.
+//
+// Names follow the MMPanel 5.4.1.0 metadata (namespace MMPanel.Keyboard.J2W68),
+// including its spelling (PROG_SINGE_SET, MEIDA_BYTE, buttom). Only commands
+// that were actually used on firmware 1.5.7 are listed in the command tables;
+// destructive commands are listed separately so guards can refuse them.
+
+// Logical byte 0 of a 20-byte settings report (after unmasking).
+export const J2W68_HEAD = {
+  HAND: 0x04,
+  MASTER_PROC: 0x08,
+  DEV_INFO: 0x10,
+} as const;
+
+// Logical byte 1 after MASTER_PROC.
+export const J2W68_MASTER_CMD = {
+  DRIVER_INIT: 0x00, // the `08 00 <INIT_CMD>` page-read family
+  DEV: 0x02,
+  KEY: 0x03,
+  KEY_SEQ: 0x04,
+  MB: 0x05,
+  CBK: 0x0d,
+  G24_SET: 0x0f,
+  LIGHT_CFG: 0x11,
+  MAG_CFG: 0x31,
+  KEY_M1_CRC: 0xc1,
+  KEY_M2_CRC: 0xc2,
+  KEY_M3_CRC: 0xc8,
+  MAG_CFG_M1_CRC: 0xc9,
+  MAG_CFG_M2_CRC: 0xca,
+  MAG_CFG_M3_CRC: 0xcb,
+  HOOK_OP: 0xe1,
+  HOOK_ED: 0xe2,
+  DRIVER_ED: 0xf2,
+  SAVE_END: 0xfe, // byte 1 of a device→host status frame
+} as const;
+
+// Never encoded by this repository. Guards reject these command bytes.
+export const J2W68_FORBIDDEN_MASTER_CMD = {
+  MAG_CAL: 0x30,
+  MAG_MODEL: 0x33,
+  FACTORY_RESET: 0xcc,
+  IAP_MODE: 0xdd,
+  LAG_TEST: 0xde,
+} as const;
+
+// Subtype 7 of KEY (APPLY_TO_ALL) and of MAG_CFG (the stock "Apply to all,
+// and restart" aggregate) is refused by the guards as well.
+export const J2W68_FORBIDDEN_SUBTYPE = 0x07;
+
+// Logical byte 2 of `08 00 xx` (read selectors). The *_CRC_INIT values are
+// read selectors and must not be confused with the MASTER_CMD save commands
+// that share some byte values (0xc1, 0xc2, 0xc8, 0xc9).
+export const J2W68_INIT_CMD = {
+  INIT_START: 0x00,
+  DEV_INIT: 0x01,
+  KEY_M1_INIT: 0x02,
+  KEY_M1_SEQ_INIT: 0x03,
+  KEY_M2_INIT: 0x04,
+  KEY_M2_SEQ_INIT: 0x05,
+  MB_INIT: 0x06,
+  MT_INIT: 0x07,
+  ME_INIT: 0x08,
+  MC_INIT: 0x09,
+  CBK_M1_INIT: 0x0d,
+  G24_INIT: 0x0f,
+  LIGHT_INIT: 0x11,
+  KEY_M3_INIT: 0x13,
+  KEY_M3_SEQ_INIT: 0x14,
+  MAG_CAL_INIT: 0x18,
+  MAG_CFG_M1_INIT: 0x19,
+  MAG_CFG_M2_INIT: 0x1a,
+  MAG_CFG_M3_INIT: 0x1b,
+  KEY_M1_CRC_INIT: 0xc1,
+  KEY_M2_CRC_INIT: 0xc2,
+  ME_CRC_INIT: 0xc5,
+  KEY_M3_CRC_INIT: 0xc6,
+  MAG_CFG_M1_CRC_INIT: 0xc7,
+  MAG_CFG_M2_CRC_INIT: 0xc8,
+  MAG_CFG_M3_CRC_INIT: 0xc9,
+} as const;
+
+// KEY (`08 03`) byte 2. APPLY_TO_ALL (7) and the bulk commands are omitted.
+export const J2W68_PROG_CMD = {
+  PROG_SINGE_SET: 0x01,
+  PROG_SINGE_RESET: 0x02,
+  WASD_DKS_SET_ON: 0x09,
+  WASD_DKS_SNAP_SET_OFF: 0x0a,
+  SNAP_TAB_SET_ON: 0x0b,
+} as const;
+
+// key_t.mode and KEY byte 8 (KEY_MODE).
+export const J2W68_KEY_MODE = {
+  MOD: 0,
+  PROG: 1,
+  MEDIA: 2,
+  FN: 3,
+  DKS: 4,
+  SNAP: 5,
+} as const;
+
+// MAG_CFG (`08 31`) byte 2. Only the single-key set was sent.
+export const J2W68_MAG_CFG_CMD = { SINGLE_SET: 0x01 } as const;
+
+// KEY_SEQ (`08 04`) byte 2. The vendor name of this value was not recovered.
+export const J2W68_SEQ_CMD = { SET: 0x01 } as const;
+
+// CBK (`08 0d`) byte 2. Import and clear commands were not sent.
+export const J2W68_CBK_CMD = {
+  CBK_TRIG_SET: 0x01,
+  CBK_CMD_SET: 0x02,
+  CBK_RESET: 0x03,
+} as const;
+
+// MB_MODE_CMD: backlight preset ids (page 0x06 byte 0 and MB byte 2).
+export const J2W68_MB_MODE = {
+  NONE: 0,
+  EQ: 1,
+  NORMALLY: 2,
+  BREATH: 3,
+  GRADIENT: 4,
+  STREAM: 5,
+  STAR: 6,
+  ROLL: 7,
+  RIPPLE: 8,
+  WIND: 9,
+  WAVE: 10,
+  LADDER: 11,
+  RAIN: 12,
+  ASSOCIATE: 13,
+  CROSS: 14,
+  BUMP: 15,
+  WV: 16,
+  ROTATION: 17,
+  BLINK: 18,
+  DONUT: 19,
+  LOVE: 20,
+  MOBA: 21,
+  FPS: 22,
+  HELIX: 23,
+  DARK: 254,
+} as const;
+
+export type J2w68MbLightName =
+  | 'normally' | 'breath' | 'gradient' | 'stream' | 'star' | 'roll' | 'ripple' | 'wind' | 'wave'
+  | 'ladder' | 'rain' | 'cross' | 'bump' | 'wv' | 'rotation' | 'blink' | 'donut' | 'love' | 'moba'
+  | 'fps' | 'helix';
+
+// The 21 mb_light records of page 0x06, in page order, with their MB ids.
+export const J2W68_MB_LIGHTS: readonly { readonly name: J2w68MbLightName; readonly mode: number }[] = [
+  { name: 'normally', mode: 2 }, { name: 'breath', mode: 3 }, { name: 'gradient', mode: 4 },
+  { name: 'stream', mode: 5 }, { name: 'star', mode: 6 }, { name: 'roll', mode: 7 },
+  { name: 'ripple', mode: 8 }, { name: 'wind', mode: 9 }, { name: 'wave', mode: 10 },
+  { name: 'ladder', mode: 11 }, { name: 'rain', mode: 12 }, { name: 'cross', mode: 14 },
+  { name: 'bump', mode: 15 }, { name: 'wv', mode: 16 }, { name: 'rotation', mode: 17 },
+  { name: 'blink', mode: 18 }, { name: 'donut', mode: 19 }, { name: 'love', mode: 20 },
+  { name: 'moba', mode: 21 }, { name: 'fps', mode: 22 }, { name: 'helix', mode: 23 },
+];
+
+// Logical field positions of the host→device frames (vendor *_INDEX enums).
+export const J2W68_DEV_INDEX = {
+  DEV_MODE: 2, TRANS_MODE: 3, KEY_LAYER: 4, PFM_MODE: 5, CBK_ACTIVED: 6, WIN_LOCK: 7,
+  WIRELESS_SLEEP: 8, SLEEP_DELAY: 9, FAST_SLEEP: 10, FAST_SLEEP_DELAY: 11, IS_FN_ALT_SWAP: 12,
+  MAG_CFG_LAYER: 13, DYN_SCAN: 14,
+} as const;
+
+export const J2W68_LIGHT_CFG_INDEX = {
+  BAOHE_R: 2, BAOHE_G: 3, BAOHE_B: 4, SW_BRIGHT: 5, DYN_BRIGHT: 6, BUTTOM_ACTIVED: 7, TOP_ACTIVED: 8,
+  ENTER_ACTIVED: 9, ENTER_UNIFY: 10, CIRCLE_ACTIVED: 11, CIRCLE_BRIGHT: 12, CIRCLE_SYNC_ACTIVED: 13,
+  PLATE_SYNC_ACTIVED: 14, MONITOR_ACTIVED: 15, MT_BREATH_SPEED: 16, MT_GRADIENT_SPEED: 17,
+  ME_ARGB_SPEED: 18, ME_SPREAD_SPEED: 19,
+} as const;
+
+export const J2W68_MB_INDEX = {
+  MODE: 2, DIR: 3, SPEED1: 4, SPEED2: 6, IS_CUSTOM_RGB: 8, R: 9, G: 10, B: 11,
+  // EQ form (MODE = 1). SPEED1/SPEED2 carry back_speed/spec_style.
+  EQ_MODE: 8, EQ_BUTTOM_MODE: 9, EQ_MAIN_GAIN: 10, EQ_SPEC_GAIN: 11,
+} as const;
+
+export const J2W68_KEY_PROG_INDEX = {
+  KEY_CMD_TYPE: 2, KEY_MEM: 3, KEY_ALL_STEP: 4, KEY_ROW: 6, KEY_COL: 7, KEY_MODE: 8, KEY_TYPE: 9,
+  DES_ROW: 10, DES_COL: 11, MODE: 16, KEY_DKS_INTERVAL: 17, KEY_DKS_INTERVAL_TO_ALL: 19,
+  KEY_STEP: 9, KEY_IS_ROLL: 11, KEY_IS_COMBO_MODE: 12, KEY_ROLL_DELAY: 13,
+  MEIDA_BYTE: 9, MEIDA_DATA: 10, MEIDA_UP_CLEAR: 11, LAYER_NUM: 9,
+} as const;
+
+export const J2W68_SEQ_INDEX = {
+  SEQ_CMD: 2, ALL_PACK_CNT: 3, CUR_PACK_NUM: 5, LAST_PACK_STEP: 7, KEY_COL: 8, KEY_ROW: 9,
+  ALL_STEP: 10, STEP_INTERVAL: 12, STEP_TYPE: 16, STEP_COL: 17, STEP_ROW: 18, STEP_STATUS: 19,
+} as const;
+
+export const J2W68_MAG_CFG_INDEX = {
+  MAG_CFG_CMD_TYPE: 2, MAG_CFG_KEY_LAYER: 3, MAG_CFG_KEY_ROW: 4, MAG_CFG_KEY_COL: 5, RT_ON: 6,
+  RT_HEAD_VALUE: 7, RT_DOWN_VALUE: 9, RT_UP_VALUE: 11, FIX_DOWN_VALUE: 13, FIX_UP_VALUE: 15,
+  FIX_DEAD_VALUE: 17,
+} as const;
+
+export const J2W68_CRC_INDEX = { CRC_LAYER: 2, CRC_VALUE: 3 } as const;
+export const J2W68_CBK_CFG_INDEX = { CBK_CMD: 2, CBK_NUM: 3, CBK_KEY_ACTIVED: 4, CBK_DATA: 5 } as const;
+export const J2W68_G24_INDEX = { G24_SPEED: 2 } as const;
+
+// KEY_M1/M2/M3_CRC by Programming layer index, MAG_CFG_M1/M2/M3_CRC by bank index.
+export const J2W68_KEY_CRC_IDS = [0xc1, 0xc2, 0xc8] as const;
+export const J2W68_MAG_CRC_IDS = [0xc9, 0xca, 0xcb] as const;
+
+export const J2W68_ROWS = 5;
+export const J2W68_COLUMNS = 15;
+
+// Complete page images as the generic INIT reader assembles them.
+export const J2W68_IMAGE_BYTES = {
+  DEV_INIT: 14,
+  PROGRAMMING: 4808,
+  MAG_BANK: 1052,
+  MB: 218,
+  LIGHT_CFG: 18,
+  CBK: 220,
+  G24: 5,
+} as const;
+
+function requireImage(bytes: Uint8Array, length: number, name: string) {
+  if (!(bytes instanceof Uint8Array) || bytes.length !== length) {
+    throw new RangeError(`${name} must be a complete ${length}-byte image`);
+  }
+  return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
+export function requireJ2w68KeyPosition(row: number, col: number) {
+  if (!Number.isInteger(row) || row < 0 || row >= J2W68_ROWS || !Number.isInteger(col) || col < 0 || col >= J2W68_COLUMNS) {
+    throw new RangeError('Invalid zero-based J2W68 key row or column');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Programming pages 0x02 / 0x04 / 0x13: full_key_prog_t.
+
+export const J2W68_KEY_RECORD_BYTES = 64;
+export const J2W68_PROGRAMMING_HEADER_BYTES = 8;
+
+// Offsets inside one 64-byte key_t.
+export const J2W68_KEY_FIELD = {
+  mode: 0, locked: 1,
+  mediaIndex: 2, mediaData: 3,
+  layerNum: 4, layerReserved: 5,
+  modType: 8, modKeyRow: 9, modKeyCol: 10, modMsButton: 11, modMsX: 12, modMsY: 14, modMsWheel: 16,
+  modMode: 17, modInterval: 18,
+  progStep: 20, progIsRoll: 22, progIsCombo: 23, progRollDelay: 24, progReserved: 26, progWords: 28,
+  dksType: 52, dksKeyRow: 53, dksKeyCol: 54, dksMsButton: 55, dksMsX: 56, dksMsY: 58, dksMsWheel: 60,
+  dksReserved: 61, dksInterval: 62,
+} as const;
+
+// prog_key_t ends with six u4 words. They are firmware RAM addresses of the
+// macro step arrays, saved and reloaded as plain bytes; never compare them.
+export const J2W68_MACRO_WORD_COUNT = 6;
+export const J2W68_MACRO_WORD_BYTES = J2W68_MACRO_WORD_COUNT * 4;
+
+export function j2w68KeyRecordOffset(row: number, col: number) {
+  requireJ2w68KeyPosition(row, col);
+  return J2W68_PROGRAMMING_HEADER_BYTES + J2W68_KEY_RECORD_BYTES * (row * J2W68_COLUMNS + col);
+}
+
+// Default DKS targets that are not the key itself: W↔S, A↔D, Up↔Down and
+// Left↔Right, read from the factory pages (zero-based row, column).
+const factoryDksPartners = new Map<number, readonly [number, number]>([
+  [1 * 15 + 2, [2, 2]], [2 * 15 + 2, [1, 2]], [2 * 15 + 1, [2, 3]], [2 * 15 + 3, [2, 1]],
+  [3 * 15 + 13, [4, 13]], [4 * 15 + 13, [3, 13]], [4 * 15 + 12, [4, 14]], [4 * 15 + 14, [4, 12]],
+]);
+
+// Factory-default key_t for a position, as read from all three pages of a
+// factory-state SU68 on firmware 1.5.7 (the six macro words are zero there).
+export function j2w68FactoryKeyRecord(row: number, col: number) {
+  requireJ2w68KeyPosition(row, col);
+  const f = J2W68_KEY_FIELD;
+  const record = new Uint8Array(J2W68_KEY_RECORD_BYTES);
+  const view = new DataView(record.buffer);
+  record[f.mediaIndex] = 1;
+  record[f.layerNum] = 0xff;
+  record[f.modKeyRow] = row + 1;
+  record[f.modKeyCol] = col;
+  record[f.progIsCombo] = 1;
+  view.setUint16(f.progRollDelay, 30, true);
+  const [dksRow, dksCol] = factoryDksPartners.get(row * J2W68_COLUMNS + col) ?? [row, col];
+  record[f.dksKeyRow] = dksRow + 1;
+  record[f.dksKeyCol] = dksCol;
+  view.setUint16(f.dksInterval, 20, true);
+  return record;
+}
+
+export type J2w68KeyRecord = {
+  row: number; col: number; offset: number;
+  mode: number; locked: number;
+  media: { index: number; data: number };
+  layer: { layerNum: number; reserved: number[] };
+  mod: {
+    type: number; keyRow: number; keyCol: number; msButton: number; msX: number; msY: number;
+    msWheel: number; mode: number; interval: number;
+  };
+  prog: { step: number; isRoll: number; isCombo: number; rollDelay: number; reserved: number[]; words: number[] };
+  dks: {
+    type: number; keyRow: number; keyCol: number; msButton: number; msX: number; msY: number;
+    msWheel: number; reserved: number; interval: number;
+  };
+};
+
+export function decodeJ2w68KeyRecord(page: Uint8Array, row: number, col: number): J2w68KeyRecord {
+  const view = requireImage(page, J2W68_IMAGE_BYTES.PROGRAMMING, 'Programming page');
+  const offset = j2w68KeyRecordOffset(row, col);
+  const f = J2W68_KEY_FIELD;
+  const u8 = (field: number) => page[offset + field];
+  const u16 = (field: number) => view.getUint16(offset + field, true);
+  return {
+    row, col, offset,
+    mode: u8(f.mode), locked: u8(f.locked),
+    media: { index: u8(f.mediaIndex), data: u8(f.mediaData) },
+    layer: { layerNum: u8(f.layerNum), reserved: Array.from(page.subarray(offset + f.layerReserved, offset + f.modType)) },
+    mod: {
+      type: u8(f.modType), keyRow: u8(f.modKeyRow), keyCol: u8(f.modKeyCol), msButton: u8(f.modMsButton),
+      msX: u16(f.modMsX), msY: u16(f.modMsY), msWheel: u8(f.modMsWheel), mode: u8(f.modMode),
+      interval: u16(f.modInterval),
+    },
+    prog: {
+      step: u16(f.progStep), isRoll: u8(f.progIsRoll), isCombo: u8(f.progIsCombo), rollDelay: u16(f.progRollDelay),
+      reserved: Array.from(page.subarray(offset + f.progReserved, offset + f.progWords)),
+      words: Array.from({ length: J2W68_MACRO_WORD_COUNT }, (_, i) => view.getUint32(offset + f.progWords + 4 * i, true)),
+    },
+    dks: {
+      type: u8(f.dksType), keyRow: u8(f.dksKeyRow), keyCol: u8(f.dksKeyCol), msButton: u8(f.dksMsButton),
+      msX: u16(f.dksMsX), msY: u16(f.dksMsY), msWheel: u8(f.dksMsWheel), reserved: u8(f.dksReserved),
+      interval: u16(f.dksInterval),
+    },
+  };
+}
+
+// The token is the opaque leading u4 (`crc_value`); the save commands carry it
+// back unchanged. `tokenValue` is the same four bytes read as LE32.
+export function decodeJ2w68ProgrammingPage(page: Uint8Array) {
+  const view = requireImage(page, J2W68_IMAGE_BYTES.PROGRAMMING, 'Programming page');
+  const keys: J2w68KeyRecord[] = [];
+  for (let row = 0; row < J2W68_ROWS; row++) {
+    for (let col = 0; col < J2W68_COLUMNS; col++) keys.push(decodeJ2w68KeyRecord(page, row, col));
+  }
+  return {
+    token: Uint8Array.from(page.subarray(0, 4)),
+    tokenValue: view.getUint32(0, true),
+    allStep: view.getUint32(4, true),
+    keys,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Magnetic banks (MAG_CFG_M1/M2/M3_INIT): 75 × mag_key_cfg_t + a 2-byte trailer.
+// The u4 crc_value of mag_cfg_t is read separately with *_CRC_INIT.
+
+export const J2W68_MAG_RECORD_BYTES = 14;
+
+export function j2w68MagRecordOffset(row: number, col: number) {
+  requireJ2w68KeyPosition(row, col);
+  return J2W68_MAG_RECORD_BYTES * (row * J2W68_COLUMNS + col);
+}
+
+export function decodeJ2w68MagBank(bank: Uint8Array) {
+  const view = requireImage(bank, J2W68_IMAGE_BYTES.MAG_BANK, 'Magnetic bank');
+  const records = Array.from({ length: J2W68_ROWS * J2W68_COLUMNS }, (_, slot) => {
+    const offset = slot * J2W68_MAG_RECORD_BYTES;
+    return {
+      row: Math.floor(slot / J2W68_COLUMNS), col: slot % J2W68_COLUMNS, offset,
+      rtOn: bank[offset], reserved: bank[offset + 1],
+      rtHeadValue: view.getUint16(offset + 2, true), rtDownValue: view.getUint16(offset + 4, true),
+      rtUpValue: view.getUint16(offset + 6, true), fixDownValue: view.getUint16(offset + 8, true),
+      fixUpValue: view.getUint16(offset + 10, true), fixDeadValue: view.getUint16(offset + 12, true),
+    };
+  });
+  const trailerOffset = J2W68_ROWS * J2W68_COLUMNS * J2W68_MAG_RECORD_BYTES;
+  return { records, trailer: Array.from(bank.subarray(trailerOffset)) };
+}
+
+// ---------------------------------------------------------------------------
+// DEV_INIT (0x01): dev_cfg_t. DEV frame byte i + 2 is image byte i for i < 13.
+
+export const J2W68_DEV_CFG_FIELDS = [
+  'devMode', 'transMode', 'keyLayer', 'pfmMode', 'cbkActived', 'isWinLock', 'wirelessSleep',
+  'sleepDelay', 'fastSleep', 'fastSleepDelay', 'isFnAltSwap', 'magCfgLayer', 'fpsEnhance', 'reserved',
+] as const;
+export type J2w68DevCfgField = typeof J2W68_DEV_CFG_FIELDS[number];
+
+// Raw reported values only; delay units and physical effects are not implied.
+export function decodeJ2w68DevConfig(image: Uint8Array) {
+  requireImage(image, J2W68_IMAGE_BYTES.DEV_INIT, 'DEV_INIT');
+  return Object.fromEntries(J2W68_DEV_CFG_FIELDS.map((name, i) => [name, image[i]])) as Record<J2w68DevCfgField, number>;
+}
+
+// ---------------------------------------------------------------------------
+// LIGHT_INIT (0x11): light_cfg_t. LIGHT_CFG frame byte i + 2 is image byte i.
+
+export const J2W68_LIGHT_CFG_FIELDS = [
+  'baoheR', 'baoheG', 'baoheB', 'swBright', 'highlight', 'buttomActived', 'topActived', 'enterActived',
+  'enterUnify', 'circleActived', 'circleBright', 'circleSync', 'plateSyncActived', 'monitorActived',
+  'mtBreathSpeed', 'mtGradientSpeed', 'meArgbSpeed', 'meSpreadSpeed',
+] as const;
+export type J2w68LightCfgField = typeof J2W68_LIGHT_CFG_FIELDS[number];
+
+export function decodeJ2w68LightConfig(image: Uint8Array) {
+  requireImage(image, J2W68_IMAGE_BYTES.LIGHT_CFG, 'LIGHT_INIT');
+  return Object.fromEntries(J2W68_LIGHT_CFG_FIELDS.map((name, i) => [name, image[i]])) as Record<J2w68LightCfgField, number>;
+}
+
+// ---------------------------------------------------------------------------
+// MB_INIT (0x06): mix_buttom.
+
+export const J2W68_MB_LIGHT_BYTES = 10;
+export const J2W68_MB_LIGHTS_OFFSET = 8;
+
+export function j2w68MbLightOffset(mode: number) {
+  const index = J2W68_MB_LIGHTS.findIndex(light => light.mode === mode);
+  if (index < 0) throw new RangeError('Not a J2W68 mb_light preset id');
+  return J2W68_MB_LIGHTS_OFFSET + J2W68_MB_LIGHT_BYTES * index;
+}
+
+export function decodeJ2w68MixButtom(page: Uint8Array) {
+  const view = requireImage(page, J2W68_IMAGE_BYTES.MB, 'MB_INIT page');
+  return {
+    mode: page[0],
+    associate: { mode: page[1] },
+    eq: { mode: page[2], backMode: page[3], backSpeed: view.getUint16(4, true), specStyle: view.getUint16(6, true) },
+    lights: J2W68_MB_LIGHTS.map(({ name, mode }) => {
+      const offset = j2w68MbLightOffset(mode);
+      return {
+        name, mode, offset,
+        dir: page[offset], reserved: page[offset + 1], isCustomRgb: page[offset + 2],
+        r: page[offset + 3], g: page[offset + 4], b: page[offset + 5],
+        speed1: view.getUint16(offset + 6, true), speed2: view.getUint16(offset + 8, true),
+      };
+    }),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// CBK_M1_INIT (0x0d): 10 × combo_key_t. Pairs are (one-based row, zero-based
+// column); 0xff 0xff marks an unused pair. Physical combo behaviour is unverified.
+
+export const J2W68_COMBO_SLOTS = 10;
+export const J2W68_COMBO_RECORD_BYTES = 22;
+export const J2W68_COMBO_PAIRS = 5;
+
+export function decodeJ2w68ComboPage(page: Uint8Array) {
+  requireImage(page, J2W68_IMAGE_BYTES.CBK, 'CBK_M1_INIT page');
+  const pairs = (start: number) => Array.from({ length: J2W68_COMBO_PAIRS }, (_, i) =>
+    ({ row: page[start + 2 * i], col: page[start + 2 * i + 1] }));
+  return Array.from({ length: J2W68_COMBO_SLOTS }, (_, slot) => {
+    const offset = slot * J2W68_COMBO_RECORD_BYTES;
+    return {
+      slot, offset, isActived: page[offset], reserved: page[offset + 1],
+      triggers: pairs(offset + 2), commands: pairs(offset + 12),
+    };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// G24_INIT (0x0f): five bytes, g24_speed then the u4 address of g24_config
+// (the host struct's three leading pad bytes are not transmitted).
+
+export function decodeJ2w68G24Config(page: Uint8Array) {
+  const view = requireImage(page, J2W68_IMAGE_BYTES.G24, 'G24_INIT page');
+  return { speed: page[0], address: view.getUint32(1, true) };
+}
+
+// ---------------------------------------------------------------------------
+// Device→host status frames (unmasked 20-byte logical input).
+//
+// Observed shapes on firmware 1.5.7 (captures claude-*):
+//   SAVE_END     00 fe 00 00 00 <0|c1|c2|c8> 00 <0|c9|ca|cb> 00×10 ff 00
+//   MAG receipt  00 <c9|ca|cb> 00 00 00 00 <f> 00 00 00 <f> 00 ff 00 <tail 14..20>
+//   KEY receipt  00 <c1|c2|c8> 00 <0|c9|ca|cb> 00 00 00 00 <f> 00 00 00 <f> 00 ff 00 <tail 16..20>
+// where both <f> are 00 or both ff. The ids are reported raw: they are not
+// established as "active" or "dirty" markers, and the tail bytes vary between
+// otherwise identical requests. A classification identifies a status frame;
+// it never confirms that a write landed — only a complete readback does.
+
+export type J2w68Status =
+  | { kind: 'save-end'; keyId: number | null; magId: number | null }
+  | { kind: 'key-receipt'; keyId: number; magId: number | null; flags: boolean; tail: number[] }
+  | { kind: 'mag-receipt'; magId: number; flags: boolean; tail: number[] };
+
+const keyIds: readonly number[] = J2W68_KEY_CRC_IDS;
+const magIds: readonly number[] = J2W68_MAG_CRC_IDS;
+
+function zeroExcept(logical: Uint8Array, start: number, end: number, allowed: readonly number[]) {
+  for (let i = start; i < end; i++) if (!allowed.includes(i) && logical[i] !== 0) return false;
+  return true;
+}
+
+export function classifyJ2w68Status(logical: Uint8Array): J2w68Status | null {
+  if (!(logical instanceof Uint8Array) || logical.length !== 20 || logical[0] !== 0) return null;
+  const id = logical[1];
+  if (id === J2W68_MASTER_CMD.SAVE_END) {
+    const keyId = logical[5];
+    const magId = logical[7];
+    if (!zeroExcept(logical, 2, 20, [5, 7, 18]) || logical[18] !== 0xff ||
+        (keyId !== 0 && !keyIds.includes(keyId)) || (magId !== 0 && !magIds.includes(magId))) return null;
+    return { kind: 'save-end', keyId: keyId || null, magId: magId || null };
+  }
+  if (magIds.includes(id)) {
+    const flag = logical[6];
+    if (!zeroExcept(logical, 2, 14, [6, 10, 12]) || logical[12] !== 0xff ||
+        flag !== logical[10] || (flag !== 0 && flag !== 0xff)) return null;
+    return { kind: 'mag-receipt', magId: id, flags: flag === 0xff, tail: Array.from(logical.subarray(14)) };
+  }
+  if (keyIds.includes(id)) {
+    const magId = logical[3];
+    const flag = logical[8];
+    if (!zeroExcept(logical, 2, 16, [3, 8, 12, 14]) || logical[14] !== 0xff ||
+        flag !== logical[12] || (flag !== 0 && flag !== 0xff) || (magId !== 0 && !magIds.includes(magId))) return null;
+    return { kind: 'key-receipt', keyId: id, magId: magId || null, flags: flag === 0xff, tail: Array.from(logical.subarray(16)) };
+  }
+  return null;
+}
+
+export function isJ2w68SaveEnd(logical: Uint8Array) {
+  return classifyJ2w68Status(logical)?.kind === 'save-end';
+}
