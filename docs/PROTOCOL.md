@@ -425,6 +425,23 @@ The [recovered 5.4.1.0 packed descriptor](MMPanel_STATIC_ANALYSIS.md#5410-macro-
 
 A fresh native read-only baseline on `snowin`, with MMPanel closed, matched `2233:0061` at capture bus/address `2/2`. `descriptor-baseline-20261122-125935.pcap` (SHA-256 `b34de7e398c2f146fb6bdf5c12de95977371029fec23242009e909938ff9295b`) contains complete 4,808-byte descriptors at requests 15 (`0x02`), 1619 (`0x04`), and 3223 (`0x13`). All three aggregate counts and mode-1 sums are zero; layer 1 still has the nonzero block above. The only MI_02 OUTs were six known page requests and 1,220 `HAND`s. A read-only copy of the three stock `KEY_M*.bin` files also contained zero aggregate and per-record step counts. Those host files are separate evidence, not a device read or a backup of the opaque words. No new macro was saved, cleared or played.
 
+#### Current read-only SU68 baseline
+
+After exiting the idle MMPanel chooser on `snowin`, an independent native Windows probe confirmed exactly one normal-mode `2233:0061` MI_02 collection (21-byte input and output, zero feature length). The console-owned, address-filtered USBPcap capture `strict-live-evidence-20261122T171154922Z/trace.pcap` (109,386 bytes, SHA-256 `12939c2c94febe660d57335499548c000d7ebe2cffb83ce23d41a97634923e2e`) attributes the device at bus/address `2/2`, descriptor frame 2. TShark confirmed 21-byte requests on `0x03` and replies on `0x83`; the offline inspector independently reconstructed:
+
+| Read | Request → last reply | Result |
+| --- | --- | --- |
+| `10` DEV_INFO | 7 → 9 | Firmware `1.5.7`. |
+| `08 00 0d` Combo | 11 → 85 | 19 fragments, 220 bytes, byte-identical to the archived ten empty slots. |
+| `08 00 1b` magnetic M3 | 87 → 437 | 88 fragments, 1,052 bytes, byte-identical to the [prior M3 baseline](#studio-magnetic-activation-on-the-measured-baseline), with all 75 RT flags zero. |
+| `08 00 02` Programming layer 1 | 439 → 2041 | 401 fragments, 4,808 bytes, aggregate and mode-1 count both zero. |
+
+Those requests and 505 `HAND` reports were the only attributed settings-interface OUTs. No settings reports, sequence request, or physical input test was needed. This was an independent client, not a capture of stock MMPanel 5.4.1.0 traffic.
+
+Compared with `descriptor-baseline-20261122-125935.pcap`, the complete new layer-1 image differs only in the four-byte token (`fdbc7979` → `af12a43c`) and the opaque `[28..52)` blocks of records 5, 7, 8 and 31. Those were the only nonzero blocks of that kind in the older zero-count baseline; all 75 are zero in the current read. The blocks therefore differ between two zero-count observations, but the capture does not show when or why they became zero. It provides neither a restore procedure nor an occupied macro fixture for testing repeat or reload.
+
+#### Historical write and clear replay
+
 An early independent replay of the record and steps produced no reply and no page diff, both bare and with only the usual `08 e1`/`08 e2` record wrapper. A later independent run on firmware 1.5.7 succeeded by replaying the fuller stock sequence on layer 1. The test verified the following page changes, not which individual surrounding frames are necessary:
 
 | Transaction | Page `0x02` readback |
@@ -477,6 +494,8 @@ After the [completed M1 write and USB reconnect trial](#completed-m1-write-did-n
 Two initial read-only runs aborted before accepting the first `0x03` fragment when an unexpected logical input `00fe00000000000000000000000000000000ff00` arrived first (`strict-retention-macro-check-20261122-144342.pcap`, frames 1705/1707/1709, SHA-256 `2db5f8bffe26d546db448585aaa2bde59de8874a9f93ec086a4523d2f5248b4c`). A diagnostic run withheld only that exact input, once, before the first sequence fragment; other inbound validation and the request order were unchanged. `strict-retention-macro-diagnostic-20261122-144449.pcap` (SHA-256 `96f8687aaf5748922ff7fc95fa0728eccf48988d7d33d34806bfbc85b507b1db`) has sequence request 1695, extra input 1697, and indexed fragments 1699/1703/1707. All 28 bytes matched the pre-reconnect sequence. No settings were sent and the handle closed. This verifies stored steps for one previously stock-saved macro after a USB reconnect, not arbitrary macro persistence, playback after reconnect, or the purpose of the extra input.
 
 Production Studio now permits that exact extra input once, only while waiting for the first reply to its scoped `0x03` read. The input is shown in the trace but cannot satisfy the pending read or trigger HAND. Other readers and later fragments remain strict; duplicate, altered, and out-of-phase variants are rejected by tests. The production action on the reconnected SU68 at 1280 × 720 read the same four steps and closed the handle. `strict-retention-macro-studio-20261122-144651.pcap` (SHA-256 `7bf50f5fe518ddb04072ad729f867dcbc74e858c2cbf65ddb6a0f8cace87a4ab`) contains the same extra input at 1697, fragments 1699/1703/1707, exactly 423 HAND, and no settings reports.
+
+The [recovered 5.4.1.0 handler](MMPanel_STATIC_ANALYSIS.md#5410-macro-clear-and-reload) uses logical byte 1 `0xfe` to adjust a host UI enable counter when it is negative. This is separate from the indexed INIT path. It does not identify the cause of the historical extra frame or justify widening the measured Studio exception.
 
 ### Macro playback observations and repeat limits
 

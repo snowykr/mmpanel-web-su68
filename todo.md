@@ -44,6 +44,8 @@ Status: **done** = implemented and verified on this sample for the stated scope;
 - [x] Verify Studio's non-restarting M1 multi-key fixed-press and RT-flag workflows with two-record edits and exact three-bank restoration.
 - [x] Capture and replay the stock per-key `Key Range` save and the layer-1 macro write/clear. These are protocol milestones, not Studio write features.
 
+- [x] Reconfirm the [current live SU68 baseline](docs/PROTOCOL.md#current-read-only-su68-baseline) through an independent console USB capture: empty layer-1 macro and Combo state, exact archived M3 bank. No settings or sequence reports were sent; the historical occupied macro is no longer available for a repeat test.
+
 ### Open work and blockers
 
 - [x] Verify stock magnetic M2/M3 selection and return to M1 against independent active-layer readback, separately from Programming-layer selection.

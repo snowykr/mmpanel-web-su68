@@ -33,6 +33,8 @@ rea inspect-managed-artifact 'C:\Program Files (x86)\MMPanel\MMPanel.exe' --json
 
 In OMP, `/mcp` shows the server and tool inventory. The OMP session can also reach the interactive Windows desktop. A prior desktop smoke exercised minimize, tray exit and relaunch through the operator's Task Scheduler setup; this is not automatic approval for stock launch with a live device. In the later passive check, Windows UI Automation saw `MMPanel.DevData` and the `SU68` tile on the existing chooser. Frida enumerated module metadata only (REA `ev_534323b2de0700e961e9f28a7e30465673924930b4c3de46d346b391585ed5e7`); there were no function hooks, tile clicks or settings reports sent by the investigation. This proves inspection access and the running architecture, not the live 5.4.1.0 report path.
 
+The subsequent [live read-only USBPcap run](PROTOCOL.md#current-read-only-su68-baseline) left MMPanel closed and verified all four native requests and replies on the physical SU68. The current fixture has no layer-1 macro, ten empty Combo slots, and all 75 M3 records RT-off. Do not assume the older saved macro still exists. The installed 5.4.1.0 ROM files match the pinned 4.64 package byte-for-byte, but this is not a guard against automatic update. A stock 5.4.1.0 USB trace still requires the startup safety decision; the independent read-only result does not substitute for it.
+
 ## Where to restart the analysis
 
 1. Confirm the 5.4.1.0 digest and retain the same file for each comparison. Start with REA's managed artifact, members, and native-boundary inspection, and dnSpyEx for CIL and resources. Record incomplete or malformed metadata rather than treating it as an absent code path.
