@@ -135,14 +135,14 @@ function OpenedProfile({ profile, snapshot, reading }: { profile: StoredProfile;
     `[${offset}] ${saved.toString(16).padStart(2, '0')} → ${current.toString(16).padStart(2, '0')}`).join('; ');
   return (
     <section aria-label="Opened snapshot">
-      <p><strong>{profile.name}</strong> · M{bank} · CRC 0x{crc.toString(16).padStart(8, '0')} · active layer {activeMagneticLayer}</p>
+      <p><strong>{profile.name}</strong> · M{bank} · Cache token 0x{crc.toString(16).padStart(8, '0')} · active layer {activeMagneticLayer}</p>
       <button className="quiet" type="button" onClick={() => downloadJson(profile, `su68-m${bank}-profile.json`)}>Export opened profile JSON</button>
       {reading ? <p className="muted">Reading the live snapshot…</p> : !comparison ?
         <p className="muted">Read an M{bank} snapshot above to compare the same bank.</p> : <>
           <p className="muted" role="status">{comparison.records.length === 0 && comparison.trailer.length === 0
             ? 'All bank bytes match the current M' + bank + ' snapshot.'
             : `${comparison.records.length} changed record(s); ${comparison.trailer.length} changed trailing byte(s).`}{' '}
-            {comparison.crcChanged && 'The reported CRC differs. '}{comparison.activeLayerChanged && 'The reported active layer differs.'}
+            {comparison.crcChanged && 'The reported cache token differs. '}{comparison.activeLayerChanged && 'The reported active layer differs.'}
           </p>
           {comparison.records.length > 0 && <div className="key-scroll"><table>
             <caption>Changed record bytes: saved → current (hex values, decimal offsets)</caption>
@@ -786,7 +786,7 @@ export function LiveSnapshot({
           <details open>
             <summary>Raw M{snapshot.bank} matrix ({snapshot.records.length} records)</summary>
             <div className="detail-body">
-              <p className="muted">CRC: <code className="count">0x{snapshot.crc.toString(16).padStart(8, '0')}</code>. Active magnetic layer: {snapshot.activeMagneticLayer}. All values are raw; rows and columns are matrix coordinates, not physical key labels.</p>
+              <p className="muted">Cache token: <code className="count">0x{snapshot.crc.toString(16).padStart(8, '0')}</code> (does not verify bank contents). Active magnetic layer: {snapshot.activeMagneticLayer}. All values are raw; rows and columns are matrix coordinates, not physical key labels.</p>
               <div className="key-scroll" role="region" aria-label="Scrollable matrix table" tabIndex={0}>
                 <table>
                   <caption>M{snapshot.bank} raw matrix records</caption>
