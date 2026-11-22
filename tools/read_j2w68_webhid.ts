@@ -1,5 +1,5 @@
 import { readJ2w68M1, readJ2w68Page, readJ2w68PageCrc, readJ2w68Version, type J2w68Trace, type J2w68Bank } from './read_j2w68.ts';
-import { dksCommand, encodeJ2w68BacklightBrightnessFrame, encodeJ2w68FpsSpeedFrame, encodeJ2w68LayerFrame, encodeJ2w68LightingZoneFrame, layerPage, programmingLayerConfigImage, lightEffect, lightOffset, lightPageSelector, lightingZonePageSelector, lightingZones, readBacklightBrightness, readFpsSpeed, readLightingZoneStates, readLightWrite, fnCommand, mediaCommand, encodeJ2w68DksClearRecord, encodeJ2w68DksRecord, encodeJ2w68DksSession, encodeJ2w68RemapSession, encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, key5TypeOffset, modeOffset, remapPairOffset, readDksWrite, readModeWrite, readRemapWrite, readAssignmentClear, readCounterStrakeMode, readTypeWrite, type BacklightBrightness, type DksAssignment, type DksClear, type CounterStrakeMode, type FnAssignment, type FpsSpeed, type J2w68Layer, type LightingZone, type MediaAssignment, type RemapBinding } from './encode_j2w68_remap.ts';
+import { dksCommand, encodeJ2w68BacklightBrightnessFrame, encodeJ2w68FpsSpeedFrame, encodeJ2w68LayerFrame, encodeJ2w68LightingZoneFrame, eqLightPresetIndex, layerPage, programmingLayerConfigImage, lightEffect, lightOffset, lightPageSelector, lightingZonePageSelector, lightingZones, matchesStoredLightPreset, readBacklightBrightness, readFpsSpeed, readLightingZoneStates, readLightWrite, fnCommand, mediaCommand, encodeJ2w68DksClearRecord, encodeJ2w68DksRecord, encodeJ2w68DksSession, encodeJ2w68RemapSession, encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, key5TypeOffset, modeOffset, remapPairOffset, readDksWrite, readModeWrite, readRemapWrite, readAssignmentClear, readCounterStrakeMode, readTypeWrite, type BacklightBrightness, type DksAssignment, type DksClear, type CounterStrakeMode, type FnAssignment, type FpsSpeed, type J2w68Layer, type LightingZone, type MediaAssignment, type RemapBinding } from './encode_j2w68_remap.ts';
 import { frameJ2w68Output, type J2w68PageCrcOpcode } from './decode_j2w68.ts';
 
 interface OpenHidDevice extends EventTarget {
@@ -135,7 +135,8 @@ export async function readJ2w68PageCrcOnOpenHidDevice(
 // A transition replays one captured bare frame and must change only the
 // preset index. Reapplying the active preset could overwrite its parameters.
 export async function writeJ2w68LightOnOpenHidDevice(
-  device: OpenHidDevice, index: number, signal?: AbortSignal, { trace }: SessionOptions = {},
+  device: OpenHidDevice, index: number, signal?: AbortSignal,
+  { trace, expectedPreimage }: SessionOptions & { expectedPreimage?: { preset: Uint8Array; zones: Uint8Array } } = {},
 ) {
   const effect = lightEffect(index);
   const readPage = (selector: typeof lightPageSelector | typeof lightingZonePageSelector) =>
@@ -144,7 +145,17 @@ export async function writeJ2w68LightOnOpenHidDevice(
   if (before === null) throw new Error('Preset selection requires the complete 218-byte page 0x06; no write was sent.');
   const { candidateFullBytes: zonesBefore } = await readPage(lightingZonePageSelector);
   if (zonesBefore === null) throw new Error('Preset selection requires the complete 18-byte page 0x11; no write was sent.');
+  if (expectedPreimage !== undefined && (!sameBytes(before, expectedPreimage.preset) ||
+      !sameBytes(zonesBefore, expectedPreimage.zones))) {
+    throw new Error('Lighting pages no longer match the expected preimage; no write was sent.');
+  }
   if (before[lightOffset] === index) return { alreadyActive: true } as const;
+  if (index === eqLightPresetIndex || before[lightOffset] === eqLightPresetIndex) {
+    throw new Error('Switching to or from EQ is not supported because EQ gains cannot be verified or restored. No settings were written.');
+  }
+  if (!matchesStoredLightPreset(before, effect)) {
+    throw new Error(`The stored parameters for ${effect.label} differ from the captured preset. No settings were written.`);
+  }
   const frame = frameJ2w68Output(Uint8Array.from(effect.frame));
   try {
     await withReportChannel(device, signal, async (transport, session) => {
@@ -217,8 +228,8 @@ export async function writeJ2w68LightingZoneOnOpenHidDevice(
   }
 }
 
-// Brightness has only two measured all-on states. Neither preimage nor
-// confirmation depends on the separate backlight preset page 0x06.
+// Brightness has only two measured all-on states. A change must leave the
+// separate backlight preset page byte-identical.
 export async function writeJ2w68BacklightBrightnessOnOpenHidDevice(
   device: OpenHidDevice, brightness: BacklightBrightness, signal?: AbortSignal,
   { trace, expectedPreimage }: SessionOptions & { expectedPreimage?: Uint8Array } = {},
@@ -234,11 +245,20 @@ export async function writeJ2w68BacklightBrightnessOnOpenHidDevice(
     throw new Error('Page 0x11 no longer matches the expected preimage; no write was sent.');
   }
   if (current === brightness) return { brightness, changed: false, page: before };
+  const readPreset = () => readJ2w68PageOnOpenHidDevice(device, lightPageSelector, signal, { trace });
+  const { candidateFullBytes: presetBefore } = await readPreset();
+  if (presetBefore === null) {
+    throw new Error('Back Light brightness requires the complete 218-byte page 0x06; no write was sent.');
+  }
   try {
     const page = await sendLightingFrameAndReadBack(device, frame, payload, signal, trace);
+    const { candidateFullBytes: presetAfter } = await readPreset();
+    if (presetAfter === null || !sameBytes(presetBefore, presetAfter)) {
+      throw new Error('Page 0x06 was not confirmed unchanged.');
+    }
     return { brightness, changed: true, page };
   } catch (cause) {
-    throw new Error('Back Light brightness write was not confirmed; the state may have changed, reread page 0x11 before trying again.', { cause });
+    throw new Error('Back Light brightness write was not confirmed by complete readback of pages 0x06 and 0x11. The keyboard may have changed; nothing was restored.', { cause });
   }
 }
 

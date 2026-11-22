@@ -587,7 +587,10 @@ export function useLiveRead() {
     if (target !== brightnessTarget) return;
     return writeLighting(async (hid, signal, page) => {
       const result = await writeOwnedSu68BacklightBrightness(hid, signal, target, page, { trace: record });
-      return { page: result.page, note: `Backlight brightness is ${target} (page 0x11 exact readback).` };
+      const note = result.changed
+        ? `Backlight brightness is ${target} (page 0x11 exact readback; page 0x06 unchanged).`
+        : `Page 0x11 already held brightness ${target}; no frame was sent.`;
+      return { page: result.page, note };
     });
   }
   function onApply(row: number, column: number, patch: Omit<MagneticRecord, 'row' | 'column'>) {

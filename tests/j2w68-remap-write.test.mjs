@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readJ2w68MacroDescriptorCount } from '../tools/decode_j2w68.ts';
 import { readJ2w68PageOnOpenHidDevice, remapJ2w68BindingOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68BacklightBrightnessOnOpenHidDevice, writeJ2w68FpsSpeedOnOpenHidDevice, writeJ2w68LightingZoneOnOpenHidDevice, writeJ2w68LightOnOpenHidDevice, writeJ2w68ModeOnOpenHidDevice, writeJ2w68TypeOnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
-import { encodeJ2w68FnRecord, encodeJ2w68LayerFrame, encodeJ2w68LightingZoneFrame, lightEffect, lightEffects, lightingZonePageSelector, lightingZones, readBacklightBrightness, readFpsSpeed, readLightingZoneStates, readLightWrite, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, layerPage, readCounterStrakeMode, readDksWrite, readProgrammingBindings } from '../tools/encode_j2w68_remap.ts';
+import { encodeJ2w68FnRecord, encodeJ2w68LayerFrame, encodeJ2w68LightingZoneFrame, lightEffect, lightEffects, lightingZonePageSelector, lightingZones, matchesStoredLightPreset, readBacklightBrightness, readFpsSpeed, readLightingZoneStates, readLightWrite, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, layerPage, readCounterStrakeMode, readDksWrite, readProgrammingBindings } from '../tools/encode_j2w68_remap.ts';
 
 
 const txMask = Buffer.from('8e96ce6af272994858612758e89a7f0195eeed2f', 'hex');
@@ -920,20 +920,22 @@ function assertBrightnessPage({ brightness, changed, page }, target, expectedCha
   assert.deepEqual(page.bytes, Uint8Array.of(...target.slice(0, 6), ...target.slice(12)));
 }
 
-test('writes the two exact stock bare brightness frames and restores the complete page', async () => {
-  const hid = new LightingZoneHid(brightness255Page);
+test('writes the two exact bare brightness frames and preserves the complete preset', async () => {
+  const hid = new LightingPagesHid();
   const dimmed = await writeJ2w68BacklightBrightnessOnOpenHidDevice(hid, 216, undefined,
     { expectedPreimage: brightness255Page });
   assertBrightnessPage(dimmed, brightness216Page, true);
-  assert.deepEqual(hid.candidate, brightness216Page);
+  assert.deepEqual(hid.pages.get(0x11), brightness216Page);
   const restored = await writeJ2w68BacklightBrightnessOnOpenHidDevice(hid, 255, undefined,
     { expectedPreimage: dimmed.page.candidateFullBytes });
   assertBrightnessPage(restored, brightness255Page, true);
   assert.deepEqual(dimmed.page.candidateFullBytes, brightness216Page);
-  assert.deepEqual(hid.candidate, brightness255Page);
-  assert.deepEqual(hid.requests, Array(4).fill(expectedLightingRead));
-  assert.deepEqual(hid.writes, [[...brightness216Wire], [...brightness255Wire]]);
-  assert.equal(hid.sends.length, 14, 'four reads plus two writes, with no other report');
+  assert.deepEqual(hid.pages.get(0x11), brightness255Page);
+  assert.deepEqual(hid.pages.get(0x06), stockFpsPage);
+  assert.deepEqual(hid.sends, [
+    ...fpsZoneRead, ...fpsRead, [...brightness216Wire], ...fpsZoneRead, ...fpsRead,
+    ...fpsZoneRead, ...fpsRead, [...brightness255Wire], ...fpsZoneRead, ...fpsRead,
+  ]);
   assert.equal(hid.listeners, 0);
 });
 
@@ -980,20 +982,30 @@ test('rejects mixed or unrecognized brightness preimages and unsupported request
   assert.equal(unsupported.listeners, 0);
 });
 
-test('does not retry a brightness report after an inexact or incomplete readback', async () => {
-  for (const options of [
-    { acceptWrite: false },
-    { collateral: [6, 0x00] },
-    { collateral: [10, 0x77] },
-    { collateral: [16, 0x77] },
-    { shapes: [[6, 6], [6, 8]] },
+test('blocks a brightness edit without a complete preset preimage', async () => {
+  const hid = new LightingPagesHid({ malformedRead: 2 });
+  await assert.rejects(writeJ2w68BacklightBrightnessOnOpenHidDevice(hid, 216),
+    /requires the complete 218-byte page 0x06; no write was sent/);
+  assert.deepEqual(hid.sends, [...fpsZoneRead, ...fpsRead]);
+  assert.equal(hid.listeners, 0);
+});
+
+test('does not retry brightness after an inexact or incomplete zone or preset readback', async () => {
+  for (const [options, readPresetAfter] of [
+    [{ afterWrite: pages => pages.get(0x11).set(brightness255Page) }, false],
+    ...[6, 10, 16].map(offset => [{ afterWrite: pages => { pages.get(0x11)[offset] ^= 1; } }, false]),
+    [{ malformedRead: 3 }, false],
+    [{ malformedRead: 4 }, true],
+    // Offset 74 is outside the 38-byte advertised preset projection.
+    [{ afterWrite: pages => { pages.get(0x06)[74] ^= 1; } }, true],
   ]) {
-    const hid = new LightingZoneHid(brightness255Page, options);
+    const hid = new LightingPagesHid(options);
     await assert.rejects(writeJ2w68BacklightBrightnessOnOpenHidDevice(hid, 216),
-      /Back Light brightness write was not confirmed; the state may have changed, reread page 0x11 before trying again/);
-    assert.deepEqual(hid.requests, [expectedLightingRead, expectedLightingRead]);
-    assert.deepEqual(hid.writes, [[...brightness216Wire]]);
-    assert.equal(hid.sends.length, 7);
+      /Back Light brightness write was not confirmed.*pages 0x06 and 0x11.*nothing was restored/);
+    assert.deepEqual(hid.sends, [
+      ...fpsZoneRead, ...fpsRead, [...brightness216Wire], ...fpsZoneRead,
+      ...(readPresetAfter ? fpsRead : []),
+    ]);
     assert.equal(hid.listeners, 0);
   }
 });
@@ -1012,7 +1024,7 @@ draggedFpsPage.set([0xba, 0x28], 204);
 const stockFpsFrame = [...Buffer.from('080516001027000001ffffff0000000000000000', 'hex')];
 const draggedFpsFrame = [...Buffer.from('08051600ba28000001ffffff0000000000000000', 'hex')];
 
-class FpsSpeedHid extends EventTarget {
+class LightingPagesHid extends EventTarget {
   opened = true;
   sends = [];
   listeners = 0;
@@ -1053,8 +1065,12 @@ class FpsSpeedHid extends EventTarget {
       this.index = 0;
       this.emitNext();
     } else {
-      assert.deepEqual(logical.slice(0, 4), [8, 5, 0x16, 0]);
-      this.pages.get(0x06).set(logical.slice(4, 6), 204);
+      if (logical[0] === 8 && logical[1] === 0x11) {
+        this.pages.get(0x11).set(logical.slice(2));
+      } else {
+        assert.deepEqual(logical.slice(0, 4), [8, 5, 0x16, 0]);
+        this.pages.get(0x06).set(logical.slice(4, 6), 204);
+      }
       this.afterWrite?.(this.pages);
     }
   }
@@ -1067,13 +1083,15 @@ test('confirms a preset switch only without collateral on either complete lighti
   const initial = stockFpsPage.slice();
   initial[0] = 8;
   for (const collateral of [null, 0x06, 0x11]) {
-    const hid = new FpsSpeedHid({ fps: initial, afterWrite(pages) {
+    const hid = new LightingPagesHid({ fps: initial, afterWrite(pages) {
       pages.get(0x06)[0] = 22;
       // Neither of these offsets is in its page's advertised projection.
       if (collateral === 0x06) pages.get(0x06)[74] ^= 1;
       if (collateral === 0x11) pages.get(0x11)[7] ^= 1;
     } });
-    assert.deepEqual(await writeJ2w68LightOnOpenHidDevice(hid, 22), {
+    assert.deepEqual(await writeJ2w68LightOnOpenHidDevice(hid, 22, undefined, {
+      expectedPreimage: { preset: initial, zones: brightness255Page },
+    }), {
       alreadyActive: false, index: 22, before: 8, after: 22, applied: collateral === null,
       changed: collateral === 0x06 ? [0, 74] : [0], zonesChanged: collateral === 0x11,
     });
@@ -1082,8 +1100,55 @@ test('confirms a preset switch only without collateral on either complete lighti
   }
 });
 
+test('a preimage-bound preset switch sends no write on hidden drift in either page', async () => {
+  const preset = stockFpsPage.slice();
+  preset[0] = 4;
+  for (const [selector, offset] of [[0x06, 74], [0x11, 7]]) {
+    const hid = new LightingPagesHid({ fps: preset, zones: brightness255Page });
+    hid.pages.get(selector)[offset] ^= 1;
+    await assert.rejects(writeJ2w68LightOnOpenHidDevice(hid, 22, undefined, {
+      expectedPreimage: { preset, zones: brightness255Page },
+    }), /expected preimage; no write was sent/);
+    assert.deepEqual(hid.sends, [...fpsRead, ...fpsZoneRead]);
+    assert.equal(hid.listeners, 0);
+  }
+});
+
+test('matches all captured preset templates to the baseline configuration', () => {
+  for (const effect of lightEffects) assert.ok(matchesStoredLightPreset(stockFpsPage, effect), effect.label);
+  assert.equal(matchesStoredLightPreset(stockFpsPage.subarray(0, 217), lightEffect(23)), false);
+});
+
+test('refuses to enter or leave EQ even when the stored fields match the stock frame', async () => {
+  for (const [active, target] of [[22, 1], [1, 22]]) {
+    const before = stockFpsPage.slice();
+    before[0] = active;
+    assert.ok(matchesStoredLightPreset(before, lightEffect(target)));
+    const hid = new LightingPagesHid({ fps: before });
+    await assert.rejects(writeJ2w68LightOnOpenHidDevice(hid, target), /EQ gains cannot be verified or restored/);
+    assert.deepEqual(hid.sends, [...fpsRead, ...fpsZoneRead]);
+    assert.deepEqual(hid.pages.get(0x06), before);
+    assert.equal(hid.listeners, 0);
+  }
+});
+
+test('leaves an inactive preset untouched if its stored fields differ from the captured frame', async () => {
+  for (const [target, offsets] of [[22, [198, 201, 204, 207]], [4, [28, 34, 37]]]) {
+    for (const offset of offsets) {
+      const before = stockFpsPage.slice();
+      before[0] = target === 22 ? 4 : 22;
+      before[offset] ^= 1;
+      const hid = new LightingPagesHid({ fps: before });
+      await assert.rejects(writeJ2w68LightOnOpenHidDevice(hid, target), /stored parameters.*differ.*No settings were written/);
+      assert.deepEqual(hid.sends, [...fpsRead, ...fpsZoneRead]);
+      assert.deepEqual(hid.pages.get(0x06), before);
+      assert.equal(hid.listeners, 0);
+    }
+  }
+});
+
 test('leaves edited parameters alone when the requested preset is already active', async () => {
-  const hid = new FpsSpeedHid({ fps: draggedFpsPage });
+  const hid = new LightingPagesHid({ fps: draggedFpsPage });
   assert.deepEqual(await writeJ2w68LightOnOpenHidDevice(hid, 22), { alreadyActive: true });
   assert.deepEqual(hid.sends, [...fpsRead, ...fpsZoneRead]);
   assert.deepEqual(hid.pages.get(0x06), draggedFpsPage);
@@ -1100,7 +1165,7 @@ test('requires both complete lighting preimages and never retries after incomple
   for (const [index, [sends, message]] of attempts.entries()) {
     const before = stockFpsPage.slice();
     before[0] = 8;
-    const hid = new FpsSpeedHid({ fps: before, malformedRead: index + 1 });
+    const hid = new LightingPagesHid({ fps: before, malformedRead: index + 1 });
     await assert.rejects(writeJ2w68LightOnOpenHidDevice(hid, 22), message);
     assert.deepEqual(hid.sends, sends);
     assert.equal(hid.listeners, 0);
@@ -1111,7 +1176,7 @@ test('treats a rejected preset submission as uncertain without a retry or restor
   const failure = new Error('HID transport lost');
   const before = stockFpsPage.slice();
   before[0] = 8;
-  const hid = new FpsSpeedHid({ fps: before, afterWrite() { throw failure; } });
+  const hid = new LightingPagesHid({ fps: before, afterWrite() { throw failure; } });
   await assert.rejects(writeJ2w68LightOnOpenHidDevice(hid, 22), error => {
     assert.match(error.message, /may have changed; nothing was restored/);
     assert.equal(error.cause, failure);
@@ -1145,7 +1210,7 @@ test('recognizes only the two complete captured FPS speed states', () => {
 });
 
 test('writes only the two measured bare FPS frames between ordered full page reads', async () => {
-  const hid = new FpsSpeedHid();
+  const hid = new LightingPagesHid();
   const trace = [];
   const dragged = await writeJ2w68FpsSpeedOnOpenHidDevice(hid, 10426, undefined, {
     expectedPreimage: stockFpsPage, trace: (direction, data) => trace.push([direction, data]),
@@ -1167,7 +1232,7 @@ test('writes only the two measured bare FPS frames between ordered full page rea
 
 test('validates both pages before an FPS speed no-op', async () => {
   for (const [fps, speed] of [[stockFpsPage, 10000], [draggedFpsPage, 10426]]) {
-    const hid = new FpsSpeedHid({ fps });
+    const hid = new LightingPagesHid({ fps });
     const result = await writeJ2w68FpsSpeedOnOpenHidDevice(hid, speed, undefined, { expectedPreimage: fps });
     assertFpsPage(result, fps, false);
     assert.deepEqual(hid.sends, [...fpsRead, ...fpsZoneRead]);
@@ -1191,7 +1256,7 @@ test('rejects unsupported, stale, malformed and non-FPS preimages without editin
     [10426, { zones: alteredZones }, undefined, /all-on brightness-255/, [...fpsRead, ...fpsZoneRead]],
     [10426, { malformedRead: 2 }, undefined, /all-on brightness-255/, [...fpsRead, ...fpsZoneRead]],
   ]) {
-    const hid = new FpsSpeedHid(options);
+    const hid = new LightingPagesHid(options);
     await assert.rejects(writeJ2w68FpsSpeedOnOpenHidDevice(hid, speed, undefined, { expectedPreimage }), error);
     assert.deepEqual(hid.sends, sends);
     assert.equal(hid.listeners, 0);
@@ -1206,7 +1271,7 @@ test('does not retry or restore FPS speed on collateral, unchanged, or malformed
     [{ malformedRead: 3 }, /page 0x06/i],
     [{ malformedRead: 4 }, /page 0x11/i],
   ]) {
-    const hid = new FpsSpeedHid(options);
+    const hid = new LightingPagesHid(options);
     await assert.rejects(writeJ2w68FpsSpeedOnOpenHidDevice(hid, 10426), error => {
       assert.match(error.message, /FPS speed write was not confirmed/);
       assert.match(error.cause.message, cause);

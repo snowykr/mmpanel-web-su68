@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from 'react';
 import { su68Labels, su68Matrix } from './su68Matrix';
-import { lightingZonePageSelector, lightingZones, layerPage, lightEffects, remapPairOffset, type BacklightBrightness, type FpsSpeed, type LightingZone } from '../../tools/encode_j2w68_remap';
+import { eqLightPresetIndex, lightingZonePageSelector, lightingZones, layerPage, lightEffects, remapPairOffset, type BacklightBrightness, type FpsSpeed, type LightingZone } from '../../tools/encode_j2w68_remap';
 import { advancedAssignmentKeyIndex } from '../../tools/read_j2w68_webhid';
 import { m2SpaceHeadTarget, type M2SpaceHeadTarget, type Su68BatchChange } from './liveReadSession';
 import { su68BatchValueMax, type LiveBatchSummary, type LivePageSummary } from './useLiveRead';
@@ -524,7 +524,7 @@ export function LiveSnapshot({
 }: LiveSnapshotProps) {
   const titleId = useId();
   const [remapLayer, setRemapLayer] = useState<1 | 2 | 3>(1);
-  const [lightIndex, setLightIndex] = useState(1);
+  const [lightIndex, setLightIndex] = useState(22);
   const [remapKey, setRemapKey] = useState(5);
   const [remapRow, setRemapRow] = useState(1);
   const [remapColumn, setRemapColumn] = useState(1);
@@ -619,11 +619,12 @@ export function LiveSnapshot({
           <span>Backlight preset</span>{" "}
           <select aria-label="Backlight preset" value={lightIndex} disabled={status === 'reading'}
             onChange={event => setLightIndex(Number(event.target.value))}>
-            {lightEffects.map(effect => <option key={effect.index} value={effect.index}>{effect.label} ({effect.index})</option>)}
+            {lightEffects.filter(effect => effect.index !== eqLightPresetIndex).map(effect =>
+              <option key={effect.index} value={effect.index}>{effect.label} ({effect.index})</option>)}
           </select>{" "}
           <button className="quiet" type="button" disabled={writingBlocked}
             onClick={() => onWriteLight(lightIndex)}>Apply preset</button>{" "}
-          (skips the active preset; switching replays captured parameters and checks that only the index changes on 0x06 and 0x11 is unchanged)
+          (skips the active preset; verifies both lighting pages and the stored target parameters; switching to or from EQ is unsupported)
         </div>
         <div className="muted">
           <span>FPS speed</span>{" "}

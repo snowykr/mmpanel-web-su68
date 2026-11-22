@@ -320,6 +320,7 @@ export function encodeJ2w68LayerFrame(layer: number) {
 // Ripple as 8 and Normal as 2 — which is what validates this mapping.
 export const lightPageSelector = 0x06;
 export const lightOffset = 0;
+export const eqLightPresetIndex = 1;
 
 export type LightEffect = {
   readonly index: number;
@@ -328,7 +329,7 @@ export type LightEffect = {
 };
 
 export const lightEffects: readonly LightEffect[] = [
-  { index: 1, label: 'EQ', frame: [0x08, 0x05, 0x01, 0x00, 0xf4, 0x01, 0x01, 0x00, 0x02, 0x05, 0x46, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00] },
+  { index: eqLightPresetIndex, label: 'EQ', frame: [0x08, 0x05, 0x01, 0x00, 0xf4, 0x01, 0x01, 0x00, 0x02, 0x05, 0x46, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00] },
   { index: 2, label: 'Normal', frame: [0x08, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00] },
   { index: 3, label: 'Breath', frame: [0x08, 0x05, 0x03, 0x00, 0x58, 0x1b, 0x00, 0x00, 0x01, 0xff, 0x00, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00] },
   { index: 4, label: 'Gradient', frame: [0x08, 0x05, 0x04, 0x00, 0x10, 0x27, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00] },
@@ -356,6 +357,20 @@ export function lightEffect(index: number): LightEffect {
   const effect = lightEffects.find(candidate => candidate.index === index);
   if (!effect) throw new RangeError('Unknown backlight preset');
   return effect;
+}
+
+// MB_INIT packs EQ separately, then the ten-byte records for indices 2–12
+// and 14–23. Compare only fields represented in the readback; e.g. this does
+// not verify EQ gain bytes outside the six-byte EQ record.
+export function matchesStoredLightPreset(body: Uint8Array, { index, frame }: LightEffect) {
+  if (body.length !== 218) return false;
+  const matches = (stored: number, start: number, end: number) => {
+    for (let i = start; i < end; i++) if (body[stored + i - start] !== frame[i]) return false;
+    return true;
+  };
+  if (index === eqLightPresetIndex) return matches(2, 8, 10) && matches(4, 4, 8);
+  const offset = 8 + 10 * (index - 2 - (index > 13 ? 1 : 0));
+  return matches(offset, 6, 12) && matches(offset + 6, 4, 6) && matches(offset + 8, 12, 14);
 }
 
 export function readLightEffect(body: Uint8Array): number | null {
