@@ -17,6 +17,7 @@ import type { J2w68Bank } from '../../tools/read_j2w68';
 
 export { ramOnlyNote };
 const traceLimit = 120;
+const disconnectedNote = 'The keyboard disconnected. Unsaved RAM edits on it are gone; read it again.';
 function hex(wire: Uint8Array) {
   return Array.from(wire, value => value.toString(16).padStart(2, '0')).join(' ');
 }
@@ -90,13 +91,15 @@ export function useLiveRead() {
     const onDisconnect = (event: Event) => {
       const before = liveRef.current;
       setLive(state => hidDisconnected(state, event));
-      if (liveRef.current !== before) setWriteNote({ tone: 'alert', text: 'The keyboard disconnected. Unsaved RAM edits on it are gone; read it again.' });
+      if (liveRef.current !== before) setWriteNote({ tone: 'alert', text: disconnectedNote });
     };
     hid.addEventListener('disconnect', onDisconnect);
     return () => hid.removeEventListener('disconnect', onDisconnect);
   }, []);
 
   const bound = () => liveRef.current.snapshot ?? liveRef.current.scene ?? undefined;
+  // The disconnect notice has done its job once the keyboard has been read again.
+  const clearDisconnectedNote = () => setWriteNote(note => note?.text === disconnectedNote ? null : note);
 
   // One device task at a time. `done` runs only for a mounted, unaborted task.
   async function task<T>(work: (hid: LiveHid, signal: AbortSignal) => Promise<T>, done: (value: T) => void,
@@ -144,14 +147,14 @@ export function useLiveRead() {
   function read() {
     return task(
       (hid, signal) => readOwnedSu68Session(hid, signal, bound(), { bank, trace: record }),
-      result => setLive(state => adoptSnapshot(state, result)),
+      result => { setLive(state => adoptSnapshot(state, result)); clearDisconnectedNote(); },
       () => { setLive(state => ({ ...state, snapshot: null, previous: null })); },
     );
   }
 
   function readScene(keys: readonly J2w68ImageKey[]) {
     return task((hid, signal) => readOwnedSu68Scene(hid, signal, keys, bound(), { trace: record }),
-      scene => setLive(state => adoptScene(state, scene)));
+      scene => { setLive(state => adoptScene(state, scene)); clearDisconnectedNote(); });
   }
 
   // Generic verified write; `label` names the change for the status line.
