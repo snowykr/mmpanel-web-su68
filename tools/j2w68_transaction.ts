@@ -432,9 +432,10 @@ function planJ2w68Write(request: J2w68WriteRequest): Plan {
     case 'counter-strafe': {
       const frame = encodeJ2w68CounterStrafe(request.mode); // validates the mode before any I/O
       return {
-        // Hardware: the `00 c8` receipt came 1–2 ms after the frame in 17 runs, 2.013 s once
-        // (su68-wasd-ws-20261122T180614099Z). Wait up to 6.5 s, returning as soon as it
-        // arrives, so a late receipt cannot land in the readback.
+        // Hardware: the `00 c8` receipt came 1–2 ms after the frame in the later native and
+        // Studio runs, but about 2.01 s after it in all three frames of the earlier
+        // su68-wasd-ws-20261122T1806…/1807…/1808… captures. Wait up to 6.5 s, returning as
+        // soon as it arrives, so a late receipt cannot land in the readback.
         family: 'key', target: 'p3', reads: ['dev', 'p3'], receipt: 'key-receipt', receiptTimeoutMs: 6500,
         persistence: 'ram', alwaysSend: false,
         build(scene) {
