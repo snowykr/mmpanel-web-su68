@@ -34,6 +34,8 @@ Use `node tools/inspect_su68_capture.mjs <capture.pcap>` for classic pcap bank a
 
 `alternateHidInterrupts` lists USBPcap transport metadata for attributed interrupt endpoint `0x04` or `0x84`: frame, endpoint, submission/completion, status, truncation, captured byte count and the first byte, if present. It does not decode Report `0x05`, claim a successful command, or include alternate-interface data in any MI_02 comparison.
 
+`counterStrafeReadbacks` reports isolated, status-zero `08 03 09/0a/0b` submissions with complete page `0x13` brackets. It compares all 4,808 bytes, including the fourth mode marker omitted by the advertised projection. A complete `DEV_INIT` bracket adds the observed zero-based Programming indices and raw config changes separately. `matchesExpectedPage` describes the page transition, not the layer when config is missing, physical key behavior, or reconnect persistence.
+
 `wirelessConfigPages` retains complete one-fragment, five-byte `G24_INIT` (`0x0f`) exchanges separately from `DEV_INIT`. The first byte is the stock AirRate readback candidate, not a wired polling-rate measurement or a settings command.
 
 `auxiliaryLightingPages` separately retains the complete candidate and advertised projections of `0x07` MixTop (750/378 bytes), `0x08` MixEnter (612/612 bytes), and `0x09` MixCircle (106/90 bytes). Partial or invalid exchanges do not yield candidate images. These rows are offline read evidence and are not inputs to the preset and zone write comparisons.

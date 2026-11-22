@@ -355,6 +355,44 @@ test('counts only gaps containing exactly one outbound HAND submission', () => {
   assert.equal(banks[0].status, 'incomplete');
 });
 
+test('attributes all four WASD mode bytes to an isolated successful submission', () => {
+  const before = Buffer.alloc(4808);
+  const after = Buffer.from(before);
+  for (const offset of [1096, 1992, 2056, 2120]) after[offset] = 4;
+  const config = Buffer.from('050002010100010a013700000100', 'hex');
+  const read = (selector, value, options) => [pageRequest(selector), ...pageFragments(selector, value, options)];
+  const dev = () => read(1, config, { total: 2, length: 2 });
+  const { counterStrafeReadbacks: [mode] } = inspectSu68Capture(pcap([
+    ...identity(), ...dev(), ...read(0x13, before), outFrame([8, 3, 9]), packet({ endpoint: 3 }),
+    ...read(0x13, after), ...dev(),
+  ]));
+  assert.equal(mode.mode, 'wasdDks');
+  assert.equal(mode.matchesExpectedPage, true);
+  assert.deepEqual(mode.changes, [1096, 1992, 2056, 2120].map(offset => ({ offset, before: 0, after: 4 })));
+  assert.deepEqual(mode.deviceConfig, {
+    beforeRequestFrame: 3, afterRequestFrame: 812, changes: [],
+    programmingLayerIndexBefore: 2, programmingLayerIndexAfter: 2,
+  });
+});
+
+test('distinguishes SNAP collateral changes and withholds attribution across other settings reports', () => {
+  const before = Buffer.alloc(4808);
+  const after = Buffer.from(before);
+  after[1992] = after[2120] = 5;
+  after[2121] = 0x77;
+  const capture = (...barrier) => inspectSu68Capture(pcap([
+    ...identity(), pageRequest(0x13), ...pageFragments(0x13, before),
+    outFrame([8, 3, 0x0b]), packet({ endpoint: 3 }), ...barrier,
+    pageRequest(0x13), ...pageFragments(0x13, after),
+  ])).counterStrafeReadbacks;
+  const [mode] = capture();
+  assert.equal(mode.mode, 'snap');
+  assert.equal(mode.matchesExpectedPage, false);
+  assert.equal(mode.deviceConfig, null);
+  assert.deepEqual(mode.changes.map(change => change.offset), [1992, 2120, 2121]);
+  assert.deepEqual(capture(outFrame([8, 0x11]), packet({ endpoint: 3 })), []);
+});
+
 test('reports a complete 401×8 programming page from the full candidate prefix', () => {
   const candidate = candidatePrefix();
   // Key 1 starts at candidate byte 81, inside a nonfinal fragment's four

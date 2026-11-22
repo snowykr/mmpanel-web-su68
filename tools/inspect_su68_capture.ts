@@ -4,6 +4,7 @@ import {
   decodeJ2w68MacroSteps, echoesJ2w68MacroDescriptor, j2w68MacroSequenceBytesPerStep,
   j2w68AuxiliaryLightingPageProfiles, j2w68ComboPageProfile, j2w68WirelessConfigPageProfile, j2w68ComboPageSelector, j2w68ProgrammingPageProfile, j2w68ProgrammingPageSelectors as programmingPageSelectors, readJ2w68MacroDescriptor,
 } from './decode_j2w68.ts';
+import { modeOffTable, readModeWrite, snapOnTable, wasdDksTable } from './encode_j2w68_remap.ts';
 
 export const maxCaptureBytes = 32 * 1024 * 1024;
 type Bank = 1 | 2 | 3;
@@ -951,6 +952,32 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     readbackBoundaries(magneticWrites, magneticReadSelectors));
   const lightingReadbacks = compareLightingReadbacks(lightingPages, lightingWrites,
     readbackBoundaries(lightingWrites, new Set(lightingPageSelectors)));
+  // Keep page evidence distinct from the active-layer and USB-completion facts.
+  const counterStrafeReadbacks = [];
+  const matchModePage = readbackMatcher(programmingPages.filter(({ selector }) => selector === 0x13),
+    page => page.candidateFullPrefixHex);
+  const matchModeConfig = readbackMatcher(deviceConfigPages, page => page.candidateFullHex);
+  const boundaryFrames = readbackBoundaries(programmingWrites, new Set([0x01, ...programmingPageSelectors]));
+  for (const bracket of isolatedWriteBrackets(programmingWrites, boundaryFrames)) {
+    const { command, logicalHex } = bracket.write;
+    if (command !== 0x03 || !/^0+$/.test(logicalHex.slice(6))) continue;
+    const table = parseInt(logicalHex.slice(4, 6), 16);
+    const mode = table === modeOffTable ? 'off' : table === wasdDksTable ? 'wasdDks' : table === snapOnTable ? 'snap' : null;
+    if (mode === null) continue;
+    const page = matchModePage(bracket);
+    if (!page) continue;
+    const config = matchModeConfig(bracket);
+    const result = readModeWrite(bytesFromHex(page.beforeHex), bytesFromHex(page.afterHex), mode);
+    counterStrafeReadbacks.push({
+      writeFrame: bracket.frame, completionFrame: bracket.completionFrame, mode, ...page.comparison,
+      matchesExpectedPage: result.applied,
+      deviceConfig: config && {
+        ...config.comparison,
+        programmingLayerIndexBefore: parseInt(config.beforeHex.slice(4, 6), 16),
+        programmingLayerIndexAfter: parseInt(config.afterHex.slice(4, 6), 16),
+      },
+    });
+  }
   const auxiliaryLightingPages = pageExchanges.filter(
     (exchange): exchange is PageExchange<keyof typeof j2w68AuxiliaryLightingPageProfiles> =>
       Object.hasOwn(j2w68AuxiliaryLightingPageProfiles, exchange.selector),
@@ -1014,5 +1041,5 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     }
     return { ...request, precedingDescriptor, fragments, status, candidateFullHex, hostLayoutCandidate };
   });
-  return { device, reports, alternateHidInterrupts, banks, magneticWrites, magneticCacheTokenWrites, magneticReadbacks, deviceConfigPages, wirelessConfigPages, settingsWrites, programmingPages, programmingWrites, lightingPages, lightingWrites, lightingReadbacks, auxiliaryLightingPages, comboPages, comboWrites, macroSequencePages, macros, ignored };
+  return { device, reports, alternateHidInterrupts, banks, magneticWrites, magneticCacheTokenWrites, magneticReadbacks, deviceConfigPages, wirelessConfigPages, settingsWrites, programmingPages, programmingWrites, counterStrafeReadbacks, lightingPages, lightingWrites, lightingReadbacks, auxiliaryLightingPages, comboPages, comboWrites, macroSequencePages, macros, ignored };
 }
