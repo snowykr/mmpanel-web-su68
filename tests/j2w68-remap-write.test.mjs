@@ -31,6 +31,9 @@ class Hid extends EventTarget {
   remapSideEffect = null;
   remapTailSideEffect = null;
   tailChange = null;
+  modeTailByte = 0;
+  modeTailSideEffect = false;
+  modeApplied = false;
   rewriteToken = false;
   constructor(accept, fragments = 24, fragmentBytes = 12) {
     super(); this.accept = accept; this.fragments = fragments; this.fragmentBytes = fragmentBytes;
@@ -64,6 +67,8 @@ class Hid extends EventTarget {
           const target = this.pages.get(this.selectedPage);
           target[1328] = table === 0x0b ? 0x05 : table === 0x09 ? 0x04 : 0x00;
           if (table !== 0x0b) target[732] = target[1372] = target[1328];
+          this.modeTailByte = target[1328];
+          this.modeApplied = true;
         }
       } else {
         const payload = logical.slice(3, 20);
@@ -112,6 +117,10 @@ class Hid extends EventTarget {
     payload[6] = index >> 8;
     payload[7] = config ? this.configAdvertisedBytes : this.fragmentBytes;
     payload.set((config ? this.config : this.pages.get(this.reading)).subarray(start, start + stride), 8);
+    if (this.reading === 0x13 && this.fragments === 401 && index === 177) {
+      payload[16] = this.modeTailByte; // Full offset 2120, outside the advertised eight bytes.
+      if (this.modeApplied && this.modeTailSideEffect) payload[17] = 0x77;
+    }
     if (this.tailChange) {
       const [page, offset, value] = this.tailChange;
       if (page === this.reading && Math.floor(offset / 12) + 1 === index) {
@@ -425,13 +434,13 @@ test('encodes the counter-strafe modes as one bare table-selector frame', () => 
   assert.deepEqual(frame('wasdDks'), [0x08, 0x03, 0x09, ...Array(17).fill(0)]);
 });
 
-test('selects layer 3 and confirms the SNAP marker on page 0x13', async () => {
-  const hid = new Hid(true, 112);
+test('selects layer 3 and confirms both SNAP markers in the full page', async () => {
+  const hid = new Hid(true, 401, 8);
   hid.selectedPage = 0x02;
   const result = await writeJ2w68ModeOnOpenHidDevice(hid, 'snap', undefined);
   assert.equal(result.applied, true);
   assert.equal(result.state, 'snap');
-  assert.deepEqual(result.changed, [1328]);
+  assert.deepEqual(result.changed, [1992, 2120]);
   assert.deepEqual(hid.layerSend.slice(0, 5), [0x08, 0x02, 0x05, 0x00, 0x02]);
   assert.equal(hid.pages.get(0x02)[1328], 0);
   const records = hid.sends.filter(frame => frame[0] === 0x08 && frame[1] === 0x03);
@@ -439,45 +448,59 @@ test('selects layer 3 and confirms the SNAP marker on page 0x13', async () => {
   assert.equal(records[0][2], 0x0b);
 });
 
-test('checks all three known markers after switching from WASD DKS to off', async () => {
-  const hid = new Hid(true, 120);
-  hid.page[732] = hid.page[1328] = hid.page[1372] = 0x04;
+test('clears all four WASD DKS markers, including the unprojected record', async () => {
+  const hid = new Hid(true, 401, 8);
+  hid.page[732] = hid.page[1328] = hid.page[1372] = hid.modeTailByte = 0x04;
   const result = await writeJ2w68ModeOnOpenHidDevice(hid, 'off', undefined);
   assert.equal(result.applied, true);
   assert.equal(result.state, 'off');
-  assert.deepEqual(result.changed, [732, 1328, 1372]);
+  assert.deepEqual(result.changed, [1096, 1992, 2056, 2120]);
   assert.equal(hid.sends.filter(frame => frame[0] === 0x08 && frame[1] === 0x03)[0][2], 0x0a);
 });
 
 test('reports an unconfirmed mode write and the marker it actually read', async () => {
-  const hid = new Hid(false, 112);
+  const hid = new Hid(false, 401, 8);
   const result = await writeJ2w68ModeOnOpenHidDevice(hid, 'snap', undefined);
   assert.equal(result.applied, false);
   assert.equal(result.state, 'off');
 });
 
-test('confirms WASD DKS from the three bytes it sets', async () => {
-  const hid = new Hid(true, 120);
+test('confirms WASD DKS from the four full-page bytes it sets', async () => {
+  const hid = new Hid(true, 401, 8);
   const result = await writeJ2w68ModeOnOpenHidDevice(hid, 'wasdDks', undefined);
   assert.equal(result.applied, true);
-  assert.deepEqual(result.changed, [732, 1328, 1372]);
+  assert.deepEqual(result.changed, [1096, 1992, 2056, 2120]);
   assert.equal(result.state, 'wasdDks');
 });
 
-test('refuses to set a mode when the existing marker is unknown', async () => {
-  const hid = new Hid(true, 120);
-  hid.page[1328] = 0x07;
-  await assert.rejects(writeJ2w68ModeOnOpenHidDevice(hid, 'snap'), /unrecognized counter-strafe marker/);
-  assert.deepEqual(settingsFrames(hid), []);
-  assert.equal(hid.page[1328], 0x07);
+test('refuses a mode change when the fourth marker disagrees with the projected marker', async () => {
+  const hid = new Hid(true, 401, 8);
+  hid.page[1328] = 0x05;
+  await assert.rejects(writeJ2w68ModeOnOpenHidDevice(hid, 'snap'), /recognized four-byte mode preimage/);
+  assert.deepEqual(hid.sends.filter(([head, command]) => head === 8 && command !== 0), []);
 });
 
-test('does not send Off if the last known marker cannot be read', async () => {
-  const hid = new Hid(true, 112);
-  hid.page[1328] = 0x05;
-  await assert.rejects(writeJ2w68ModeOnOpenHidDevice(hid, 'off'), /too short to verify the requested mode/);
+test('rejects a projected-only page before sending even a layer selector', async () => {
+  const hid = new Hid(true, 120);
+  await assert.rejects(writeJ2w68ModeOnOpenHidDevice(hid, 'off'), /complete page 0x13/);
+  assert.deepEqual(hid.sends.filter(([head, command]) => head === 8 && command !== 0), []);
+});
+
+test('does not send a mode frame if layer selection changes the full page', async () => {
+  const hid = new Hid(true, 401, 8);
+  hid.selectedPage = 0x02;
+  hid.selectorPageSideEffect = () => { hid.modeTailByte = 0x05; };
+  await assert.rejects(writeJ2w68ModeOnOpenHidDevice(hid, 'snap'), /changed during layer selection/);
   assert.deepEqual(settingsFrames(hid), []);
-  assert.equal(hid.page[1328], 0x05);
+});
+
+test('rejects a matching SNAP marker pair with unrelated unprojected drift', async () => {
+  const hid = new Hid(true, 401, 8);
+  hid.modeTailSideEffect = true;
+  const result = await writeJ2w68ModeOnOpenHidDevice(hid, 'snap');
+  assert.equal(result.applied, false);
+  assert.deepEqual(result.changed, [1992, 2120, 2121]);
+  assert.deepEqual(settingsFrames(hid).map(frame => frame[2]), [0x0b]);
 });
 
 test('reads the counter-strafe marker only from layer 3', () => {

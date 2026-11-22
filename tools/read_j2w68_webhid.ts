@@ -1,5 +1,5 @@
 import { readJ2w68Layer1Macro, readJ2w68M1, readJ2w68MagneticState, readJ2w68Page, readJ2w68PageCrc, readJ2w68Version, type J2w68Trace, type J2w68Bank } from './read_j2w68.ts';
-import { dksCommand, encodeJ2w68BacklightBrightnessFrame, encodeJ2w68FpsSpeedFrame, encodeJ2w68LayerFrame, encodeJ2w68LightingZoneFrame, eqLightPresetIndex, isOrdinaryProgrammingRecord, layerPage, programmingLayerConfigImage, lightEffect, lightOffset, lightPageSelector, lightingZonePageSelector, lightingZones, matchesStoredLightPreset, readBacklightBrightness, readFpsSpeed, readLightingZoneStates, readLightWrite, fnCommand, mediaCommand, encodeJ2w68DksClearRecord, encodeJ2w68DksRecord, encodeJ2w68DksSession, encodeJ2w68RemapSession, encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, key5TypeOffset, modeOffset, remapPairOffset, readDksWrite, readModeWrite, readRemapWrite, readAssignmentClear, readCounterStrakeMode, readTypeWrite, type BacklightBrightness, type DksAssignment, type DksClear, type CounterStrakeMode, type FnAssignment, type FpsSpeed, type J2w68Layer, type LightingZone, type MediaAssignment, type RemapBinding } from './encode_j2w68_remap.ts';
+import { dksCommand, encodeJ2w68BacklightBrightnessFrame, encodeJ2w68FpsSpeedFrame, encodeJ2w68LayerFrame, encodeJ2w68LightingZoneFrame, eqLightPresetIndex, isCounterStrafePreimage, isOrdinaryProgrammingRecord, layerPage, programmingLayerConfigImage, lightEffect, lightOffset, lightPageSelector, lightingZonePageSelector, lightingZones, matchesStoredLightPreset, readBacklightBrightness, readFpsSpeed, readLightingZoneStates, readLightWrite, fnCommand, mediaCommand, encodeJ2w68DksClearRecord, encodeJ2w68DksRecord, encodeJ2w68DksSession, encodeJ2w68RemapSession, encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, key5TypeOffset, remapPairOffset, readDksWrite, readModeWrite, readRemapWrite, readAssignmentClear, readCounterStrakeMode, readTypeWrite, type BacklightBrightness, type DksAssignment, type DksClear, type CounterStrakeMode, type FnAssignment, type FpsSpeed, type J2w68Layer, type LightingZone, type MediaAssignment, type RemapBinding } from './encode_j2w68_remap.ts';
 import { decodeJ2w68Input, encodeJ2w68PageRead, frameJ2w68Output, j2w68ProgrammingPageProfile, type J2w68PageCrcOpcode } from './decode_j2w68.ts';
 
 interface OpenHidDevice extends EventTarget {
@@ -538,10 +538,7 @@ export async function writeJ2w68TypeOnOpenHidDevice(
   return { applied: result.applied, kind, page: after.bytes, changed: result.changed, values: result.values };
 }
 
-// The counter-strafe segment is the one mode this client can both set and read
-// back: the stock client sends one bare table-selector frame, and the device
-// serialises the result into page 0x13. Readback checks the known fields
-// for the requested mode and rejects collateral content changes.
+// Confirm a bare counter-strafe selector against complete layer-3 images.
 export async function writeJ2w68ModeOnOpenHidDevice(
   device: OpenHidDevice, mode: CounterStrakeMode, signal?: AbortSignal, { trace }: SessionOptions = {},
 ) {
@@ -556,17 +553,21 @@ export async function writeJ2w68ModeOnOpenHidDevice(
     await new Promise(resolve => setTimeout(resolve, 300));
   }, { tolerateUnsolicited: true });
 
-  await selectJ2w68LayerOnOpenHidDevice(device, advancedLayer, signal, { trace });
-  const before = await readPage();
-  if (before.bytes.length <= (mode === 'snap' ? modeOffset : 1372)) {
-    throw new Error('Page 0x13 is too short to verify the requested mode; no mode frame was sent.');
+  const { candidateFullBytes: before } = await readPage();
+  if (!isCounterStrafePreimage(before)) {
+    throw new Error('Counter-strafe requires a complete page 0x13 with a recognized four-byte mode preimage; no settings were written.');
   }
-  if (readCounterStrakeMode(advancedPageSelector, before.bytes) === 'unknown') {
-    throw new Error('Page 0x13 has an unrecognized counter-strafe marker; no mode frame was sent.');
+  await selectJ2w68LayerOnOpenHidDevice(device, advancedLayer, signal, { trace });
+  const { candidateFullBytes: selected } = await readPage();
+  if (!selected || !sameBytes(selected, before)) {
+    throw new Error('Page 0x13 changed during layer selection; no counter-strafe mode frame was sent.');
   }
   await write();
   const after = await readPage();
-  const result = readModeWrite(before.bytes, after.bytes, mode);
+  if (!after.candidateFullBytes) {
+    throw new Error('Counter-strafe write was not confirmed: a complete page 0x13 was not returned. The keyboard may have changed; nothing was restored.');
+  }
+  const result = readModeWrite(before, after.candidateFullBytes, mode);
   return {
     applied: result.applied, mode, changed: result.changed, expected: result.expected,
     state: readCounterStrakeMode(after.selector, after.bytes), page: after.bytes,

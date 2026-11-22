@@ -1580,8 +1580,11 @@ test('matching values in unrelated fields do not confirm a programming write', (
   before[220] = after[220] = 4;
   after[400] = 1;
   assert.equal(readAssignmentClear(before, after).applied, false);
-  after[400] = 5;
-  assert.equal(readModeWrite(before, after, 'snap').applied, false);
+  const modeBefore = new Uint8Array(4808);
+  const modeAfter = modeBefore.slice();
+  modeAfter[1992] = modeAfter[2120] = 5;
+  modeAfter[400] = 5;
+  assert.equal(readModeWrite(modeBefore, modeAfter, 'snap').applied, false);
 });
 
 test('rejects a preset change accompanied by another change or a shorter read', () => {

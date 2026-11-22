@@ -506,8 +506,8 @@ export function useLiveRead() {
       if (mounted.current) {
         const label = mode === 'off' ? 'off' : mode === 'snap' ? 'SNAP' : 'WASD DKS';
         setRemap(result.applied
-          ? `Layer 3 page 0x13 readback matched the ${label} counter-strafe markers.`
-          : 'Layer 3 page 0x13 did not confirm the requested counter-strafe markers. The keyboard may have changed; nothing was restored.');
+          ? `Complete layer 3 page 0x13 readback confirmed ${label} counter-strafe.`
+          : 'Complete layer 3 page 0x13 did not confirm the requested counter-strafe change. The keyboard may have changed; nothing was restored.');
         setStatus(snapshot ? 'ready' : 'idle');
       }
     } catch (failure) {

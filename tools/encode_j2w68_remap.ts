@@ -122,16 +122,11 @@ export function readTypeWrite(before: Uint8Array, after: Uint8Array, expectedVal
   return { applied, changed, values };
 }
 
-// For the counter-strafe controls the stock client sends one bare table selector,
-// with no begin/end wrapper and no payload. The three selectors match the stock
-// command enum — WASD_DKS_ON, WASD_DKS_SNAP_OFF, SNAP_TAB_ON — and each was
-// replayed on firmware 1.5.7 with a page diff:
-//
-//   0x09 sets page[732], page[1328] and page[1372] to 0x04
-//   0x0b sets page[1328] to 0x05
-//   0x0a returns all three to 0x00
-//
-// These are readback markers, not physical counter-strafe behavior tests.
+// Counter-strafe changes mode bytes at the start of four layer-3 records.
+// The fourth byte, at full offset 2120, is omitted by the advertised projection.
+const wasdModeOffsets = [1096, 1992, 2056, 2120] as const;
+const snapModeOffsets = [1992, 2120] as const;
+const modePageBytes = j2w68ProgrammingPageProfile.headerBytes + 75 * j2w68ProgrammingPageProfile.recordBytes;
 export const modeOffTable = 0x0a;
 export const wasdDksTable = 0x09;
 export const snapOnTable = 0x0b;
@@ -155,15 +150,28 @@ export function encodeJ2w68ModeFrame(mode: CounterStrakeMode) {
   return frameJ2w68Output(logical);
 }
 
-// A mode write is confirmed by every byte it changed holding the requested
-// value: SNAP touches one byte, WASD DKS touches three, and off zeroes whichever
-// of them the previous mode had set.
+export function isCounterStrafePreimage(bytes: Uint8Array | null): bytes is Uint8Array {
+  if (bytes?.length !== modePageBytes) return false;
+  const [w, a, s, d] = wasdModeOffsets;
+  const side = bytes[w];
+  const middle = bytes[a];
+  return side === bytes[s] && middle === bytes[d] &&
+    ((side === 0 && (middle === 0 || middle === snapOnValue)) ||
+      (side === wasdDksValue && (middle === wasdDksValue || middle === snapOnValue)));
+}
+
 export function readModeWrite(before: Uint8Array, after: Uint8Array, mode: CounterStrakeMode) {
-  const changed = bodyDiff(before, after);
   const expected = counterStrakeValues[mode];
-  const fields = mode === 'snap' ? [1328] : [732, 1328, 1372];
-  const applied = before.length === after.length && changed.length > 0 &&
-    fields.every(offset => after[offset] === expected) && changed.every(offset => fields.includes(offset));
+  const changed: number[] = [];
+  if (!isCounterStrafePreimage(before) || after.length !== modePageBytes) return { applied: false, changed, expected };
+  const fields: readonly number[] = mode === 'snap' ? snapModeOffsets : wasdModeOffsets;
+  let unrelatedChange = false;
+  for (let i = 0; i < before.length; i++) {
+    if (after[i] === before[i]) continue;
+    changed.push(i);
+    if (!fields.includes(i)) unrelatedChange = true;
+  }
+  const applied = !unrelatedChange && changed.length > 0 && fields.every(offset => after[offset] === expected);
   return { applied, changed, expected };
 }
 

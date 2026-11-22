@@ -241,7 +241,7 @@ const capabilityRows = [
   ['Magnetic edits beyond one M1 key', 'one fixed press, RT flag, or RT threshold field per batch on active M1; one Space RT head action on active M2'],
   ['Layered remap', 'target pair readback for record 5 on layers 1–3 and record 6 on layer 1 only'],
   ['DKS, FN, media and clear', 'record 5 on layer 3 only; DKS trigger cannot be read back'],
-  ['Counter-strafe', 'Off, WASD DKS and SNAP; checks known markers on the layer 3 page'],
+  ['Counter-strafe', 'Off, WASD DKS and SNAP; verifies the full layer 3 page'],
   ['Backlight presets', 'captured frames only when stored target parameters match; confirmation requires only the index to change on page 0x06'],
   ['FPS speed', 'stock values 10000 and 10426 only; requires the exact active FPS and all-on brightness-255 preimages'],
   ['Lighting zones', `read the 16 stock switch combinations at brightness 255 on page 0x${lightingZonePageSelector.toString(16)} and toggle one reported switch per write; physical lighting can change together`],
@@ -753,7 +753,7 @@ export function LiveSnapshot({
             onClick={() => onWriteMode('wasdDks')}>WASD DKS</button>{" "}
           <button className="quiet" type="button" disabled={writingBlocked}
             onClick={() => onWriteMode('snap')}>SNAP</button>{" "}
-          (selects layer 3, sends one mode frame, and checks the known markers on page 0x13, not physical key behavior)
+          (selects layer 3, sends one mode frame, and verifies the complete page 0x13)
         </div>
         {remap && <p className="status" role="status">{remap}</p>}
         {pageCrcs && pageCrcs.length > 0 && <p className="muted">Page checksums (read-only, opaque device values):{" "}
