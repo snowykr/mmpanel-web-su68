@@ -538,6 +538,13 @@ export async function writeJ2w68TypeOnOpenHidDevice(
   return { applied: result.applied, kind, page: after.bytes, changed: result.changed, values: result.values };
 }
 
+const counterStrafeStatus = Uint8Array.of(
+  0, 0xc8, 0, 0, 0, 0, 0, 0, 0xff, 0, 0, 0, 0xff, 0, 0xff, 0, 0, 0, 0, 0,
+);
+const counterStrafeOffStatus = Uint8Array.of(
+  0, 0xc8, 0, 0xc9, 0, 0, 0, 0, 0xff, 0, 0, 0, 0xff, 0, 0xff, 0, 0, 0, 0, 0,
+);
+
 // Confirm a bare counter-strafe selector against complete layer-3 images.
 export async function writeJ2w68ModeOnOpenHidDevice(
   device: OpenHidDevice, mode: CounterStrakeMode, signal?: AbortSignal, { trace }: SessionOptions = {},
@@ -545,13 +552,22 @@ export async function writeJ2w68ModeOnOpenHidDevice(
   const frame = encodeJ2w68ModeFrame(mode);
   const readPage = () => readJ2w68PageOnOpenHidDevice(device, advancedPageSelector, signal, { trace });
   const write = () => withReportChannel(device, signal, async (transport, session) => {
-    trace?.('tx', frame.data);
-    await transport.send(frame.reportId, frame.data, session, false);
-    // The device answers this frame with a status report. Closing the channel
-    // immediately would hand that report to the verification read, which would
-    // reject it as a malformed page reply, so stay open long enough to absorb it.
-    await new Promise(resolve => setTimeout(resolve, 300));
-  }, { tolerateUnsolicited: true });
+    // A real WASD command returned this status after 2 seconds. Wait for it
+    // before asking for 0x13 so it cannot race the first page fragment.
+    const deadline = AbortSignal.any([session, AbortSignal.timeout(6500)]);
+    try {
+      trace?.('tx', frame.data);
+      await transport.send(frame.reportId, frame.data, deadline, true);
+      const { reportId, data } = await transport.receive(deadline);
+      deadline.throwIfAborted();
+      trace?.('rx', new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+      const logical = decodeJ2w68Input(reportId, data);
+      if (!sameBytes(logical, counterStrafeStatus) &&
+          !(mode === 'off' && sameBytes(logical, counterStrafeOffStatus))) throw new Error('Unexpected mode status.');
+    } catch (cause) {
+      throw new Error('Counter-strafe status was not confirmed. Read page 0x13 to check the device; nothing was retried or restored.', { cause });
+    }
+  });
 
   const { candidateFullBytes: before } = await readPage();
   if (!isCounterStrafePreimage(before)) {

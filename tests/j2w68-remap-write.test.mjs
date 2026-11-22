@@ -34,6 +34,7 @@ class Hid extends EventTarget {
   modeTailByte = 0;
   modeTailSideEffect = false;
   modeApplied = false;
+  emitModeStatus = () => this.emitInput(Buffer.from('00c8000000000000ff000000ff00ff0000000000', 'hex'));
   rewriteToken = false;
   constructor(accept, fragments = 24, fragmentBytes = 12) {
     super(); this.accept = accept; this.fragments = fragments; this.fragmentBytes = fragmentBytes;
@@ -70,6 +71,7 @@ class Hid extends EventTarget {
           this.modeTailByte = target[1328];
           this.modeApplied = true;
         }
+        this.emitModeStatus();
       } else {
         const payload = logical.slice(3, 20);
         this.pending = {
@@ -127,8 +129,11 @@ class Hid extends EventTarget {
         payload[8 + offset % 12] = value;
       }
     }
-    const masked = payload.map((byte, i) => byte ^ rxMask[i]);
     this.emitted = index;
+    this.emitInput(payload);
+  }
+  emitInput(payload) {
+    const masked = payload.map((byte, i) => byte ^ rxMask[i]);
     const event = Object.assign(new Event('inputreport'), {
       reportId: 4, data: new DataView(masked.buffer, masked.byteOffset, masked.byteLength),
     });
@@ -471,6 +476,41 @@ test('confirms WASD DKS from the four full-page bytes it sets', async () => {
   assert.equal(result.applied, true);
   assert.deepEqual(result.changed, [1096, 1992, 2056, 2120]);
   assert.equal(result.state, 'wasdDks');
+});
+
+test('waits for the delayed WASD status before beginning the complete page readback', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const hid = new Hid(true, 401, 8);
+  const { promise: sent, resolve } = Promise.withResolvers();
+  const emitStatus = hid.emitModeStatus;
+  hid.emitModeStatus = () => resolve(hid.sends.length);
+  const result = writeJ2w68ModeOnOpenHidDevice(hid, 'wasdDks');
+  const sendCount = await sent;
+  t.mock.timers.tick(2013);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(hid.sends.length, sendCount, 'verification must not race the mode status');
+  emitStatus();
+  assert.equal((await result).state, 'wasdDks');
+  assert.deepEqual(settingsFrames(hid).map(frame => frame[2]), [0x09]);
+});
+
+test('stops after a different mode status without another write or page request', async () => {
+  const hid = new Hid(true, 401, 8);
+  hid.emitModeStatus = () => hid.emitInput(Buffer.from('00c8000000000001ff000000ff00ff0000000000', 'hex'));
+  await assert.rejects(writeJ2w68ModeOnOpenHidDevice(hid, 'wasdDks'), /status was not confirmed/);
+  assert.equal(hid.sends.at(-1)[2], 0x09);
+  assert.deepEqual(settingsFrames(hid).map(frame => frame[2]), [0x09]);
+});
+
+test('accepts the alternate observed status only for Off, still requiring full readback', async () => {
+  for (const mode of ['off', 'wasdDks']) {
+    const hid = new Hid(true, 401, 8);
+    hid.page[732] = hid.page[1328] = hid.page[1372] = hid.modeTailByte = 4;
+    hid.emitModeStatus = () => hid.emitInput(Buffer.from('00c800c900000000ff000000ff00ff0000000000', 'hex'));
+    const result = writeJ2w68ModeOnOpenHidDevice(hid, mode);
+    if (mode === 'off') assert.equal((await result).applied, true);
+    else await assert.rejects(result, /status was not confirmed/);
+  }
 });
 
 test('refuses a mode change when the fourth marker disagrees with the projected marker', async () => {

@@ -76,6 +76,8 @@ Status: **done** = implemented and verified on this sample for the stated scope;
 - [x] **Show raw macro toggles without widening the read.** The verified four-step Layer 1 read now displays raw roll, combo and delay fields from the complete descriptor. [Captured images](docs/PROTOCOL.md#saved-test-macro-descriptor-echo-on-reload) replayed successfully at 1280 × 720 with no settings writes.
 - [x] **Read all four layer-3 counter-strafe markers.** Studio no longer reports a mode from projected A alone. The [archive-backed Chromium check](docs/PROTOCOL.md#the-counter-strafe-modes-are-bare-selector-frames) displayed A/D SNAP for the captured page and unknown when only the unprojected D marker disagreed.
 
+- [x] **Wait for the measured counter-strafe status before verifying the page.** The [hardware trace](docs/PROTOCOL.md#delayed-mode-status-and-interrupted-physical-test) showed a 2.013-second WASD status and an alternate Off status. Studio's scoped wait and full-page comparison passed desktop Chromium replay; the independent native recovery restored all six original pages.
+
 ### Hardware acceptance gaps
 
 - [ ] **Validate magnetic editor units, limits, and key mapping.** Distinguish stock display conversions and serialization bounds from measured travel and firmware-accepted ranges. The [A trial and inconclusive `(2,2)` test](docs/PROTOCOL.md#physical-key-mapping-and-rapid-trigger-effect) show that a full settings readback does not alone identify the physical key or prove an 800 threshold suppresses it under every condition.

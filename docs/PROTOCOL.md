@@ -837,6 +837,16 @@ Desktop Chromium at 1280 × 720 replayed the measured complete page images throu
 
 The read-only browser check replayed the archived SNAP image as **A/D SNAP** and a second complete image with only unprojected D offset `2120` changed to zero as **unknown**, even though the projected A marker remained `05`. Both reads closed the handle without a device write.
 
+#### Delayed mode status and interrupted physical test
+
+On `snowin`, `su68-wasd-ws-20261122T180614099Z/trace.pcap` (SHA-256 prefix `f3e70da8a9f8c4e03`) confirmed the layer selector, then submitted one `08 03 09` at 9817 (status-zero completion 9818). The `00 c8 00 00 …` mode status arrived at 9821, **2.013 s** after submission and ahead of the first reply to the intervening `DEV_INIT` request at 9819. The strict native reader stopped rather than treating the status as an INIT fragment. The operator was not cued to press keys in that capture.
+
+A fresh independent read in `su68-wasd-ws-recovery-20261122T180728302Z/trace.pcap` (SHA-256 prefix `8dc309bf65a9cb655`) confirmed the exact Layer 3 WASD preimage (`04 04 04 04` and no other table changes). Its only settings OUT was the approved Off at 4911/4912. At 4913, **2.012 s** after submission, it returned `00c800c900000000ff000000ff00ff0000000000`, differing from the earlier status only at logical byte 3. Subsequent independent reads in `su68-wasd-ws-off-postflight-20261122T180758481Z/trace.pcap` (SHA-256 prefix `14d3b823301500db`) confirmed that Off had applied exactly. The only settings OUT there was returning to Programming 1 at 4911/4912. Final `DEV_INIT`, all three complete Programming tables and both lighting pages matched the original scene byte-for-byte. Neither WASD nor Off was resent.
+
+Studio now waits for the exact observed mode status before starting `0x13` readback, for at most 6.5 seconds. Off alone allows the second observed status shape. Neither status replaces the full-page comparison; unexpected or missing status stops without retry or automatic restoration. The delayed WASD and alternate Off receipts replayed against complete pages in the 1280 × 720 Chromium smoke; both operations reported success and closed the mock HID handle. This software verification did not send hardware writes.
+
+#### Physical A/D overlap
+
 On `snowin`, with MMPanel closed and no settings writes, the operator made isolated physical A, S and D presses, then overlapped A → D and D → A with the second key released first. `stock-541-physical-read-20261122T172814840Z/trace.pcap` (SHA-256 `7f99b015ef7ea73a96778cff91d209fcd4104b8c9aebd41503deafed347714a`) contains a matched `2233:0061` descriptor and exactly 14 successful `MI_01` input reports. Frames 7–17 gave isolated A, S, D states, each followed by release. Frames 19/21/23/25 gave `A → A+D → A → released`; 27/29/31/33 gave `D → A+D → D → released`. No other keys or settings traffic appeared. These establish normal overlapping output on the unchanged Programming-1 fixture, not the behavior of the three selected Programming-3 modes. They do not independently verify S or D's magnetic matrix coordinates.
 
 The operator then repeated both overlap orders on confirmed Programming-3 fixtures. Adjacent duplicate reports are collapsed below, not treated as new presses. Empty keyboard states are shown as `∅`.
