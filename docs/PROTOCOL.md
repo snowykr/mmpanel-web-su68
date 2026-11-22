@@ -239,7 +239,7 @@ A read-only smoke check of the final Studio bundle (`index-DmpvTGcQ.js`) in Wind
 
 An offline audit of 120 SHA-256-distinct captures from `captures/`, `artifacts/mmpanel/`, and the inspected `/tmp` paths attributed 106 to the SU68. It found 42 type-1 M1 submissions in 14 captures and four type-1 M2 submissions in three captures (one stock apply, one stock restore, and two Studio writes). No attributed `08 31` OUT used M3 or subtype 7. This bounds what the archive can prove; it is not a claim that stock lacks the aggregate action. The [capture inspector](WINDOWS_CAPTURE.md#capture-readiness-for-a-stock-panel-action) exposes exact submissions and the full bank images separately. Rechecking the two M1 fixed-press captures against those images confined each report to offset 484 or 498 with exact final M1 restoration. The M2 Studio capture confined both changes to byte 912 and restored all three banks. The [pinned aggregate SAVE trace](MMPanel_STATIC_ANALYSIS.md#magnetic-rt-open-save-and-reset) shows one type-7 queue entry and 75 separate host-model replacements. The panel's cached values cannot substitute for bank reads after a device reconnect. The M3 navigation capture has no `08 31` submission; its final banks match the separate `m2-space-head-studio-return-m1.pcap` baseline. It does not have a same-capture pre-selection bank sweep.
 
-All 46 submissions in that audit had a recorded successful USB OUT completion. Before the next decoded target OUT, 36 M1 submissions had the exact `00 c9` receipt with the `08 01 00 19 00` tail, four M1 submissions had the exact zero-tail `00 c9` receipt, and the four M2 submissions had the measured `00 ca` receipt. The other two M1 windows were empty: in `edit-boundary-e01.pcap` (`fd803807b884557b`), writes 3291/3299 were followed by `INIT_START` at 3293/3301 and the exact zero-tail `00 c9` shapes arrived later at 3294/3303. The inspector retains those shapes without assigning them across the intervening command. This confirms the ordering hazard rather than a missing response or rejected write. Neither the M1/M2 opcode pattern nor USB completion establishes a receipt shape for M3 or the aggregate restart path.
+All 46 submissions in that audit had a recorded successful USB OUT completion. Before the next decoded target OUT, 36 M1 submissions had the exact `00 c9` receipt with the `08 01 00 19 00` tail, four M1 submissions had the exact zero-tail `00 c9` receipt, and the four M2 submissions had the measured `00 ca` receipt. The other two M1 windows were empty: in `edit-boundary-e01.pcap` (`fd803807b884557b`), writes 3291/3299 were followed by `INIT_START` at 3293/3301 and the exact zero-tail `00 c9` shapes arrived later at 3294/3303. The inspector retains those shapes without assigning them across the intervening command. This confirms the ordering hazard rather than a missing response or rejected write. Neither the M1/M2 opcode pattern nor USB completion establishes a receipt shape for M3 or the aggregate restart path. The later [native M3 writes](#magnetic-bank-selection-byte-m3-writes-and-rt-off-restoration) observed `00 cb` with M3 active; the aggregate path remains untested.
 
 Rechecking 119 SHA-256-distinct files from `captures/`, `artifacts/`, and top-level `/tmp` (105 descriptor-attributed) with `magneticReadbacks` found 32 isolated type-1 comparisons with complete target-bank reads among 46 submissions: 30 for M1 and two for M2. Every qualifying postimage matched the exact expected target-bank bytes. On M2, Studio frames 3791 and 7779 changed only offset 912 (`150→149→150`), and the first preimage and last postimage were byte-identical. Stock M2 apply and restore do not individually qualify for this same-capture comparison; their documented evidence uses separate baselines. In `m1-rt-stock-multi.pcap` only the two Studio reversals qualify because stock frames 7 and 13 share one later readback. All 32 comparisons also bracket the report with complete, byte-identical `DEV_INIT` reads whose magnetic index matches the destination bank. Only the two Studio M2 comparisons bracket an individual report with complete reads of both non-target banks. At frame 3791, the M1 request pair is 3077/3987 and the M3 pair is 1625/5613; at frame 7779, the pairs are 7065/7975 and 5613/9601. All four pairs are byte-identical. The M3 read at 5613 is shared between the two brackets. This shows unchanged non-target bank bytes at those read points, not uninterrupted invariance or persistence. Neither comparison establishes an M3 write or the stock restart action.
 
@@ -334,7 +334,24 @@ A separate production Windows Ego trial at 1280 × 720 verified the current stri
 
 Only M2 byte 912 changed. `DEV_INIT`, M1, and M3 were identical around each edit. The final post-activation reads matched all six original images; the browser closed its handle. No other record or value was exercised.
 
-In stock M3, Space opens the RT editor and displays Head `0.250`, Trig `0.150`, Release `0.150`. The corresponding raw record was `(4,5, rtFlag=0, rtHead=50, rtPress=30, rtRelease=30, fixedPress=180, fixedRelease=30, fixedDead=0)`. The RT view offered Save and the separate restart action but no explicit RT-off switch. The trial exited without saving and returned to M1. `m3-space-rt-navigation.pcap` (`fc3bcfd5c39d055b`) has the select/return at 701/705, no `08 31` report, and post-exit reads matching all three banks. Reopening the editor is not evidence of a write. The [stock RT and Reset paths](MMPanel_STATIC_ANALYSIS.md#magnetic-rt-open-save-and-reset) do not offer a verified restoration of that original RT-off record. A scan of 120 distinct classic pcap files (106 descriptor-attributed) found 22 complete M3 reads across 20 captures. Every 1,052-byte image had SHA-256 `7716ac1eb6732383e80f207ebfc2a2fbcd97c3165317d2dcf2a76719c666fc24` and all 75 RT flags zero. This archive contains no already-RT-on M3 record to which the tested stock M2 Save and reversal could be adapted without changing the flag. It does not establish the state of another unit or a future session.
+In stock M3, Space opens the RT editor and displays Head `0.250`, Trig `0.150`, Release `0.150`. The corresponding raw record was `(4,5, rtFlag=0, rtHead=50, rtPress=30, rtRelease=30, fixedPress=180, fixedRelease=30, fixedDead=0)`. The RT view offered Save and the separate restart action but no explicit RT-off switch. The trial exited without saving and returned to M1. `m3-space-rt-navigation.pcap` (`fc3bcfd5c39d055b`) has the select/return at 701/705, no `08 31` report, and post-exit reads matching all three banks. Reopening the editor is not evidence of a write. The [stock RT and Reset paths](MMPanel_STATIC_ANALYSIS.md#magnetic-rt-open-save-and-reset) do not offer a verified restoration of that original RT-off record. A scan of 120 distinct classic pcap files (106 descriptor-attributed) found 22 complete M3 reads across 20 captures. Every 1,052-byte image had SHA-256 `7716ac1eb6732383e80f207ebfc2a2fbcd97c3165317d2dcf2a76719c666fc24` and all 75 RT flags zero. This archive contains no already-RT-on M3 record to which the tested stock M2 Save and reversal could be adapted without changing the flag. It does not establish the state of another unit or a future session. The stock UI limitation stands, but an independent type-1 frame carrying `rt_on = 0` [restored this exact RT-off record on M3](#magnetic-bank-selection-byte-m3-writes-and-rt-off-restoration).
+
+### Magnetic bank selection byte, M3 writes and RT-off restoration
+
+In `claude-a-magnetic-…` the native harness wrote Space `(4,5)` with the type-1 frame `08 31 01 <bank> 04 05 <rt_on> <head> <down> <up> <fix_down> <fix_up> <fix_dead>` (six LE16 values). The Space record is record 65, so its `rt_on` is full bank offset 910 and `fix_down` is 918. Every step was checked against complete images of `DEV_INIT`, all three banks and the ten snapshot pages.
+
+| Active bank | Frame byte 3 | Change | Receipt | Complete readback |
+| --- | --- | --- | --- | --- |
+| M1 | `02` | `fix_down` 180 → 190 | `00 c9 …` | Only M3[918] `b4 → be`; the original frame restored M3 exactly |
+| M1 | `01` | `fix_down` 180 → 190 | `00 c9 …` | Only M2[918]; restored exactly |
+| M3 | `02` | `fix_down` 180 → 190 | `00 cb …` | Only M3[918] |
+| M3 | `02` | `rt_on` 0 → 1 (with `fix_down` 190) | `00 cb …` | Only M3[910] `00 → 01` |
+| M3 | `02` | Original record `(0,50,30,30,180,30,0)` | `00 cb …` | M3 equal to its original image byte for byte |
+| M2 | `01` | Same three steps | `00 ca …` | Only M2[918], then M2[910], then the original M2 image |
+
+`MAG_CFG_KEY_LAYER` (byte 3) selects the target bank independently of the active bank, and the receipt's byte 1 follows the active bank. The activations used the bare captured `08 02` frame with byte 13 set to `02`, `01` or `00` and no `08 11` companion; each changed only `DEV_INIT[11]`. After each return to M1 the complete scene matched the original. No type-2 reset, type-7 aggregate or save command was sent, so these edits are RAM-only.
+
+This verifies, for one record and raw values on firmware 1.5.7, M3 writes, writes to an inactive bank, and exact restoration of an RT-off record on M3 (and M2) by an independent type-1 frame. It does not establish physical behavior, other records, the aggregate path, or persistence. Studio does not expose any of these writes: its M3 view remains read-only and its editors write only the active bank.
 
 ## Observed remap write (Programming tab)
 
@@ -357,6 +374,8 @@ OUT 08 e2 ff
 
 Byte 4 of the 17-byte payload carries the edited record index (`0x05` for the key labelled `5`), and byte 8 carries the target column (`0x05` for `G`, `0x06` for `H`, and `0x01` for `A` in a separate session). Byte 3 took `0x00` and `0x02` in two stock sessions; its role is not established by that comparison. The verified layer selection uses a [separate frame](#the-three-layers-are-three-pages).
 
+**Correction from the dictionary and complete-page trials.** Payload byte `d[k]` is logical byte `k + 3`. `d[3]` is `KEY_ROW` and `d[4]` is `KEY_COL`: the zero-based source row and column, not a record index. The key labelled `5` is `(0,5)`, so `d[4] = 5` only coincides with its column. The `02` seen at `d[3]` in the A session is consistent with a row-2 source key, which that capture does not identify. `d[7]`/`d[8]` are `DES_ROW` (one-based) and `DES_COL` (zero-based). See [record addressing](#programming-record-addressing-and-complete-page-readback).
+
 An early interpretation treated `08 c8 02 <value>` as a mandatory guard. The [full-session capture](#full-startup-capture-and-the-unresolved-guard-value) shows that its value was not the checksum just read at startup, and the independent remap below succeeded without a `c8` frame. `08 c8` is `KEY_M3_CRC`, the [layer-3 page save](#persistence-and-save-commands): the edit applies without it but is not stored.
 
 The startup page response is a fragment stream of the form `08 00 <op> <total:LE16> <index:LE16> <len> <data>`. The initial captures included `0x02` and `0x13` (401 × 8 B each), `0x06` (19 × 2 B), `0x07` (63 × 6 B), `0x09` (9 × 10 B), `0x0d` (19 × 4 B) and `0x18` (38 × 6 B). The initial comparison used startup reads from different device states, not immediate reads around the edit. It found unchanged bodies but changed leading values (`e5bbf54c → eaad4c74` for `0x02`, `8c171fcb → b4c0dae0` for `0x13`). `zlib.crc32` of the body matched none of those values. The original scoped PCAPs were deleted after extraction; later before/after reads verified the binding on the selected layer's page.
@@ -375,10 +394,12 @@ The 17 payload bytes are addressed as `d[0..16]` after the `08 03 01` prefix. On
 
 | Payload byte | Meaning | Observed effect for key 5 on page `0x13` |
 | --- | --- | --- |
-| `d[4]` | record index | selects key 5 when set to `0x05`; no general offset formula is established |
-| `d[7]` | target row (1–5) | `page[225]` |
-| `d[8]` | target column (1–15; `0` for a modifier slot) | `page[226]` |
-| `d[13]` | mode, `1` for a binding | required for the row/column pair to apply |
+| `d[4]` | `KEY_COL`, zero-based source column (`d[3]` is `KEY_ROW`, here `0`) | selects key `(0,5)` when set to `0x05`; record `(row, col)` starts at full offset `8 + 64 × (row × 15 + col)` |
+| `d[7]` | `DES_ROW`, one-based target row (1–5) | `page[225]`, full `[337]` `mod.key_row` |
+| `d[8]` | `DES_COL`, zero-based target column (0–14) | `page[226]`, full `[338]` `mod.key_col` |
+| `d[13]` | `MODE`, `1` for a binding | full `[345]` `mod.mode`, omitted from the projection; required for the row/column pair to apply |
+
+The middle column was originally inferred from the projection; the names and full offsets come from the later [dictionary and complete-page trials](#programming-record-addressing-and-complete-page-readback).
 
 Proof on firmware 1.5.7, key 5 on the experimental layer, every step judged by re-reading page `0x13`:
 
@@ -391,6 +412,8 @@ write back  page[225] = 0x01  page[226] = 0x05     (restored, page identical to 
 For this key the writes left the other bytes unchanged, including `page[238] = 0x1e` and `page[262..263] = 0x14 0xff`. This does not establish that other slots leave the same fields untouched.
 
 The key-5 offsets do not establish a fixed stride. On key 21, the `mode = 1` record changed `page[910]` (`0x06 → 0x03`) and `page[913]` (`0x00 → 0x01`), and also changed `page[937]` from `0x02` to `0x01` and `page[938]` from `0x06` to `0x15` (decimal 21). Subsequent `mode = 0` writes did not reverse the latter pair. A stock save later returned it to `(2, 6)`, the stock row and column for key 21. The pair's meaning is unverified. Key 21 is outside the supported writer scope.
+
+**Explanation from the record layout.** "Key 21" was `KEY_ROW 0`, `KEY_COL 21`, a column outside the 15-column row. The flat index `0 × 15 + 21` is record `(1,6)` (stock label `Y`), whose record starts at full offset 1352. The four projected offsets are its full `[1362]` `mod.key_col`, `[1369]` `mod.mode`, and `[1405,1406]` `dks.key_row`/`dks.key_col`. The default DKS target of `(1,6)` is `(2,6)`, and the collateral pair `(1, 21)` equals `(KEY_ROW + 1, KEY_COL)` from the frame. This is consistent with the firmware resetting the record's DKS target to a default computed from the frame coordinates; for an in-range key that default equals the stored value and leaves no difference. Record `(0,21)` does not exist, so this was never a valid key address. Studio keeps it blocked.
 
 The Studio action **Write remap** uses `encodeJ2w68RemapSession` and `remapJ2w68BindingOnOpenHidDevice`. Its verification scope is key 5 on layers 1/2/3 (`0x02`/`0x04`/`0x13`, projected offsets `[225,226]`) and key 6 on layer 1 (`0x02`, `[269,270]`). It requires the requested pair to change on the selected page and checks the complete candidate image for collateral differences. Only the opaque token, target pair and the recorded form of the target `mod.mode` change (`0→1`) are allowed. The mode byte may also stay unchanged; a mode-only change does not confirm a target remap. An unexpected diff is reported as an unconfirmed write that may have changed the keyboard; no guessed restoration is sent.
 
@@ -422,9 +445,11 @@ Every readable selector was then swept to make sure nothing was missed: `0x00`, 
 
 The trigger survives a power cycle. The SU68 was unplugged and reconnected, and the next three presses of `5` again injected `z` after 0.4 ms for about 19 ms each. So the trigger key and the interval are held in device flash, not in panel memory and not in RAM alone.
 
-What follows is that the page read is a partial view. Every answerable selector was read with the trigger saved and again after the reset, and the only content difference in the whole space is `page[220]` on page `0x13`; the trigger key is simply not part of what the device serialises back. A client can therefore *write* a trigger (command-type record with the trigger row and column) but can never read it back, so it can neither display nor back up an existing assignment. That also explains why the stock panel keeps the assignment in its own cache file rather than re-reading it.
+What follows is that the page read is a partial view (see the correction below: the projected read was partial, the complete page is not). Every answerable selector was read with the trigger saved and again after the reset, and the only content difference in the whole space is `page[220]` on page `0x13`; the trigger key is simply not part of what the device serialises back. A client can therefore *write* a trigger (command-type record with the trigger row and column) but can never read it back, so it can neither display nor back up an existing assignment. That also explains why the stock panel keeps the assignment in its own cache file rather than re-reading it.
 
 The DKS target key did not appear anywhere in the page diff. A second save on the same key with a different target (`X` instead of `Z`) made page `0x13` byte-identical to the `Z` save, and page `0x02` was unchanged as well, so the device does not record the chosen target in either page we can read; only the type byte distinguishes a DKS assignment. Pages `0x06`, `0x07`, `0x09`, `0x0d` and `0x18` were byte-identical across the save, the reset and the earlier baseline.
+
+**Superseded by the complete-page read.** These sweeps compared only the eight advertised bytes of each fragment. In `dks_key_t` the trigger is stored at record offsets 53/54 (`dks.key_row`, one-based, and `dks.key_col`), which for key `(0,5)` are full `0x13[381,382]`; both lie in the four bytes per fragment that the projection drops. A native DKS write on layer 3 with trigger `X` changed exactly full `[328]` `00 → 04`, `[381]` `01 → 04` and `[382]` `05 → 02` ([record addressing](#programming-record-addressing-and-complete-page-readback)). The trigger **is** serialized in the complete page. The conclusion that a client cannot display or back up a trigger applied only to the projection. The `Z`/`X` comparison above was made on the projection as well, so it does not show that the two saves were identical in full.
 
 The first reading of page `0x02` was wrong and the later layer experiments replaced it. Writing a verified binding to key 5 while the stock panel had layer 3 selected changed `page[225]` and `page[226]` on `0x13` and left `0x02` byte-identical — but that is because `0x13` is the layer-3 table, not because `0x02` is a stored copy. Selecting layer 1 puts the same record write on `0x02` and selecting layer 2 puts it on `0x04`; see [the three layers are three pages](#the-three-layers-are-three-pages).
 
@@ -445,16 +470,18 @@ Three writes fixed the field map by diffing the page after each one, with everyt
 
 | payload | page | meaning |
 | --- | --- | --- |
-| `d[4]` | record slot | 1-based key number |
-| `d[5]` | `page[220]` for key 5 | command type, `0x04` = DKS |
-| `d[7]`/`d[8]` | — | trigger key row and column, **never serialised** |
-| `d[14]` | `page[262]` for key 5 | pulse length in milliseconds |
+| `d[4]` | — | `KEY_COL`, zero-based source column (with `KEY_ROW` `d[3] = 0`); it equals the label only for number-row keys |
+| `d[5]` | `page[220]` for key 5 (full `[328]`) | `KEY_MODE`, `0x04` = DKS |
+| `d[7]`/`d[8]` | full `[381]`/`[382]` for key 5 | trigger row (one-based) and column, stored in `dks.key_row`/`dks.key_col`; outside the advertised projection, not unserialized |
+| `d[14]` | `page[262]` for key 5 (full `[390]`) | `KEY_DKS_INTERVAL`, pulse length in milliseconds |
+
+The first version of this table read `d[4]` as a one-based key number and the trigger as never serialized; both conclusions came from the advertised projection and are corrected above.
 
 Writing interval `0x32` changed `page[262]` from `0x14` to `0x32`; writing `0x14` changed it back. Clearing uses `08 03 02` plus 17 payload bytes, with only `d[4]` set to the key index. In this test it changed `page[220]` back to `0x00` and left the interval intact. All three writes succeeded without the stock client's `08 c8` frame.
 
-The behaviour matches the fields exactly. With key 5 assigned trigger `Z` the device injected `z` 0.4 ms after every release of `5` and held it for 18.7–21.1 ms, which tracks the interval; after assigning trigger `X` from this client the injection became `x` for 18.1–19.0 ms; after the clear, releasing `5` injected nothing at all. The assignment also survived an unplug and reconnect, so it is stored in device flash.
+The behaviour matches the fields exactly. With key 5 assigned trigger `Z` the device injected `z` 0.4 ms after every release of `5` and held it for 18.7–21.1 ms, which tracks the interval; after assigning trigger `X` from this client the injection became `x` for 18.1–19.0 ms; after the clear, releasing `5` injected nothing at all. The assignment also survived an unplug and reconnect, so it is stored in device flash. *This retention result conflicts with the later [reboot experiments](#reboot-experiments), in which a Programming record write without a `*_CRC` save reverted. That trial's bookends were `08 e1`/`08 e2` with byte 2 zero, which the reboot series did not test, and no capture covers the interval between write and reconnect. The discrepancy is unresolved.*
 
-The one hard limit is readback. Every answerable selector was swept — `0x00`, `0x01`, `0x02`, `0x04`, `0x06`, `0x07`, `0x08`, `0x09`, `0x0d`, `0x0f`, `0x11`, `0x13`, `0x18` and the bank pages `0x19`/`0x1a`/`0x1b` of 704 bytes each; selectors with no page echo the previous page header instead — and the only bytes a DKS save moves anywhere are `page[220]` and `page[262]` on page `0x13`. No trigger field was identified in the sampled bytes. The client cannot currently display, back up, or restore the trigger; clearing an assignment is not restoration. The sweep used the advertised bytes only, not the [full fragment payload prefix](#fragment-projections-and-candidate-record-layout). The stock panel avoids this by keeping the assignment in its own cache file.
+The one hard limit is readback. Every answerable selector was swept — `0x00`, `0x01`, `0x02`, `0x04`, `0x06`, `0x07`, `0x08`, `0x09`, `0x0d`, `0x0f`, `0x11`, `0x13`, `0x18` and the bank pages `0x19`/`0x1a`/`0x1b` of 704 bytes each; selectors with no page echo the previous page header instead — and the only bytes a DKS save moves anywhere are `page[220]` and `page[262]` on page `0x13`. No trigger field was identified in the sampled bytes. The client cannot currently display, back up, or restore the trigger; clearing an assignment is not restoration. The sweep used the advertised bytes only, not the [full fragment payload prefix](#fragment-projections-and-candidate-record-layout). The stock panel avoids this by keeping the assignment in its own cache file. The complete page does contain the trigger (`dks.key_row`/`dks.key_col`, full `[381,382]` for key 5), and a native single reset restored the whole page including that pair; see [record addressing](#programming-record-addressing-and-complete-page-readback). Studio's DKS readback still checks only the projected fields.
 
 A first attempt at this write failed because it sent `d[5] = 0` with zeroed row and column, which the device accepted as a different record and which damaged `page[262]`. A stock save plus Reset repaired it, and the lesson is recorded here: never send a command record with a zero type; use the table-`0x02` clear frame instead.
 
@@ -489,7 +516,7 @@ Across 101 attributed captures (115 distinct files by SHA-256 from `captures/` a
 
 The separate **Read active layers** action now displays `DEV_INIT` offsets 2 (Programming) and 11 (magnetic) from the full 14-byte image. The real-device Studio read verified the layer-1/M1 display only. The captured selector carries the full 14-byte `DEV_INIT` image at logical bytes 2–15, followed by four zero bytes. It hard-codes logical byte 13 (magnetic bank) to `00`. Studio now checks a fresh complete `DEV_INIT` before replaying the selector: all bytes must match the measured active-M1 configuration except the current Programming index, which must be 0–2. An active M2/M3 bank or any unfamiliar setting blocks even the selector. After sending the bare frame, Studio requires the full expected `DEV_INIT` before sending a remap, DKS, FN, media, clear, or counter-strafe record. An uncertain selection stops without a retry or restoration. The ensuing write still checks its own Programming page. In desktop Chromium at 1280 × 720 with mock HID, the Studio remap action blocked an active-M2 preimage without sending a selector, stopped after one selector and no record when readback reported M3, and confirmed a layer-1 remap only after exact `DEV_INIT` readback. This is not a new hardware trial; the guard does not verify unchanged magnetic-bank contents or lighting pages.
 
-An isolated Windows Ego browser trial used Studio's bare Programming selector, with no accompanying lighting report or assignment traffic. On SU68 1.5.7, `strict-programming-selector-webhid-20261122-135419.pcap` (SHA-256 `424381e437c61a1064ce4cdd1a609644f226d1e4eac9a9231767a862fc5e5f5a`) recorded only two settings submissions: `08 02` at 6193 (layer 1 → 2) and 18559 (layer 2 → 1), each followed by a status-zero completion. Full `DEV_INIT` reads at 6183/6195 and 18549/18561 changed only Programming index byte 2 (`00 → 01 → 00`). Around both legs the three full Programming pages, three magnetic banks and both lighting pages matched the independently captured baseline exactly. The handle closed with the original configuration restored. This verifies selection and its inverse in the measured scene, not a layer-2 record edit, direct evidence for other settings values, or mode-byte recovery.
+An isolated Windows Ego browser trial used Studio's bare Programming selector, with no accompanying lighting report or assignment traffic. On SU68 1.5.7, `strict-programming-selector-webhid-20261122-135419.pcap` (SHA-256 `424381e437c61a1064ce4cdd1a609644f226d1e4eac9a9231767a862fc5e5f5a`) recorded only two settings submissions: `08 02` at 6193 (layer 1 → 2) and 18559 (layer 2 → 1), each followed by a status-zero completion. Full `DEV_INIT` reads at 6183/6195 and 18549/18561 changed only Programming index byte 2 (`00 → 01 → 00`). Around both legs the three full Programming pages, three magnetic banks and both lighting pages matched the independently captured baseline exactly. The handle closed with the original configuration restored. This verifies selection and its inverse in the measured scene, not a layer-2 record edit, direct evidence for other settings values, or mode-byte recovery. A later native trial [edited and exactly reset a layer-2 record](#programming-record-addressing-and-complete-page-readback), including `mod.mode`, against complete pages.
 
 After the operator's restoration in the earlier record trial, pages `0x02` and `0x13` matched their baselines byte for byte, token included. Selectors `0xc1`, `0xc2` and `0xc8` still reported `ce 7e 22 74`, `e2 19 3c 96` and `af ff 07 ba`; `0xc8` is the magnetic M2 CRC, not the layer-3 page token. Selector `0x14` did not return a page.
 
@@ -497,30 +524,48 @@ The served page reports the layer in its own words: `Record 5 on layer 1 now tar
 
 ### The per-key type byte and the three record families
 
-A key's Programming assignment uses a *type* plus family-specific fields. Observed offsets differ by slot: key 5's type is at `page[220]`, while key 6's fields include `page[264]`, `page[269]`, `page[270]` and `page[273]`. The supported writer uses the observed offsets, not a general slot formula.
+A key's Programming assignment uses a *type* plus family-specific fields. Observed offsets differ by slot: key 5's type is at `page[220]`, while key 6's fields include `page[264]`, `page[269]`, `page[270]` and `page[273]`. The supported writer uses the observed offsets, not a general slot formula. The [`key_t` layout](#wire-structures) removes the apparent irregularity: records are 64 bytes apart, and the projection drops four of every twelve bytes. Key 6's projected offsets are full `[396]` (`layer.layer_num`), `[401,402]` (`mod.key_row`/`key_col`) and `[409]` (`mod.mode`), the same fields as key 5's full `[332]`, `[337,338]` and `[345]`; key 6's `mode` byte (full `[392]`) is not projected, while key 5's `layer_num` is not.
 
 MOD (a binding), FN and media were captured from the stock panel in one session, each using `08 e1`, `08 e2` and a stock `08 c8 00` token frame. These and the separately observed DKS record were independently replayed:
 
 | family | payload | page effect for key 5 |
 | --- | --- | --- |
-| binding | `d[5]=00`, `d[7]=row`, `d[8]=col`, `d[13]=01` | `page[225]` = row, `page[226]` = col |
-| FN (type 3) | `d[5]=03`, `d[6]=01` | `page[220]` = `0x03` only |
-| media (type 2) | `d[5]=02`, `d[6]=type`, `d[7]=index` | `page[220]` = `0x02`, `page[222]` = `d[6]`, `page[223]` = `d[7]` |
-| DKS | `d[5]=04`, `d[7]`/`d[8]` = trigger, `d[14]` = ms | `page[220]` = `0x04`, `page[262]` = ms |
+| binding | `d[5]=00`, `d[7]=row`, `d[8]=col`, `d[13]=01` | `page[225]` = row, `page[226]` = col (full `[337,338]`; `mod.mode` at full `[345]`) |
+| FN (type 3) | `d[5]=03`, `d[6]=01` | `page[220]` = `0x03` only (`d[6]` is `LAYER_NUM`, stored at unprojected full `[332]`) |
+| media (type 2) | `d[5]=02`, `d[6]=type`, `d[7]=index` | `page[220]` = `0x02`, `page[222]` = `d[6]`, `page[223]` = `d[7]` (`MEIDA_BYTE`/`MEIDA_DATA` into `media.index`/`media.data`) |
+| DKS | `d[5]=04`, `d[7]`/`d[8]` = trigger, `d[14]` = ms | `page[220]` = `0x04`, `page[262]` = ms; trigger at unprojected full `[381,382]` |
 
 The binding, FN, media and DKS controls use the same table-`0x02` clear record, with only the key index set. This result does not extend to [macro clearing and its residue](#macro-transfer-framing-and-layer-1-readback).
 
 The labels come from the operator's own sequence in that captured session, MOD then FN then MEDIA, which is also the order the three set/clear pairs appear in the capture.
 
-The observed FN (type 3) readback did not distinguish values of `d[6]`: writing `0`, `1` and `2` each produced only `page[220] = 0x03`. For media (type 2), writing `d[6]=4` moved `page[222]` from `0x01` to `0x04`, and writing `d[7]=5` moved `page[223]` to `0x05`.
+The observed FN (type 3) readback did not distinguish values of `d[6]`: writing `0`, `1` and `2` each produced only `page[220] = 0x03`. The layout places `layer.layer_num` at full `[332]`, which the projection omits, so this comparison could not have seen the value; it was not re-measured on the complete page. For media (type 2), writing `d[6]=4` moved `page[222]` from `0x01` to `0x04`, and writing `d[7]=5` moved `page[223]` to `0x05`.
 
-MOD turned out to be the plain binding family rather than a fourth command: the captured record was `d[5]=00`, `d[7]=04`, `d[8]=00`, `d[13]=01`, which wrote `page[225]=0x04` and `page[226]=0x00`. Replaying it and pressing key 5 made the keyboard send report `01 02 00 …` on the keyboard collection — modifier byte `0x02` (left Shift) with no keycode — so column 0 addresses a modifier slot instead of a physical key. The Studio therefore accepts column 0 in the remap controls, labelled as a modifier slot, and says that only row 4 has been observed there.
+MOD turned out to be the plain binding family rather than a fourth command: the captured record was `d[5]=00`, `d[7]=04`, `d[8]=00`, `d[13]=01`, which wrote `page[225]=0x04` and `page[226]=0x00`. Replaying it and pressing key 5 made the keyboard send report `01 02 00 …` on the keyboard collection — modifier byte `0x02` (left Shift) with no keycode. This was first read as "column 0 addresses a modifier slot". The corrected reading: `DES_ROW` is one-based and `DES_COL` zero-based, so `(4,0)` is zero-based `(3,0)`, the physical left Shift key in the [stock layout](MMPanel_STATIC_ANALYSIS.md#stock-magnetic-key-coordinates). The binding made key 5 act as left Shift; column 0 is an ordinary physical column, not a special slot. Studio accepts column 0 in the remap controls and labels it a modifier slot; only `(4,0)` has been observed there.
 
-Studio restricts the DKS, FN, media and shared clear actions to key 5 on explicitly selected layer 3. It reads page `0x13` first and does not send an assignment record if the existing type is a macro or unrecognized. Readback checks the type at `[220]`, media fields at `[222,223]`, and the DKS interval at `[262]` as applicable, rejecting unrelated content changes. The DKS trigger itself is not verified by page readback. The clear checks the known assignment fields, not complete restoration of the page: a DKS clear leaves the interval, while the tested binding clear restores the pair to defaults (`225:04->01`, `226:00->05`).
+Studio restricts the DKS, FN, media and shared clear actions to key 5 on explicitly selected layer 3. It reads page `0x13` first and does not send an assignment record if the existing type is a macro or unrecognized. Readback checks the type at `[220]`, media fields at `[222,223]`, and the DKS interval at `[262]` as applicable, rejecting unrelated content changes. Studio does not verify the DKS trigger, although the complete page stores it at full `[381,382]`. The clear checks the known assignment fields, not complete restoration of the page: a DKS clear leaves the interval, while the tested binding clear restores the pair to defaults (`225:04->01`, `226:00->05`).
 
 All three families were replayed from this client and confirmed by readback in the served Studio page: `Record 5: FN applied (page changed at 220 to 0x3)`, then cleared back to zero, then `Record 5: Media applied (page changed at 220, 223 to 0x2, 0x2)`, then cleared again, leaving page `0x13` byte-identical to its pre-test content, token included.
 
-The same type-3 write on key 6 touched `page[264]` and `page[270]` rather than the key-5 fields. That slot is outside the FN writer's supported scope.
+The same type-3 write on key 6 touched `page[264]` and `page[270]` rather than the key-5 fields. That slot is outside the FN writer's supported scope. They are full `[396]` (`layer.layer_num`) and `[402]` (`mod.key_col`) of record `(0,6)`; its `mode` byte at full `[392]` is not projected.
+
+### Programming record addressing and complete-page readback
+
+`claude-b-programming-…` checked every step against the complete 4,808-byte pages `0x02`, `0x04` and `0x13`, complete `DEV_INIT`, all three banks and the lighting pages. All records used the bare `08 03 01`/`08 03 02` frame with **no** `08 e1`/`08 e2` bookends; each was answered within 1 ms by a receipt whose byte 1 was the active layer's `KEY_M*_CRC` id (`c1`, `c2`, `c8`).
+
+| Step | Frame (logical) | Complete-page result |
+| --- | --- | --- |
+| `KEY_MEM = 1` with Programming 1 active | `08 03 01 01 00 00 00 05 00 00 03 05 … 01 …` (key `(0,5)` → G) | Page `0x02` changed: `[337]` `01 → 03`, `[345]` `00 → 01`. `KEY_MEM` (byte 3) is ignored; the active `dev_cfg_t.key_layer` decides the page. |
+| Single reset, same frame head | `08 03 02 01 00 00 00 05 …` | Page `0x02` restored byte for byte |
+| Select Programming 1, 2, 3 | bare `08 02 05 00 <0/1/2> 01 01 00 01 0a 01 37 00 00 01 …` | Only `DEV_INIT[2]` changed |
+| Remap A `(2,1)` → B on each layer | `08 03 01 <0/1/2> 00 00 02 01 00 00 04 05 00 00 00 00 01 …` | Only `[2001]` `03 → 04`, `[2002]` `01 → 05`, `[2009]` `00 → 01` on the active layer's page (`mod.key_row`, `mod.key_col`, `mod.mode` of record 31) |
+| Single reset A on each layer | `08 03 02 <0/1/2> 00 00 02 01 …` | Page equal to its factory-default preimage byte for byte, on all three layers |
+| DKS on layer 3, key `(0,5)`, trigger X, interval 20 | `08 03 01 02 00 00 00 05 04 00 04 02 00 00 00 00 00 14 …` | Only `0x13[328]` `00 → 04` (`mode`), `[381]` `01 → 04` and `[382]` `05 → 02` (`dks.key_row`/`dks.key_col`) |
+| Single reset `(0,5)` on layer 3 | `08 03 02 02 00 00 00 05 …` | Page `0x13` equal to the preimage, including the DKS pair |
+
+Thus the source key is addressed by `KEY_ROW` (byte 6) and `KEY_COL` (byte 7), both zero-based, and the record is at `8 + 64 × (row × 15 + col)`. `DES_ROW` is one-based and `DES_COL` zero-based, matching the default `mod` and `dks` pairs. `PROG_SINGE_RESET` restored the complete page exactly on all three layers, at least from these factory-default preimages; it resets to the default record, not to an arbitrary previous record. Neither the `08 e1`/`08 e2` wrapper nor a `08 c8` frame is needed for the edit to apply. None of these steps sent a save, so they were RAM-only.
+
+This supersedes the "record index" model and its per-slot offset tables for this firmware, verifies an exact layer-2 restoration for record 31, and makes the DKS trigger readable. Studio's Programming writers still use their original allowlists (key `(0,5)` on layers 1–3, `(0,6)` on layer 1, DKS/FN/media/clear on layer-3 `(0,5)` only) and projected-field checks for DKS, FN and media. They have not been widened.
 
 ### Macro transfer framing and layer 1 readback
 
@@ -1093,13 +1138,13 @@ The host fields `mod.key_row` and `mod.key_col` match target coordinates (`G` is
 
 | Payload byte | Meaning | Evidence |
 | --- | --- | --- |
-| 3 | unverified | the `A` session carried `02`, the `5` sessions `00` |
-| 4 | source record index | `05` for the key labelled `5` |
-| 7 | target row, 1-based | `03` for `G` and for `A` |
-| 8 | target column, 1-based | `05` for `G`, `06` for `H` |
-| 13 | `mod.mode` | `01` in every bound record |
+| 3 | `KEY_ROW`, zero-based source row (originally unverified) | the `A` session carried `02`, the `5` sessions `00` |
+| 4 | `KEY_COL`, zero-based source column (originally read as a record index) | `05` for the key labelled `5` |
+| 7 | `DES_ROW`, target row, 1-based | `03` for `G` and for `A` |
+| 8 | `DES_COL`, target column, zero-based (originally listed as 1-based) | `05` for `G`, `06` for `H` |
+| 13 | `MODE`, stored as `mod.mode` | `01` in every bound record |
 
-The cache comparison corroborates the tested binding fields; it does not identify every byte or establish a firmware layout for other command types.
+The cache comparison corroborates the tested binding fields; it does not identify every byte or establish a firmware layout for other command types. The names in the middle column come from the later [dictionary](#frame-field-indexes). `G` is zero-based column 5 of the third row (`CAPS, A, S, D, F, G`), so `DES_COL` is zero-based.
 
 ### Compare-only guard probe
 
@@ -1213,13 +1258,13 @@ The 17-byte payload is not a flat field list. A byte-by-byte sweep set exactly o
 | `d[14]` | `page[18]` |
 | `d[15]` | `page[19]` |
 
-Varying `d[0]`, `d[3]`, `d[5]`, `d[9]`, `d[10]`, `d[11]`, `d[12]` or `d[16]` did not change a byte in this sweep. An all-zero payload returned the swept values to baseline in that run; it is not a general no-op or a safe restoration. The `mode = 0` sweep neither establishes a page address formula nor rules out effects of these bytes in other command types. The `mode = 1` writer uses only the four positions verified for it (`d[4]`, `d[7]`, `d[8]`, `d[13]`).
+Varying `d[0]`, `d[3]`, `d[5]`, `d[9]`, `d[10]`, `d[11]`, `d[12]` or `d[16]` did not change a byte in this sweep. An all-zero payload returned the swept values to baseline in that run; it is not a general no-op or a safe restoration. The `mode = 0` sweep neither establishes a page address formula nor rules out effects of these bytes in other command types. With the later [dictionary and layout](#wire-structures), the moved bytes are consistent with known fields: `d[1]`/`d[2]` (`KEY_ALL_STEP`) at the page header's `all_step` (full `[4,5]`); `d[6]`–`d[8]`, `d[13]` and `d[14]`/`d[15]` at the `mod` fields of record `(0,0)` (projected `[12..14]` and `[17..19]` are full `[16..18]` and `[25..27]`); and `d[4]` (`KEY_COL`) at projected `[737,738]`, full `[1105,1106]`, the `mod.key_row`/`mod.key_col` of flat record 17. The sweep value for `d[4]` was not recorded here, so this mapping is a consistency check, not a new measurement. The `mode = 1` writer uses only the four positions verified for it (`d[4]`, `d[7]`, `d[8]`, `d[13]`).
 
 No magnetic setting, AP/RT value, or unselected profile was touched: only page `0x13` changed, and MMPanel's own `reset` + save on the affected key normalised its binding byte (`page[225]=3, page[226]=6` became `1, 5`). One byte (`page[17] = 0xff`) was left over by a partial restore and MMPanel did not normalise it; sending the same record with `d[13] = 0` wrote it back to `0x00`, and the page then matched the post-reset page except for that repaired byte. A remap write is therefore now
 
 * **framing: proven** — `e1` + `03 01` + `e2`, accepted without any acknowledgement;
 * **readback: proven** — a page re-read is a valid success check;
-* **payload layout: `mode = 1` decoded** — `d[4]` is the record index, `d[7]`/`d[8]` the target row/column and `d[13]` the mode byte, which is what the verified single-record writer uses (see *Verified remap write*). `mode = 0` records are not decoded and no other position is claimed.
+* **payload layout: `mode = 1` decoded** — `d[4]` is the record index (later corrected: `d[3]`/`d[4]` are `KEY_ROW`/`KEY_COL`; see [record addressing](#programming-record-addressing-and-complete-page-readback)), `d[7]`/`d[8]` the target row/column and `d[13]` the mode byte, which is what the verified single-record writer uses (see *Verified remap write*). `mode = 0` records are not decoded and no other position is claimed.
 
 In the earlier capture, `0x02` began `ca 8c 90 df` and `0x13` began `cb 8c 90 df`, matching `c1` and `c6`. The later single-session [whole-page reads](#pages-the-stock-client-never-reads-at-startup) match the headers of `0x02`, `0x04`, `0x08` and `0x13` to `c1`, `c2`, `c5` and `c6`. No tested `crc32` or `adler32` variant reproduced those tokens. Not every page starts with a token: page `0x06` starts with preset and settings data (`02 0d ff ff` in this capture).
 
