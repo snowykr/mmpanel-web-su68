@@ -14,6 +14,73 @@ The current `web/` probe only supports device selection and metadata display. It
 
 Inspect a classic USBPcap capture with `node tools/inspect_su68_capture.mjs captures/su68.pcap`. Include enumeration in the same capture: the tool binds to one normal-mode `2233:0061` using a matching device descriptor request and completion, then decodes `MI_02` interrupt submissions (`0x03`) and completions (`0x83`). It reports observed settings, replies, and bank coverage plus separate alternate-interface transport metadata, without exposing unrelated USB payloads. A bank is complete only after an observed request and all 88 valid, distinct fragments; an incomplete or ambiguous transfer yields zero decoded records. A captured output submission is not proof of delivery or firmware effect. `pcapng`, control-path HID reports, and captures without USB identity evidence are outside the supported input. The [physical enumeration trace](WINDOWS_CAPTURE.md) verifies device attribution, not a live settings exchange; bank reassembly is verified with synthetic reports and the [stock selection capture](#observed-mmpanel-bank-transfer).
 
+## Protocol dictionary
+
+The command and field names below are static metadata from the pinned **MMPanel 5.4.1.0** assembly (namespace `MMPanel.Keyboard.J2W68`), dumped by enum constant and sequential `TypeDef` field order without executing the vendor code; see [the static dictionary](MMPanel_STATIC_ANALYSIS.md#j2w68-protocol-dictionary-5410-metadata). A name is a host-side label, not proof of firmware behavior. The hardware columns cite the [native 2026-11-22 series](#native-hardware-series-2026-11-22) or earlier sections. All byte positions are **logical** (after the HID Report ID and the transport XOR mask), counted from zero.
+
+### Command bytes
+
+| Logical byte | Enum | Values |
+| --- | --- | --- |
+| 0 | `HEAD_CMD` | `DEV_INFO=0x10`, `FAST_CONN=0x02`, `HAND=0x04`, `MASTER_PROC=0x08`, `MONITOR_PIC=0x20`, `MONITOR_GIF=0x40`, `MONITOR_SPEC=0x80`, `BOARDCAST_INFO=0xa1` |
+| 1 after `08` | `MASTER_CMD` | `DRIVER_INIT=0x00` (the `08 00 <INIT_CMD>` read family), `DEV=0x02`, `KEY=0x03`, `KEY_SEQ=0x04`, `MB=0x05`, `MB_EQ=0x06`, `MA=0x07`, `MT=0x08`, `ME=0x09`, `ME_SEQ=0x0a`, `MC=0x0b`, `KEY_LAYER=0x0c`, `CBK=0x0d`, `G24_SET=0x0f`, `LIGHT_CFG=0x11`, `MONITOR_CFG=0x12`, `MONITOR_PIC_ADD/DATA/DEL=0x13/0x14/0x15`, `MONITOR_GIF_ADD/DATA=0x16/0x17`, `MONITOR_GET_GIF_FRAME=0x18`, `MONITOR_GIF_DEL=0x19`, `TOUCH_BAR_CFG=0x1a`, `BK=0x1b`, `MAG_CAL=0x30`, `MAG_CFG=0x31`, `MAG_MODEL=0x33`, `ASSOCIATE_CMD=0xab`, `BAT=0xb1`, `KEY_M1_CRC=0xc1`, `KEY_M2_CRC=0xc2`, `ME_CRC=0xc5`, `MONITOR_PIC_CRC=0xc6`, `MONITOR_GIF_CRC=0xc7`, `KEY_M3_CRC=0xc8`, `MAG_CFG_M1/M2/M3_CRC=0xc9/0xca/0xcb`, `FACTORY_RESET=0xcc`, `IAP_MODE=0xdd`, `LAG_TEST=0xde`, `HOOK_OP=0xe1`, `HOOK_ED=0xe2`, `DRIVER_OP=0xf1`, `DRIVER_ED=0xf2`, `FN_OP=0xf3`, `FN_ED=0xf4`, `PLAY_NEXT/PREVIOUS/PAUSE=0xf5/0xf6/0xf7`, `SAVE_END=0xfe` |
+| 2 of `08 00 xx` | `INIT_CMD` | `INIT_START=0x00`, `DEV_INIT=0x01`, `KEY_M1_INIT=0x02`, `KEY_M1_SEQ_INIT=0x03`, `KEY_M2_INIT=0x04`, `KEY_M2_SEQ_INIT=0x05`, `MB_INIT=0x06`, `MT_INIT=0x07`, `ME_INIT=0x08`, `MC_INIT=0x09`, `CBK_M1_INIT=0x0d`, `G24_INIT=0x0f`, `LIGHT_INIT=0x11`, `MONITOR_CFG_INIT=0x12`, `KEY_M3_INIT=0x13`, `KEY_M3_SEQ_INIT=0x14`, `TOUCH_BAR_INIT=0x15`, `KNOB_CFG1/2_INIT=0x16/0x17`, `MAG_CAL_INIT=0x18`, `MAG_CFG_M1/M2/M3_INIT=0x19/0x1a/0x1b`, `KEY_M1/M2_CRC_INIT=0xc1/0xc2`, `ME_CRC_INIT=0xc5`, `KEY_M3_CRC_INIT=0xc6`, `MAG_CFG_M1/M2/M3_CRC_INIT=0xc7/0xc8/0xc9`, `DRIVER_SLAVE_TEST=0xee`, `INIT_END=0xfe` |
+
+`INIT_INDEX` names the read-reply fields: `INIT_MODE=2`, `INIT_ALL_PACK_CNT=3` (LE16 fragment count), `INIT_CUR_PACK_CNT=5` (LE16 one-based index), `INIT_LAST_PACK_SIZE=7`, `INIT_DATA=8`. This matches the [measured fragment framing](#fragment-projections-and-candidate-record-layout): nonfinal fragments carry 12 data bytes even when byte 7 advertises fewer.
+
+The token **read** selectors and the token **write** commands use different numbers for layer 3 and the magnetic banks: `08 00 c6` reads the layer-3 token but `08 c8` writes it; `08 00 c7/c8/c9` read the M1/M2/M3 tokens but `08 c9/ca/cb` write them. `08 00 c8` is therefore the M2 token read, as [observed earlier](#full-startup-capture-and-the-unresolved-guard-value), while `08 c8` is `KEY_M3_CRC`. The [persistence section](#persistence-and-save-commands) records what the write commands do on hardware. `FACTORY_RESET`, `IAP_MODE`, `LAG_TEST`, `MAG_CAL` and `MAG_MODEL` were never sent.
+
+### Frame field indexes
+
+| Frame | Enum and logical indexes | Hardware status |
+| --- | --- | --- |
+| `08 02` DEV | `DEV_INDEX`: `DEV_MODE=2`, `TRANS_MODE=3`, `KEY_LAYER=4`, `PFM_MODE=5`, `CBK_ACTIVED=6`, `WIN_LOCK=7`, `WIRELESS_SLEEP=8`, `SLEEP_DELAY=9`, `FAST_SLEEP=10`, `FAST_SLEEP_DELAY=11`, `IS_FN_ALT_SWAP=12`, `MAG_CFG_LAYER=13`, `DYN_SCAN=14` (the UI's FPS Enhance) | Frame byte `i` is `DEV_INIT[i − 2]`; [one-field writes](#device-settings-writes) verified for bytes 4, 6–13; byte 14 reboots the keyboard |
+| `08 11` LIGHT_CFG | `LIGHT_CFG_INDEX`: `BAOHE_R/G/B=2/3/4`, `SW_BRIGHT=5`, `DYN_BRIGHT=6`, `BUTTOM_ACTIVED=7`, `TOP_ACTIVED=8`, `ENTER_ACTIVED=9`, `ENTER_UNIFY=10`, `CIRCLE_ACTIVED=11`, `CIRCLE_BRIGHT=12`, `CIRCLE_SYNC_ACTIVED=13`, `PLATE_SYNC_ACTIVED=14`, `MONITOR_ACTIVED=15`, `MT_BREATH_SPEED=16`, `MT_GRADIENT_SPEED=17`, `ME_ARGB_SPEED=18`, `ME_SPREAD_SPEED=19` | Frame byte `i` is page `0x11[i − 2]`; [all 18 verified](#complete-light_cfg-and-per-preset-mb-fields) |
+| `08 05` MB | `MB_INDEX`: `MODE=2`, `DIR=3`, `SPEED1=4` (LE16), `SPEED2=6` (LE16), `IS_CUSTOM_RGB=8`, `R/G/B=9/10/11`. EQ form: `EQ_MODE=8`, `EQ_BUTTOM_MODE=9`, `EQ_MAIN_GAIN=10`, `EQ_SPEC_GAIN=11` onward (six bytes) | Activates the preset and stores a [preset-dependent field subset](#complete-light_cfg-and-per-preset-mb-fields); EQ gains have no readback |
+| `08 03` KEY | `KEY_PROG_INDEX`: `KEY_CMD_TYPE=2`, `KEY_MEM=3`, `KEY_ALL_STEP=4` (LE16), `KEY_ROW=6`, `KEY_COL=7`, `KEY_MODE=8`, `KEY_TYPE=9`, `DES_ROW=10`, `DES_COL=11`, `DES_MOUSE_BUTTON=10`, `DES_MOUSE_X=11`, `DES_MOUSE_Y=13`, `DES_MOUSE_WHEEL=15`, `MODE=16`, `KEY_HOT_INTERVAL=17`, `KEY_DKS_INTERVAL=17`, `KEY_DKS_INTERVAL_TO_ALL=19`; macro header `KEY_STEP=9` (LE16), `KEY_IS_ROLL=11`, `KEY_IS_COMBO_MODE=12`, `KEY_ROLL_DELAY=13` (LE16); media `MEIDA_BYTE=9`, `MEIDA_DATA=10`, `MEIDA_UP_CLEAR=11`; FN `LAYER_NUM=9` | [Source by `KEY_ROW`/`KEY_COL`, `KEY_MEM` ignored](#programming-record-addressing-and-complete-page-readback) |
+| `08 03` `PROG_CMD` (byte 2) | `PROG_SINGE_SET=1`, `PROG_SINGE_RESET=2`, `PROG_ALL_SET=3`, `PROG_ALL_RESET=4`, `PROG_ALL_DATA_START=5`, `PROG_ALL_DATA_GET=6`, `APPLY_TO_ALL=7`, `WASD_DKS_SET_ON=9`, `WASD_DKS_SNAP_SET_OFF=10`, `SNAP_TAB_SET_ON=11` | 1, 2, 9, 10 and 11 measured; 3–7 never sent |
+| `key_mode_t` | `MOD=0`, `PROG=1` (macro), `MEDIA=2`, `FN=3`, `DKS=4`, `SNAP=5` | Matches the measured record mode bytes |
+| `08 04` KEY_SEQ | `SEQ_INDEX`: `SEQ_CMD=2`, `ALL_PACK_CNT=3`, `CUR_PACK_NUM=5`, `LAST_PACK_STEP=7`, `KEY_COL=8`, `KEY_ROW=9`, `ALL_STEP=10`, `STEP_INTERVAL=12`, `STEP_TYPE=16`, `STEP_COL=17`, `STEP_ROW=18`, `STEP_MOUSE=17`, `STEP_STATUS=19` | Matches the [captured step frames](#macro-transfer-framing-and-layer-1-readback) |
+| `08 31` MAG_CFG | `MAG_CFG_INDEX`: `MAG_CFG_CMD_TYPE=2`, `MAG_CFG_KEY_LAYER=3`, `MAG_CFG_KEY_ROW=4`, `MAG_CFG_KEY_COL=5`, `RT_ON=6`, `RT_HEAD_VALUE=7`, `RT_DOWN_VALUE=9`, `RT_UP_VALUE=11`, `FIX_DOWN_VALUE=13`, `FIX_UP_VALUE=15`, `FIX_DEAD_VALUE=17` (all values LE16) | [Byte 3 selects the target bank](#magnetic-bank-selection-byte-m3-writes-and-rt-off-restoration) |
+| `08 <*_CRC>` | `CRC_INDEX`: `CRC_LAYER=2`, `CRC_VALUE=3` (four bytes) | [Saves the page](#persistence-and-save-commands) |
+| `08 0d` CBK | `CBK_CFG_INDEX`: `CBK_CMD=2`, `CBK_NUM=3`, `CBK_KEY_ACTIVED=4`, `CBK_DATA=5`; `CBK_CMD`: `CBK_TRIG_SET=1`, `CBK_CMD_SET=2`, `CBK_RESET=3`, `CBK_IMPORT_START=4`, `CBK_IMPORT_GET=5`, `CBK_IMPORT_TRIG_SET=6`, `CBK_IMPORT_CMD_SET=7`, `CBK_CLEAR=8` | 1–3 [verified on slot 0](#first-occupied-combo-readback) |
+| `08 0f` G24 | `G24_INDEX`: `G24_SPEED=2` | [Round trip verified](#wireless-airrate-round-trip) |
+| `08 0c` KEY_LAYER | `KEY_LAYER_CONFIG_INDEX`: `KEY_LAYER=2`, `KEY_LAYER1_ACTIVE=3`, `LAYER_KEY_ROW=4`, `LAYER_KEY_COL=5` | Never sent |
+| `08 30`, `08 33` | `MAG_CAL_CMD`: `MANUAL_CAL_START=1`, `MANUAL_CAL_END=2`, `MANUAL_CAL_CANCEL=3`, `MANUAL_CAL_RESET=4`; `MAG_MODEL_CMD`: `KEY_MODEL_SINGLE_SET=1`, `KEY_MODEL_ALL_SET=2` | Never sent; excluded |
+
+### Wire structures
+
+All are declared `sequential` with one-byte fields unless noted. Offsets are relative to the structure.
+
+| Structure | Bytes | Layout |
+| --- | ---: | --- |
+| `full_key_prog_t` (pages `0x02`/`0x04`/`0x13`) | 4,808 | `u4 crc_value`, `u4 all_step`, `key_t key[5,15]`; record `(row, col)` starts at `8 + 64 × (row × 15 + col)` |
+| `key_t` | 64 | `[0] mode` (`key_mode_t`), `[1] locked`, `[2..4) media_key_t {index, data}`, `[4..8) layer_key_t {layer_num, 3 pad}`, `[8..20) mod_key_t {type, key_row, key_col, ms_button, u2 ms_x, u2 ms_y, ms_wheel, mode, u2 interval}`, `[20..52) prog_key_t {u2 step, is_roll, is_combo, u2 roll_delay, 2 pad, 6 × u4 with obfuscated names}`, `[52..64) dks_key_t {type, key_row, key_col, ms_button, u2 ms_x, u2 ms_y, ms_wheel, 1 unnamed, u2 interval}` |
+| `mag_cfg_t` (banks `0x19`–`0x1b`) | 4 + 1,050 | `u4 crc_value`, `mag_key_cfg_t key[5,15]`; the bank read starts at `key[0,0]`, so record `(row, col)` is at `14 × (row × 15 + col)` in the 1,052-byte image |
+| `mag_key_cfg_t` | 14 | `rt_on`, pad, `u2 rt_head_value`, `u2 rt_down_value`, `u2 rt_up_value`, `u2 fix_down_value`, `u2 fix_up_value`, `u2 fix_dead_value` |
+| `dev_cfg_t` (`DEV_INIT`) | 14 | `dev_mode`, `trans_mode`, `key_layer`, `pfm_mode`, `cbk_actived`, `is_win_lock`, `wireless_sleep`, `sleep_delay`, `fast_sleep`, `fast_sleep_delay`, `is_fn_alt_swap`, `mag_cfg_layer`, `fps_enhance`, one unnamed |
+| `light_cfg_t` (page `0x11`) | 18 | `baohe_r/g/b`, `sw_bright`, `highlight`, `buttom_actived`, `top_actived`, `enter_actived`, `enter_unify`, `circle_actived`, `circle_bright`, `circle_sync`, `plate_sync_actived`, `monitor_actived`, `mt_breath_speed`, `mt_gradient_speed`, `me_argb_speed`, `me_spread_speed` |
+| `mix_buttom` (page `0x06`) | 218 | `mode`, `mb_associate {mode}`, `mb_eq {mode, back_mode, u2 back_speed, u2 spec_style}`, then 21 × `mb_light {dir, pad, isCustomRGB, r, g, b, u2 speed1, u2 speed2}` in the order normally, breath, gradient, stream, star, roll, ripple, wind, wave, ladder, rain, cross, bump, wv, rotation, blink, donut, love, moba, fps, helix |
+| `combo_key_t` (page `0x0d`) | 22 × 10 | `is_actived`, one unnamed, `trig1..5 (row, col)`, `cmd1..5 (row, col)` |
+| `g24_config` (`G24_INIT`) | 8 host, 5 read | three pad bytes, `g24_speed`, `u4 addr`; the reply starts at `g24_speed` |
+| `mix_enter_t` (page `0x08`) | 612 | `u4 crc`, `u2 pad`, `unifyMode`, `unifyCustomRGB`, `unifyR/G/B`, one unnamed, `me_key_t key[5,15]` with `me_key_t {locked, mode, is_follow, pad, is_custom_rgb, r, g, b}` |
+| `mag_cal_t` (page `0x18`) | 450 host | `mag_cal_val_t cal_val[5,15]` with `{model, 1 unnamed, u2 min, u2 max}` |
+
+The `full_key_prog_t` layout maps every historical projected Programming offset onto a field. With the 12-to-8 projection rule `full = 12 × floor(p / 8) + (p mod 8)`, projected `[220]`, `[222,223]`, `[225,226]` and `[262]` for key `(0,5)` are full `[328]` (`mode`), `[330,331]` (`media.index`, `media.data`), `[337,338]` (`mod.key_row`, `mod.key_col`) and `[390]` (`dks.interval`). `layer.layer_num` (`[332]`), `mod.mode` (`[345]`) and `dks.key_row`/`dks.key_col` (`[381,382]`) fall in bytes the projection omits. The apparent per-slot offsets of key 6 (projected `[264]`, `[269,270]`, `[273]` → full `[396]`, `[401,402]`, `[409]`) are the same fields 64 bytes later.
+
+Factory-style default records on the measured pages are: `mode 0`, `media {1, 0}`, `layer_num 0xff`, `mod {type 0, key_row r + 1, key_col c, …, mode 0}`, `prog {step 0, is_roll 0, is_combo 1, roll_delay 30, words 0}` and `dks {type 0, key_row r + 1, key_col c, …, interval 20}`. Rows inside `mod_key_t` and `dks_key_t` are one-based and columns zero-based. W, A, S and D are the exception in the DKS target: their default `dks` pair is the opposite key (W ↔ S, A ↔ D), as in record `(1,2)` = `dks (3,2)` in [the starting baseline](#native-hardware-series-2026-11-22).
+
+### Device status frames
+
+Device-to-host status frames have logical byte 0 `00`. Their fields are not decoded; the shapes and the conditions under which they were seen are recorded here because Studio matches some of them exactly.
+
+| Shape | Observed after | Notes |
+| --- | --- | --- |
+| `00 <c9+bank> 00 …` with `ff` at byte 12, with `ff` at bytes 6/10/12, or with `ff` at byte 12 and tail `08 01 00 19 00` | `08 31 01` type-1 writes | Byte 1 is `c9`, `ca` or `cb` for the **active** magnetic bank, also when byte 3 targeted another bank. `00 cb` was first seen in the 2026-11-22 series. The three tails are the [shapes Studio accepts](#physical-key-mapping-and-rapid-trigger-effect). |
+| `00 <c1/c2/c8> 00 <00/c9/ca> …` with `ff` at bytes 8/12/14, or at byte 14 only | `08 03 01`/`08 03 02` records and the counter-strafe selectors | Byte 1 follows the active Programming layer (`KEY_M1/M2/M3_CRC`), independently of `KEY_MEM`. The condition for byte 3 is not isolated. |
+| `00 c1 00 … ff 00 3d 08 00 00` (`ff` at byte 14) | Final `08 04` pack of a four-step macro | One frame per macro, not per step |
+| `00 fe 00 00 00 <00/c1/c2/c8> 00 <00/c9> 00 … ff 00` (`ff` at byte 18) | `*_CRC`, `08 f2`, `08 0d`, `08 0f`; also unsolicited before `08 00 03` replies | `SAVE_END` (`0xfe`). Byte 5 and byte 7 took the values shown; their meaning is not isolated. |
+
 ## Observed version query
 
 On Windows 11 Pro build 26200 (`snowin`), a one-shot HID stream probe with MMPanel stopped sent one 21-byte `DEV_INFO` report to SU68 `2233:0061` `MI_02`. The Windows frame includes the report ID: `04 9e 96 ce 6a f2 72 99 48 58 61 27 58 e8 9a 7f 01 95 ee ed 2f`. This matched the offline trace of `DEV_INFO_CMD` (`0x06000061`) and the stream output path (`0x0600005a`). The probe recorded one 21-byte input report (unsanitized frame SHA-256 `c925614bc02c3ba83cf07271e3c62f133f0b58deb4563184f5f63c3861df4259`), not a USBPcap capture. The separate RX mask from `GetInputReportData20` decoded payload byte 0 to `0x10` and bytes 8–10 to `01 05 07`, matching the stock J2W68 version parser and reporting firmware **1.5.7**. Offsets exclude the report ID. Unidentified reply bytes are omitted from the public fixture.
