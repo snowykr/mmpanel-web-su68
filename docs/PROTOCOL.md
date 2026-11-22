@@ -81,6 +81,77 @@ Device-to-host status frames have logical byte 0 `00`. Their fields are not deco
 | `00 c1 00 … ff 00 3d 08 00 00` (`ff` at byte 14) | Final `08 04` pack of a four-step macro | One frame per macro, not per step |
 | `00 fe 00 00 00 <00/c1/c2/c8> 00 <00/c9> 00 … ff 00` (`ff` at byte 18) | `*_CRC`, `08 f2`, `08 0d`, `08 0f`; also unsolicited before `08 00 03` replies | `SAVE_END` (`0xfe`). Byte 5 and byte 7 took the values shown; their meaning is not isolated. |
 
+## Native hardware series 2026-11-22
+
+On `snowin`, with MMPanel closed, a native Windows harness (private, `artifacts/mmpanel/claude/`: `su68bridge.exe` with `lib.mjs` and `exp.mjs`) drove the wired SU68 `2233:0061` on firmware 1.5.7 over `MI_02`. Every experiment ran inside an address-filtered USBPcap capture (bus/address `2/2`). Before and after each step the harness took a **snapshot**: `DEV_INFO`, the startup prefix, all three magnetic banks with their tokens, and the complete pages `0x0f`, `0x11`, `0x06`, `0x07`, `0x08`, `0x09`, `0x0d`, `0x02`, `0x04` and `0x13` (12 data bytes from each nonfinal fragment). It compared each snapshot with the expected image and stopped on any other difference. Pages `0x00`, `0x18` and the sequence selectors are not part of the snapshot. Every capture directory under `captures/readback-preflight/` also holds `notes.json` (step log with the exact frames, replies, reply delays and byte diffs), `states.json` (complete images per step) and `hid-log.json` (every raw report with timestamps); the settings run kept only `trace.pcap`. They stay out of Git.
+
+| Capture directory (`trace.pcap`) | SHA-256 prefix | Content |
+| --- | --- | --- |
+| `claude-baseline-20261122t185345z` | `d2269ab82428196f` | Starting snapshot, no writes |
+| `claude-a-magnetic-20261122t190316z` | `74c9ec07005b05b5` | [Magnetic bank byte, M2/M3 writes and RT-off restoration](#magnetic-bank-selection-byte-m3-writes-and-rt-off-restoration) |
+| `claude-b-programming-20261122t190432z` | `ec290b00b32c3b11` | [Programming addressing, layers 1–3, DKS](#programming-record-addressing-and-complete-page-readback) |
+| `claude-c-settings-20261122t190551z` | `32d258775cd9f216` | [One-field `08 02` writes](#device-settings-writes); the final FPS Enhance write rebooted the keyboard |
+| `claude-after-fps-reboot-20261122t190704z` | `a21634184b03b703` | Snapshot after that reboot |
+| `claude-d-persist1-20261122t190819z` | `699ceac8b3529290` | [Persistence: staged edits, two `*_CRC` saves, reboot](#reboot-experiments) |
+| `claude-d-persist2-stage-e2ff-20261122t191741z` | `f29c894ffcd1b765` | Restoration with `*_CRC`; lighting staged; `08 e2 ff`; reboot |
+| `claude-d-persist2-stage-f2-20261122t191805z` | `0b7aa05cfed301b0` | Lighting staged; `08 f2`; reboot |
+| `claude-d-persist2-restore-f2-20261122t191842z` | `8887ee1cda453313` | Lighting restored and unsaved M1/Programming edits; `08 f2`; reboot |
+| `claude-d-persist2-none-none-20261122t191905z` | `8c87d6b5a3eb5140` | Reboot only; final image equals the starting baseline |
+| `claude-e-lighting-20261122t192005z` | `54427b73df0d8f47` | [All 18 `LIGHT_CFG` bytes](#complete-light_cfg-and-per-preset-mb-fields); stopped at the first MB field check |
+| `claude-restore-normal-20261122t192105z` | `c7610754fb9bad06` | Restored the Normal record left by the stopped run |
+| `claude-e2-lighting-20261122t192143z` | `5e13c7e3e8524996` | All 21 non-EQ MB records and the EQ form |
+| `claude-f-macro-20261122t192436z`, `…192518z`, `…192601z` | `5e6a620a02e50b0f`, `1edc8e9bd1f5059b`, `c3f3b732233c6745` | [Macro write, pre-save reads, save, reboot, reset](#macro-write-save-readback-and-clear-life-cycle) |
+| `claude-baseline2-20261122t192736z` | `add50680d1aeaaa8` | Snapshot after the macro trial |
+| `claude-g-combo-20261122t192759z` | `16d3894c097e3ee5` | [Combo slot 0 set and reset](#first-occupied-combo-readback) |
+| `claude-h-misc-20261122t192832z` | `244ce6e78a451d20` | [AirRate round trip](#wireless-airrate-round-trip) and [one `MI_03` query](USB_HID_INVENTORY.md#verified-interface-traffic-on-the-wire) |
+
+The starting baseline was active M1, Programming 1, custom Normal at raw brightness 64 (`0x11` = `ffffff40000101010000400000010a070850`), all three magnetic banks byte-identical (every record `(0,50,30,30,180,30,0)`) with the same reported token, no macro, and ten empty Combo slots. Its `DEV_INIT` was `050000010100010a013700000100`. Its `G24_INIT` started with `01` (`01 09 cd 20 ab`), not the `04` of the [earlier stock image](#auxiliary-lighting-pages); no capture in this series attributes that earlier change. The final snapshot `claude-baseline2-…` differs from the starting baseline only in the 24 bytes `0x02[356..380)` described in the [macro life cycle](#macro-write-save-readback-and-clear-life-cycle).
+
+## Persistence and save commands
+
+Edit reports change the working configuration, and readback shows the change at once. A separate command stores a page in nonvolatile memory; without it the edit is lost when the firmware restarts. The commands below were each answered by a `SAVE_END` status frame (`00 fe …`) after a delay that depends on the page, while the edit reports themselves return a receipt within about 1 ms.
+
+### Offline capture timeline
+
+A timestamp-ordered replay of the archived captures (170 SHA-256-distinct classic pcap files under `captures/` and `artifacts/`, including this series) lists every complete M1 image and every `08 c9`/`08 e2`/`08 f2` submission. The last captured `08 c9 00` before the [USB reconnect trial](#completed-m1-write-did-not-survive-usb-reconnection) is stock frame 713/715 of `m1-rt-press-release-stock-apply.pcap` (`08 c9 00 f4 16 c5 da`, 2026-11-21 18:28:33Z). The RAM M1 image at that moment, read at requests 921 and 1827, has SHA-256 prefix `da14d8f439697343`. The later reads restored M1 to `8f7d5fc72856705f` and kept it there; `08 e2 ff` at `settings-stock-navigation.pcap` frame 701 (18:39:08Z) and `stock-macro-save-20261122-1306.pcap` frame 729 (04:09:20Z), and `08 e2 00` at frame 707 of the latter (04:09:00Z), were sent while RAM held that image. The first read after the reconnect (2026-11-22 05:42:27Z, `strict-retention-reconnected-20261122-144222.pcap` request 203) returned `da14d8f439697343` again. The flash image therefore equals RAM at the last `08 c9` save, not at a later `08 e2 ff`. This bounds the captured traffic only: uncaptured sessions between those times cannot be excluded by the archive.
+
+Stock `*_CRC` submissions are answered by `00 fe …` after about 175 ms (magnetic) or 615 ms (Programming); the same delays recur in the hardware experiments below.
+
+### Reboot experiments
+
+Changing `dev_cfg_t.fps_enhance` (`08 02` byte 14, `DYN_SCAN`) in an otherwise unchanged `08 02` frame makes the keyboard leave the bus 178–192 ms later and re-enumerate; the harness reopened it after 1,682–1,697 ms. Afterwards only `DEV_INIT[12]` differs from the preceding RAM image, so the firmware saved the DEV configuration and rebooted. This was first seen at frame 101405 of `claude-c-settings-…` and is used below as a software reboot. A reboot is not a power removal, but it reloads every page from nonvolatile storage: each unsaved edit below reverted.
+
+| Capture | Staged before the reboot | Save command and reply | After the reboot |
+| --- | --- | --- | --- |
+| `claude-d-persist1-…` | M1 Space `fix_down` 180→190; M2 Space the same; Programming-1 A `(2,1)` → B; Programming-2 A → B; `0x11[3]` brightness 64→128; Normal RGB `c5 00 ff` → `00 ff 00` | `08 ca 00 f0 71 80 2f` (existing M2 token) → `00 fe 00 00 00 00 00 c9 … ff 00` at 173 ms; `08 c2 01 3a 30 56 8d` (existing layer-2 token) → `00 fe 00 00 00 c2 00 c9 … ff 00` at 613 ms | M2 and `0x04` edits kept; M1, `0x02`, `0x11` and `0x06` edits reverted |
+| `claude-d-persist2-stage-e2ff-…` | M2 and `0x04` restored to the baseline and saved with the same two commands (167 ms, 623 ms); brightness and Normal colour staged again | `08 e2 ff` → no reply | M2/`0x04` restorations kept; lighting reverted |
+| `claude-d-persist2-stage-f2-…` | Brightness and Normal colour staged | `08 f2` → `00 fe 00 00 … ff 00` at 368 ms | `0x11` and `0x06` edits kept |
+| `claude-d-persist2-restore-f2-…` | Lighting restored; M1 Space and Programming-1 A → B staged without a save | `08 f2` → `00 fe 00 00 00 c1 00 c9 … ff 00` at 375 ms | Lighting restoration kept; M1 and `0x02` edits reverted |
+| `claude-d-persist2-none-none-…` | Nothing | None | Complete image equal to the starting baseline byte for byte |
+
+The [macro trial](#macro-write-save-readback-and-clear-life-cycle) adds `08 c1 00 af 12 a4 3c` (existing layer-1 token) → `00 fe 00 00 00 c1 00 … ff 00` at 613–618 ms; the saved macro and its later reset both survived reboots.
+
+### Save command summary
+
+| Command | Saves | Evidence |
+| --- | --- | --- |
+| `08 c1 00 <token>` `KEY_M1_CRC` | Page `0x02` | Macro save and reset each survived a reboot |
+| `08 c2 01 <token>` `KEY_M2_CRC` | Page `0x04` | Remap and its single reset each survived a reboot |
+| `08 c8 <layer> <token>` `KEY_M3_CRC` | Page `0x13` (by name; not reboot-tested here) | The stock layer-3 saves carried it; the stock-saved DKS trigger [survived a power cycle](#a-dks-record-on-the-same-page-family); `08 c8 02 <value>` [rewrote the page token](#write-frames-proven-on-hardware) |
+| `08 c9 00 <token>` `MAG_CFG_M1_CRC` | M1 bank | Offline timeline above; not reboot-tested here |
+| `08 ca 00 <token>` `MAG_CFG_M2_CRC` | M2 bank | M2 edit and its restoration each survived a reboot |
+| `08 cb`, `08 c5` | M3 bank, MixEnter (by name only) | Not sent |
+| `08 f2` `DRIVER_ED` | `LIGHT_CFG` (`0x11`) and MB (`0x06`) | Edit and restoration each survived a reboot. It did **not** save a pending M1 type-1 edit or Programming-1 remap. |
+| `08 e2 ff` (`HOOK_ED` with tag `ff`) | Nothing observed | No reply; pending lighting reverted |
+| `08 02` with a changed `fps_enhance` | `DEV_INIT`, then reboots | `DEV_INIT[12]` kept |
+| `08 0d` CBK, `08 0f` G24 | Probably their own page | Each answered by `00 fe 00 … ff 00` at 168–180 ms without a separate save command. Neither was reboot-tested. |
+
+The token bytes (`CRC_VALUE`) are chosen by the host. The `*_CRC` frame carries them in the same order as the page header and the token read reply, and the firmware stores them with the page. Stock MMPanel computes the magnetic tokens over its own cache files ([reproduced byte for byte](MMPanel_STATIC_ANALYSIS.md#j2w68-magnetic-cache-tokens)) and compares the read token with its cache at startup. The device does not compute or check them against the page content: the experiments above re-sent the existing tokens and the saves succeeded. Re-sending a different token was not tested in this series. `CRC_LAYER` (byte 2) was `00` for `ca` and `c1` and `01` for `c2`, as in the stock captures; its role is not isolated.
+
+Not yet isolated: whether a plain `08 02` write of a non-rebooting field persists without another command. The reboot trigger is itself a `08 02` write that saves DEV, so this needs a real cable disconnect or power removal.
+
+**Consequences.** The Studio write paths documented here send no `*_CRC` or `08 f2` report. Its magnetic, lighting, counter-strafe and selector edits are therefore RAM-only: they are expected to revert after a reboot, and the M1 case [reverted after a USB reconnect](#completed-m1-write-did-not-survive-usb-reconnection). Its Programming record writes add `08 e1`/`08 e2` bookends with byte 2 zero; that `08 e2` form was not tested in the reboot series. The earlier independent DKS write [reported to survive an unplug](#the-dks-record-verified-end-to-end) used those bookends and no `08 c8`; this conflicts with the reverted Programming-1 remap above and remains unresolved. The stock exit sequence `08 c1 00 … / 08 c8 02 … / 08 f2 / 08 e2 ff` and the `08 f2` navigation unload fit the model: the `*_CRC` reports and `08 f2` save, and `08 e2 ff` does not.
+
 ## Observed version query
 
 On Windows 11 Pro build 26200 (`snowin`), a one-shot HID stream probe with MMPanel stopped sent one 21-byte `DEV_INFO` report to SU68 `2233:0061` `MI_02`. The Windows frame includes the report ID: `04 9e 96 ce 6a f2 72 99 48 58 61 27 58 e8 9a 7f 01 95 ee ed 2f`. This matched the offline trace of `DEV_INFO_CMD` (`0x06000061`) and the stream output path (`0x0600005a`). The probe recorded one 21-byte input report (unsanitized frame SHA-256 `c925614bc02c3ba83cf07271e3c62f133f0b58deb4563184f5f63c3861df4259`), not a USBPcap capture. The separate RX mask from `GetInputReportData20` decoded payload byte 0 to `0x10` and bytes 8–10 to `01 05 07`, matching the stock J2W68 version parser and reporting firmware **1.5.7**. Offsets exclude the report ID. Unidentified reply bytes are omitted from the public fixture.
@@ -187,6 +258,8 @@ On `snowin`, MMPanel remained closed and the wired SU68 reported firmware 1.5.7,
 
 In the stock-saved capture, M1 token replies changed from raw `d0 e6 90 e4` (frame 207) to `f4 16 c5 da` (917); the two `08 c9 00` OUTs at 713/715 carry the latter bytes, and `08 e2 ff` follows at 721. The independent D/C restoration, A edit, and reconnect each reported the same `f4 16 c5 da` across different full M1 images. In this trial the token did not distinguish the original, edited, and reconnected banks. The `08 c9 00` submission is also distinct from the `08 00 c9` M3 token read. The [pinned host checksum and serializer](MMPanel_STATIC_ANALYSIS.md#j2w68-magnetic-cache-tokens) reproduce the three device tokens from MMPanel's cache files, not from the three wire images. Neither the correlation nor the host code identifies which stock action, if any, stores the bank to nonvolatile memory. Studio distinguishes immediate readback from persistence and advises rereading the bank after reconnecting. Live matrix and saved profile views label the magnetic value as a cache token, not a checksum of the bank bytes. Profile comparison reports token differences separately from record and trailer differences. Snapshot JSON retains the existing `crc` field for that reported token; it is not a backup verification or integrity field.
 
+**Later resolution.** The [persistence experiments](#persistence-and-save-commands) identify the mechanism this trial could not isolate. `08 c9 00 <token>` (`MAG_CFG_M1_CRC`) saves the M1 bank; the type-1 edit reports only change the working copy. The reconnected image equals RAM at the stock `08 c9` frames 713/715, the last captured M1 save before the reconnect, and the Studio A edit reverted because no save followed it. The token stays the same across different banks because it is the host's value stored by the save, not a checksum the device computes. The conclusion "a readback-confirmed type-1 write is not persistent" is therefore specific to writes without a save command.
+
 ### Stock exit reports and persistence limits
 
 The offline replay deduplicated 153 classic USBPcap files by SHA-256 and attributed 139 to a single normal-mode SU68. Among decoded `MI_02` OUTs, it found 43 `08 e2 ff` submissions in 43 captures and 10 `08 e2 00` submissions in eight captures; all had a zero tail after byte 2. Both forms occur even in traces without another non-INIT `08` OUT other than `e1`/`e2`: `settings-stock-navigation.pcap` frame 701, `light2-e26.pcap` frame 27837 and `tog-e53.pcap` frame 707 have `ff`; `macro1-e36.pcap` frame 32411 has `00`. These are counts for the retained corpus, not proof that unobserved forms are invalid.
@@ -196,6 +269,8 @@ In `settings-stock-navigation.pcap` (SHA-256 prefix `e05d7107713caf2f`), frame 7
 A separate MMPanel **5.4.1.0** launch and tray exit on `snowin` reproduced this distinction on the wire. In `stock-541-exit-20261122T171707507Z/trace.pcap` (855 bytes, SHA-256 `7d4c5dd2b183f4ae1820af069a01498fbffa6076133e24c28e7e4c9607e47054`), the only attributed settings-interface submission was `08 e2 ff` followed by a zero tail (frame 7, endpoint `0x03`, matched status-zero completion 8). The simultaneous passive Frida hooks reported the same 21-byte buffer at both `KernelBase!WriteFile` and `ntdll!NtWriteFile` (REA `ev_2663a8cc44a5597eb97dd338aafd37c794195814776fede1e9868da5c06c6440`). These are two observations of the same call chain, not two USB submissions. No `08 f2` appeared in this tray-exit window. There was no preceding edit in this session and no reconnect test: this verifies shutdown transport, not a persistence command.
 
 An offline scan of 110 distinct descriptor-attributed classic captures retained on this Windows workspace found one `08 f2` submission: `light-navigation.pcap` (74,290 bytes, SHA-256 `45bc6403a07b8a3510cafd4b9fd82445943a66ac4535b40c4c55f49078268e28`). The historical session identifies it as a stock Light navigation trace. Frame 701 is `08 f2` with a zero tail; its matched completion at 702 has status zero. The next input at 703, 29.3 ms after submission, is `00 fe 00 00 00 c1 00 c9 00 00 00 00 00 00 00 00 00 00 ff 00`. This is not the same status payload as the later macro interleave. The next `INIT_START` is at 705. Complete `DEV_INIT` and both lighting pages match before and after, with no other non-INIT `08` OUT. This attributes the unload report to real traffic and bounds the observed effect on those pages; it does not show which UI event queued it or whether it commits a preceding edit.
+
+**Later resolution.** The [reboot experiments](#reboot-experiments) replayed both exit forms after staged edits. `08 f2` (`DRIVER_ED`) saved pending `0x11` and `0x06` edits and was answered by `SAVE_END` after 368–375 ms; it did not save a pending M1 type-1 edit or Programming-1 remap. `08 e2 ff` received no reply and saved nothing observed. The 29.3 ms reply above, with no pending lighting edit, is consistent with a save that had nothing to write, but this was not isolated.
 
 ### Stock 5.4.1.0 startup on the wired SU68
 
@@ -282,7 +357,7 @@ OUT 08 e2 ff
 
 Byte 4 of the 17-byte payload carries the edited record index (`0x05` for the key labelled `5`), and byte 8 carries the target column (`0x05` for `G`, `0x06` for `H`, and `0x01` for `A` in a separate session). Byte 3 took `0x00` and `0x02` in two stock sessions; its role is not established by that comparison. The verified layer selection uses a [separate frame](#the-three-layers-are-three-pages).
 
-An early interpretation treated `08 c8 02 <value>` as a mandatory guard. The [full-session capture](#full-startup-capture-and-the-unresolved-guard-value) shows that its value was not the checksum just read at startup, and the independent remap below succeeded without a `c8` frame.
+An early interpretation treated `08 c8 02 <value>` as a mandatory guard. The [full-session capture](#full-startup-capture-and-the-unresolved-guard-value) shows that its value was not the checksum just read at startup, and the independent remap below succeeded without a `c8` frame. `08 c8` is `KEY_M3_CRC`, the [layer-3 page save](#persistence-and-save-commands): the edit applies without it but is not stored.
 
 The startup page response is a fragment stream of the form `08 00 <op> <total:LE16> <index:LE16> <len> <data>`. The initial captures included `0x02` and `0x13` (401 × 8 B each), `0x06` (19 × 2 B), `0x07` (63 × 6 B), `0x09` (9 × 10 B), `0x0d` (19 × 4 B) and `0x18` (38 × 6 B). The initial comparison used startup reads from different device states, not immediate reads around the edit. It found unchanged bodies but changed leading values (`e5bbf54c → eaad4c74` for `0x02`, `8c171fcb → b4c0dae0` for `0x13`). `zlib.crc32` of the body matched none of those values. The original scoped PCAPs were deleted after extraction; later before/after reads verified the binding on the selected layer's page.
 
@@ -818,7 +893,7 @@ with every threshold in units of 1/200 mm, so `0.050` is `0x0a` and `0.100` is `
 | raise `Head` to `0.100`, save | `14 00 0a 00 0a 00` | `[292]` `0x0a` → `0x14` |
 | replay `0a 00 0a 00 0a 00` from this client | — | `[292]` `0x14` → `0x0a` |
 
-An independent replay changed the page as shown in the last row. The device answered each write with an `08 c9` status record; the page diff confirms where the value landed.
+An independent replay changed the page as shown in the last row. The device answered each write with an `00 c9` status record; the page diff confirms where the value landed.
 
 The historical diffs used only eight advertised bytes per fragment. These projected offsets looked like variable-width slots:
 
@@ -1001,7 +1076,7 @@ Measured on firmware 1.5.7:
 0xc6 = b4c0dae0
 ```
 
-These are opaque tokens: `zlib.crc32` over the assembled page bodies does not reproduce them. [Whole-page reads](#pages-the-stock-client-never-reads-at-startup) match them to page headers but do not establish the token algorithm, the fields it covers, or a compare-and-swap guard.
+`zlib.crc32` over the assembled page bodies does not reproduce them. [Whole-page reads](#pages-the-stock-client-never-reads-at-startup) match them to page headers. They are not checksums the device computes over the page: each is the four-byte `CRC_VALUE` that the host last sent with the page's `*_CRC` save command, stored in the page header (`full_key_prog_t.crc_value`). Stock MMPanel computes the value over its own cache file and uses it at startup to decide whether to reuse that cache. The [persistence experiments](#persistence-and-save-commands) re-sent existing tokens and the saves succeeded; there is no evidence of a compare-and-swap guard.
 
 ### Remap record semantics from the host cache
 
@@ -1035,7 +1110,7 @@ OUT 08 c8 02 <value>
 IN  00 fe 00 00 00 c8 00 c9 ... ff 00
 ```
 
-The reply was byte-identical for the current `0xc1` value and for a deliberately different one, so it is not a compare-and-swap verdict. This probe did not show a state change; the later page-token experiment below did.
+The reply was byte-identical for the current `0xc1` value and for a deliberately different one, so it is not a compare-and-swap verdict. This probe did not show a state change; the later page-token experiment below did. The reply is the `SAVE_END` frame of a [`KEY_M3_CRC` save](#persistence-and-save-commands), which stores the supplied value as the layer-3 page token.
 
 ### Full startup capture and the unresolved guard value
 
@@ -1060,7 +1135,7 @@ OUT 08 f2 00
 OUT 08 e2 ff
 ```
 
-The `c8 02` payload `0xc0fb1c1f` differs from the just-read `c1` value (`0xdf908cca`). Neither value matched `zlib.crc32` or `zlib.adler32` of any page body reassembled in this capture (`0x02` 3,208 B, `0x06` 38 B, `0x07` 378 B, `0x09` 90 B, `0x0d` 76 B, `0x13` 3,208 B, `0x18` 228 B). MMPanel sent these close-time frames without a preceding `e1`; the fixed reply does not explain where MMPanel got the value or what `f2` does.
+The `c8 02` payload `0xc0fb1c1f` differs from the just-read `c1` value (`0xdf908cca`). Neither value matched `zlib.crc32` or `zlib.adler32` of any page body reassembled in this capture (`0x02` 3,208 B, `0x06` 38 B, `0x07` 378 B, `0x09` 90 B, `0x0d` 76 B, `0x13` 3,208 B, `0x18` 228 B). MMPanel sent these close-time frames without a preceding `e1`; the fixed reply does not explain where MMPanel got the value or what `f2` does. In the [dictionary](#protocol-dictionary) these are `KEY_M1_CRC`, `KEY_M3_CRC` with `CRC_LAYER` 2, `DRIVER_ED` and the tagged `HOOK_ED`. The fixed reply is `SAVE_END`. The [persistence experiments](#persistence-and-save-commands) show that the first three save pages `0x02`, `0x13` (by name) and the lighting pages, so this exit stores the panel's current Programming and lighting state with tokens taken from its cache; `08 e2 ff` saves nothing observed.
 
 ### Pages the stock client never reads at startup
 
@@ -1148,7 +1223,7 @@ No magnetic setting, AP/RT value, or unselected profile was touched: only page `
 
 In the earlier capture, `0x02` began `ca 8c 90 df` and `0x13` began `cb 8c 90 df`, matching `c1` and `c6`. The later single-session [whole-page reads](#pages-the-stock-client-never-reads-at-startup) match the headers of `0x02`, `0x04`, `0x08` and `0x13` to `c1`, `c2`, `c5` and `c6`. No tested `crc32` or `adler32` variant reproduced those tokens. Not every page starts with a token: page `0x06` starts with preset and settings data (`02 0d ff ff` in this capture).
 
-The stock save included `08 c8 00 <value>` and `08 f2`; the close sequence included `08 c8 02 <value>` and `08 f2`. These captures do not determine the roles of both `c8` variants or whether `f2` commits anything.
+The stock save included `08 c8 00 <value>` and `08 f2`; the close sequence included `08 c8 02 <value>` and `08 f2`. These captures do not determine the roles of both `c8` variants or whether `f2` commits anything. The later [dictionary](#protocol-dictionary) names `08 c8` `KEY_M3_CRC` (the layer-3 page save) with `CRC_LAYER` at byte 2, and the [reboot experiments](#reboot-experiments) show that `08 f2` saves the lighting pages but not Programming. The byte-2 difference between the two `c8` forms is not isolated.
 
 ### The keyboard collection has no analog depth
 
