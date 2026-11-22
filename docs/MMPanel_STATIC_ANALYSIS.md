@@ -1,5 +1,7 @@
 # MMPanel 4.64 Static Analysis
 
+For the separately identified 5.4.1.0 build and the Windows analysis workspace, see the [Windows reversing handoff](WINDOWS_REVERSING_HANDOFF.md). The findings below are pinned to 4.64.
+
 ## Files
 
 | Local file | Identification | SHA-256 |

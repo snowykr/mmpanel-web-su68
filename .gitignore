@@ -2,6 +2,7 @@
 .gjc/
 node_modules/
 coverage/
+__pycache__/
 /demo/dist/
 
 # Local vendor inputs and analysis outputs; stage source by exact path.
