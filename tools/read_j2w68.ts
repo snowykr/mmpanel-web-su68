@@ -148,7 +148,12 @@ export async function readJ2w68Layer1Macro(transport: J2w68Transport, options: P
       step.keyRow < 1 || step.keyRow > 5 || step.keyColumn > 14 || step.status > 1)) {
     throw new Error('The macro response is outside the verified keyboard-step layout.');
   }
-  return { page, macro: record };
+  const { headerBytes, recordBytes } = j2w68ProgrammingPageProfile;
+  const offset = headerBytes + record.recordIndex * recordBytes + 22;
+  // These are descriptor fields, not observations of firmware playback.
+  const flags = { roll: descriptorBytes[offset], combo: descriptorBytes[offset + 1],
+    rollDelay: descriptorBytes[offset + 2] | (descriptorBytes[offset + 3] << 8) };
+  return { page, macro: { ...record, flags } };
 }
 
 type MagneticReadOptions = ReadOptions & { randomTail: () => Uint8Array; bank?: J2w68Bank };

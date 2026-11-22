@@ -94,6 +94,7 @@ function ProgrammingReadback({ selector, bindings, macroDescriptor, macro }: Liv
         : `Macro descriptor step count: ${macroDescriptor.allStepCount}. Candidate mode-1 record total: ${macroDescriptor.recordStepTotal} (${macroDescriptor.allStepCount === macroDescriptor.recordStepTotal ? 'matches header' : 'does not match header'}).${macro ? '' : ' No macro sequence was read.'}`}</p>
       {macro && <>
         <p role="status">Layer 1 record {macro.recordIndex}: read {macro.steps.length} stored keyboard steps.</p>
+        <p>Raw macro descriptor: roll {macro.flags.roll}, combo {macro.flags.combo}, roll delay {macro.flags.rollDelay}. Playback behavior is unverified.</p>
         <ol aria-label="Stored macro steps">{macro.steps.map((step, index) => <li key={index}>
           {step.status === 1 ? 'Press' : 'Release'} row {step.keyRow}, column {step.keyColumn}; delay {step.interval} ms.
         </li>)}</ol>

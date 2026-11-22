@@ -70,6 +70,8 @@ Status: **done** = implemented and verified on this sample for the stated scope;
 - [x] **Extend M1 batch edits to RT thresholds.** Studio changes only the chosen Head, Press, or Release field, verifies each changed record with full M1 readback, and stops on the first failure. The D/C round trips restored all three banks without a restart or type-7 report.
 - [x] **Show lighting settings outside writable profiles.** On a complete `0x11` read, Studio displays raw brightness and recognized binary switch settings even when writes are disabled. The [live raw-64 fixture](docs/PROTOCOL.md#four-named-lighting-zones) was replayed at 1280 × 720; no zone or brightness mutation was offered or sent.
 
+- [x] **Show raw macro toggles without widening the read.** The verified four-step Layer 1 read now displays raw roll, combo and delay fields from the complete descriptor. [Captured images](docs/PROTOCOL.md#saved-test-macro-descriptor-echo-on-reload) replayed successfully at 1280 × 720 with no settings writes.
+
 ### Hardware acceptance gaps
 
 - [ ] **Validate magnetic editor units, limits, and key mapping.** Distinguish stock display conversions and serialization bounds from measured travel and firmware-accepted ranges. The [A trial and inconclusive `(2,2)` test](docs/PROTOCOL.md#physical-key-mapping-and-rapid-trigger-effect) show that a full settings readback does not alone identify the physical key or prove an 800 threshold suppresses it under every condition.

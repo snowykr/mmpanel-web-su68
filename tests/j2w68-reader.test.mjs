@@ -220,6 +220,7 @@ test('reads only the measured macro shape through a single owned HID session', a
   image.set(Buffer.from('65774f3a0400000000000100ff000000000100000000000000000000', 'hex'));
   image[328] = 1;
   image[348] = 4;
+  image.set([0, 1, 30, 0], 350);
   const stored = Buffer.from('0100110018020a000000000001010303030304040000000001000100', 'hex');
   const page = (selector, count, advertised, bytes) => [selector, Array.from({ length: count }, (_, i) =>
     packedReply(selector, count, i + 1, advertised, bytes?.subarray(i * 12, (i + 1) * 12)))];
@@ -254,7 +255,7 @@ test('reads only the measured macro shape through a single owned HID session', a
       trace: (direction, bytes) => { if (direction === 'rx') trace.push(Buffer.from(bytes)); },
     });
     if (failure) await assert.rejects(result, failure);
-    else assert.deepEqual((await result).macro, { recordIndex: 5, steps: [
+    else assert.deepEqual((await result).macro, { recordIndex: 5, flags: { roll: 0, combo: 1, rollDelay: 30 }, steps: [
       { interval: 1, type: 0, keyColumn: 1, keyRow: 3, mouseButton: 0, status: 1 },
       { interval: 17, type: 0, keyColumn: 1, keyRow: 3, mouseButton: 0, status: 0 },
       { interval: 536, type: 0, keyColumn: 3, keyRow: 4, mouseButton: 0, status: 1 },
