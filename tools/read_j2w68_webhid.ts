@@ -1,6 +1,6 @@
 import { readJ2w68Layer1Macro, readJ2w68M1, readJ2w68MagneticState, readJ2w68Page, readJ2w68PageCrc, readJ2w68Version, type J2w68Trace, type J2w68Bank } from './read_j2w68.ts';
 import { dksCommand, encodeJ2w68BacklightBrightnessFrame, encodeJ2w68FpsSpeedFrame, encodeJ2w68LayerFrame, encodeJ2w68LightingZoneFrame, eqLightPresetIndex, isOrdinaryProgrammingRecord, layerPage, programmingLayerConfigImage, lightEffect, lightOffset, lightPageSelector, lightingZonePageSelector, lightingZones, matchesStoredLightPreset, readBacklightBrightness, readFpsSpeed, readLightingZoneStates, readLightWrite, fnCommand, mediaCommand, encodeJ2w68DksClearRecord, encodeJ2w68DksRecord, encodeJ2w68DksSession, encodeJ2w68RemapSession, encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, key5TypeOffset, modeOffset, remapPairOffset, readDksWrite, readModeWrite, readRemapWrite, readAssignmentClear, readCounterStrakeMode, readTypeWrite, type BacklightBrightness, type DksAssignment, type DksClear, type CounterStrakeMode, type FnAssignment, type FpsSpeed, type J2w68Layer, type LightingZone, type MediaAssignment, type RemapBinding } from './encode_j2w68_remap.ts';
-import { frameJ2w68Output, type J2w68PageCrcOpcode } from './decode_j2w68.ts';
+import { decodeJ2w68Input, encodeJ2w68PageRead, frameJ2w68Output, type J2w68PageCrcOpcode } from './decode_j2w68.ts';
 
 interface OpenHidDevice extends EventTarget {
   readonly opened: boolean;
@@ -43,18 +43,26 @@ function waitUntilAbortedOrDone<T>(signal: AbortSignal, operation: () => Promise
   });
 }
 
-// One reply per request, buffered if it arrives while send() is in flight.
-// Any duplicate or unpaced report aborts the whole session instead of being
-// carried into a later request.
+const layer1MacroRequest = encodeJ2w68PageRead(0x03);
+// Captured immediately before the first 0x03 fragment after USB reconnect.
+// This exact input is not a fragment, a receipt, or a reason to send HAND.
+const layer1MacroInterleave = Uint8Array.of(
+  0, 0xfe, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0,
+);
+
+// Buffer a single reply even during send(). Strict readers abort on duplicate
+// or unpaced reports; the layer-1 macro read handles only its captured interleave.
 async function withReportChannel<T>(
   device: OpenHidDevice, signal: AbortSignal | undefined,
   run: (transport: Parameters<typeof readJ2w68M1>[0], session: AbortSignal) => Promise<T>,
-  { tolerateUnsolicited = false }: { tolerateUnsolicited?: boolean } = {},
+  { tolerateUnsolicited = false, macroSequence }: { tolerateUnsolicited?: boolean; macroSequence?: SessionOptions } = {},
 ) {
   if (!device.opened) throw new Error('The SU68 settings interface is not open');
   const overflow = new AbortController();
   const session = signal ? AbortSignal.any([signal, overflow.signal]) : overflow.signal;
   let expectingReply = false;
+  let awaitingMacroFirstFragment = false;
+  let sawMacroInterleave = false;
   let next: { reportId: number; data: DataView } | undefined;
   let waiter: ((frame: NonNullable<typeof next>) => void) | undefined;
   const onReport = (event: Event) => {
@@ -65,12 +73,20 @@ async function withReportChannel<T>(
       overflow.abort(new Error('Unexpected or duplicate SU68 input report'));
       return;
     }
-    expectingReply = false;
     const { reportId, data } = event as InputReport;
     if (!(data instanceof DataView)) {
       overflow.abort(new Error('Missing WebHID input report data'));
       return;
     }
+    if (awaitingMacroFirstFragment && !sawMacroInterleave && reportId === layer1MacroRequest.reportId &&
+        data.byteLength === layer1MacroInterleave.length && sameBytes(decodeJ2w68Input(reportId, data), layer1MacroInterleave)) {
+      sawMacroInterleave = true;
+      try { macroSequence?.trace?.('rx', new Uint8Array(data.buffer, data.byteOffset, data.byteLength)); }
+      catch (failure) { overflow.abort(failure); }
+      return;
+    }
+    awaitingMacroFirstFragment = false;
+    expectingReply = false;
     if (waiter) waiter({ reportId, data });
     else if (next) { if (!tolerateUnsolicited) overflow.abort(new Error('Unexpected burst of SU68 input reports')); }
     else next = { reportId, data };
@@ -82,6 +98,8 @@ async function withReportChannel<T>(
         deadline.throwIfAborted();
         if (next || waiter || expectingReply) throw new Error('Previous SU68 reply has not been consumed');
         expectingReply = expectsReply;
+        awaitingMacroFirstFragment = macroSequence !== undefined && expectsReply &&
+          reportId === layer1MacroRequest.reportId && sameBytes(data, layer1MacroRequest.data);
         await waitUntilAbortedOrDone(deadline, () => device.sendReport(reportId, Uint8Array.from(data)));
       },
       async receive(deadline) {
@@ -554,7 +572,7 @@ export async function readJ2w68Layer1MacroOnOpenHidDevice(
   return withReportChannel(device, signal, (transport, session) =>
     readJ2w68Layer1Macro(transport, {
       signal: session, trace, randomTail: () => crypto.getRandomValues(new Uint8Array(19)),
-    }));
+    }), { macroSequence: { trace } });
 }
 
 // Read-only device information query. It sends exactly one request and

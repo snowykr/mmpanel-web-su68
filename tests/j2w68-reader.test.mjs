@@ -9,7 +9,7 @@ import { su68Matrix } from '../demo/src/su68Matrix.ts';
 import { readJ2w68M1, readJ2w68Page, readJ2w68PageCrc } from '../tools/read_j2w68.ts';
 import { readJ2w68ComboBaseline, readJ2w68DeviceConfig } from '../tools/decode_j2w68.ts';
 import { encodeJ2w68FpsSpeedFrame, encodeJ2w68RemapSession, readAssignmentClear, readDksWrite, readLightWrite, readModeWrite, readRemapWrite, readTypeWrite, remapPageDiff } from '../tools/encode_j2w68_remap.ts';
-import { readJ2w68M1OnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
+import { readJ2w68M1OnOpenHidDevice, readJ2w68PageOnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
 import { writeJ2w68KeyOnOpenHidDevice } from '../tools/write_j2w68_webhid.ts';
 
 const rxMask = Buffer.from('6a6d64663f2ef0430a41ea8f2bfce0e7d5527ba5', 'hex');
@@ -157,7 +157,7 @@ function attachTranscript(hid, expected) {
     assert.equal(payload.byteLength, 20);
     if (expectedWire[1] === (4 ^ txMask[0])) assert.equal(payload[0], expectedWire[1]);
     else assert.deepEqual(Buffer.from([id, ...payload]), expectedWire);
-    if (expected[0]?.[0] === 'receive') hid.input(expected.shift()[1]);
+    while (expected[0]?.[0] === 'receive') hid.input(expected.shift()[1]);
   };
   return expected;
 }
@@ -224,9 +224,21 @@ test('reads only the measured macro shape through a single owned HID session', a
     packedReply(selector, count, i + 1, advertised, bytes?.subarray(i * 12, (i + 1) * 12)))];
   const descriptor = page(2, 401, 8, image);
   const spacer = page(6, 19, 2);
+  const sequence = page(3, 3, 4, stored);
+  const beforeSequence = transcript([descriptor, spacer]);
+  const readSequence = transcript([sequence]);
+  const [sequenceRequest, sequenceFirst, firstHand] = readSequence;
+  const interleave = Buffer.from('00fe00000000000000000000000000000000ff00', 'hex');
+  const status = ['receive', input(interleave)];
+  const statusWire = wire(interleave, rxMask);
   const version = last => [['send', output([0x10])[1]], ['receive', input([0x10, 0, 0, 0, 0, 0, 0, 0, 1, 5, last])]];
-  for (const { last = 7, stages = [], extra = [], failure } of [
-    { stages: [descriptor, spacer, page(3, 3, 4, stored)] },
+  for (const { last = 7, stages = [], extra = [], failure, expectedStatusReports = 0 } of [
+    { stages: [descriptor, spacer, sequence] },
+    { extra: [...beforeSequence, sequenceRequest, status, ...readSequence.slice(1)], expectedStatusReports: 1 },
+    { extra: [...beforeSequence, sequenceRequest, status, status], failure: /Unexpected reply to page 0x3/, expectedStatusReports: 2 },
+    { extra: [...beforeSequence, sequenceRequest, ['receive', input(Buffer.from(interleave).fill(1, 17, 18))]], failure: /Unexpected reply to page 0x3/ },
+    { extra: [...beforeSequence, sequenceRequest, sequenceFirst, firstHand, status], failure: /Unexpected reply to page 0x3/, expectedStatusReports: 1 },
+    { stages: [descriptor], extra: [output([8, 0, 6]), status], failure: /Unexpected reply to page 0x6/, expectedStatusReports: 1 },
     { last: 8, failure: /only verified on firmware/ },
     { stages: [page(2, 401, 8, Buffer.alloc(4808))], failure: /exactly four stored steps/ },
     { stages: [descriptor], extra: [output([8, 0, 6]), ['receive', packedReply(6, 1, 1, 2)]], failure: /0x6.*fragment shape/ },
@@ -236,7 +248,10 @@ test('reads only the measured macro shape through a single owned HID session', a
   ]) {
     const { hid, device, calls } = fakeOwnedHid();
     const expected = attachTranscript(device, [...version(last), ...transcript(stages), ...extra]);
-    const result = readOwnedSu68Layer1Macro(hid, new AbortController().signal);
+    const trace = [];
+    const result = readOwnedSu68Layer1Macro(hid, new AbortController().signal, undefined, {
+      trace: (direction, bytes) => { if (direction === 'rx') trace.push(Buffer.from(bytes)); },
+    });
     if (failure) await assert.rejects(result, failure);
     else assert.deepEqual((await result).macro, { recordIndex: 5, steps: [
       { interval: 1, type: 0, keyColumn: 1, keyRow: 3, mouseButton: 0, status: 1 },
@@ -245,9 +260,19 @@ test('reads only the measured macro shape through a single owned HID session', a
       { interval: 10, type: 0, keyColumn: 3, keyRow: 4, mouseButton: 0, status: 0 },
     ] });
     assert.equal(expected.length, 0);
+    assert.equal(trace.filter(bytes => bytes.equals(statusWire)).length, expectedStatusReports);
     assert.deepEqual(calls, ['open', 'close']);
     assert.equal(device.listeners, 0);
   }
+});
+
+test('the ordinary page reader still rejects the macro interleave', async () => {
+  const device = new FakeHid();
+  const status = input(Buffer.from('00fe00000000000000000000000000000000ff00', 'hex'));
+  const expected = attachTranscript(device, [output([8, 0, 3]), ['receive', status]]);
+  await assert.rejects(readJ2w68PageOnOpenHidDevice(device, 3), /Unexpected reply to page 0x3/);
+  assert.equal(expected.length, 0);
+  assert.equal(device.listeners, 0);
 });
 
 test('reads the Combo baseline without inferring assignments from changed bytes', async () => {
