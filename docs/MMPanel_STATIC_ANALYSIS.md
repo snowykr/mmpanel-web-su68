@@ -372,6 +372,19 @@ The pinned `view/keyboard/j2w68/navigationview.baml` (33,513 bytes, SHA-256 `ebc
 
 `combo_key_t` (`0x02000de7`) has 22 one-byte fields: `is_actived`, one unnamed byte, then five `(trigger row, column)` and five `(command row, column)` pairs in that order. The `0x0d` receive route in `HidRcvProc` allocates ten of these records at `IL_52fa`–`IL_5301` and takes the first record's `is_actived` address as the packed copy base (`IL_a8bd`–`IL_a8d4`). `CBK_TrigReset` and `CBK_CmdReset` each store `0xff` into all ten respective coordinate bytes, and `CBK_Reset` sets `is_actived` to `1` (`0x06005cf5`, `IL_00dd`–`IL_00de`). Thus `01` alone is not evidence of a configured rule. The stock baseline exactly matches ten repetitions of `01 00` and twenty `ff` bytes. These are evidence for the empty layout and unset sentinel, not a verified populated coordinate map or a recovery command.
 
+#### `.J2W68C` import is not a read-only probe
+
+In 5.4.1.0, `combo_key_prog_page_cmd` (`0x02001307`) defines `IMPORT=32` and `EXPORT=33`. Walking `PageCmd_Execute` (`0x06007fc3`) with modeled dialog/cache results gives distinct paths:
+
+| Path | Calls on the modeled path |
+| --- | --- |
+| Export confirmed | `MemToBinFile(64, 1, filename)` at `IL_0764`; neither Combo queue builder. |
+| Import canceled | Neither file load nor Combo queue builder. |
+| Import confirmed, `BinFileToMem` returns zero | `BinFileToMem(64, filename, -1)` at `IL_0843`; no subsequent cache write or Combo queue builder. |
+| Import confirmed, `BinFileToMem` returns nonzero | `BinFileToMem` at `IL_0843`, `MemToBinFile(64, 0, null)` at `IL_059c`, then `0x06007fcd` at `IL_0263`. |
+
+`BinFileToMem` deserializes `combo_key_io` at `IL_06d8`–`IL_06e7` and has a copy path from `cbk_io.key` into the host Combo array (`IL_0598`–`IL_05b1`). Under its queue guard, `0x06007fcd` fills logical bytes `08 0d 04` and advances the producer index; do not assume that this header is the entire operation or that export provides a device inverse. A local replay of 134 descriptor-attributed captures found 35 complete `0x0d` reads, all the same 220-byte empty table, and no Combo write. No vendor import or generated file was executed. The reachable UI, device response, occupied layout, and restoration remain unverified.
+
 ### Macro destination and counts
 
 `FullKeyProgViewModel.KeyCmd_Execute` (`0x06005d66`) stores the selected `ProgKeyboardButton`'s `PhyRow` and `PhyCol` into `curPhyRow` and `curPhyCol` (`IL_0083–IL_0094`, `IL_01c5–IL_01d6`; delegates `0x04007d40` and `0x04007d41`). The macro builder (`0x06005df5`, `IL_05c1–IL_05e8`) passes that pair and subtype 1 to `SendProgData` via field `0x04009300`. The pinned MethodDef names its parameters `prog_key`, `phy_row`, `phy_col`, and `prog_cmd`. The serializer places the destination at logical header bytes 6–7 (row, column; `IL_0770–IL_0772`, `IL_058f–IL_0591`) and at step bytes 8–9 (column, row; `IL_12a0–IL_12a2`, `IL_0621–IL_0624`). This is not a linear record index. The later step fields `prog_key.key_col` and `key_row` at bytes 17–18 encode the recorded event, not its destination.
