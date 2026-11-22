@@ -29,6 +29,8 @@ class Hid extends EventTarget {
   set selectedPage(page) { this.config[2] = [0x02, 0x04, 0x13].indexOf(page); }
   columnDrift = 0;
   remapSideEffect = null;
+  remapTailSideEffect = null;
+  tailChange = null;
   rewriteToken = false;
   constructor(accept, fragments = 24, fragmentBytes = 12) {
     super(); this.accept = accept; this.fragments = fragments; this.fragmentBytes = fragmentBytes;
@@ -88,6 +90,7 @@ class Hid extends EventTarget {
           target[offset + 1] = column + this.columnDrift;
           if (this.rewriteToken) target[0]++;
           if (this.remapSideEffect) target[this.remapSideEffect[0]] = this.remapSideEffect[1];
+          if (this.remapTailSideEffect) this.tailChange = [this.selectedPage, ...this.remapTailSideEffect];
         }
       }
       this.pending = null;
@@ -109,6 +112,12 @@ class Hid extends EventTarget {
     payload[6] = index >> 8;
     payload[7] = config ? this.configAdvertisedBytes : this.fragmentBytes;
     payload.set((config ? this.config : this.pages.get(this.reading)).subarray(start, start + stride), 8);
+    if (this.tailChange) {
+      const [page, offset, value] = this.tailChange;
+      if (page === this.reading && Math.floor(offset / 12) + 1 === index) {
+        payload[8 + offset % 12] = value;
+      }
+    }
     const masked = payload.map((byte, i) => byte ^ rxMask[i]);
     this.emitted = index;
     const event = Object.assign(new Event('inputreport'), {
@@ -193,6 +202,7 @@ test('selects layer 3 by default and confirms the remap pair after re-reading it
   hid.selectedPage = 0x02;
   hid.page[225] = 1;
   hid.page[226] = 5;
+  hid.remapTailSideEffect = [345, 1]; // Observed stock record-5 mod.mode change, omitted by the legacy projection.
   const result = await remapJ2w68BindingOnOpenHidDevice(hid,
     { keyIndex: 5, row: 3, column: 7, mode: 1 }, undefined);
   assert.equal(result.applied, true);
@@ -279,6 +289,20 @@ test('rejects a matching remap pair with an unrelated change without replaying a
   assert.deepEqual(hid.page.slice(225, 227), Uint8Array.of(3, 7));
   assert.equal(hid.page[17], 0x7f);
   assert.equal(hid.listeners, 0);
+});
+
+test('rejects a matching layer-2 remap when unprojected descriptor bytes changed unexpectedly', async () => {
+  for (const [offset, value] of [[80, 0x7f], [344, 0x7f], [345, 2]]) {
+    const hid = new Hid(true, 401, 8);
+    const layerTwo = hid.pages.get(0x04);
+    layerTwo.set([1, 5], 225);
+    hid.remapTailSideEffect = [offset, value];
+    await assert.rejects(remapJ2w68BindingOnOpenHidDevice(hid,
+      { keyIndex: 5, row: 3, column: 7, mode: 1 }, undefined, { layer: 2 }),
+    /page 0x4 changed unexpectedly\. The keyboard may have changed; no second write was sent\./);
+    assert.deepEqual(layerTwo.slice(225, 227), Uint8Array.of(3, 7), `projected pair at full offset ${offset}`);
+    assert.deepEqual(settingsFrames(hid).map(frame => frame[1]), [0xe1, 0x03, 0xe2]);
+  }
 });
 
 test('selects layer 3 and confirms the DKS command and interval there', async () => {

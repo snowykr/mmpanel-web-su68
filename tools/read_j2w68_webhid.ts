@@ -1,6 +1,6 @@
 import { readJ2w68Layer1Macro, readJ2w68M1, readJ2w68MagneticState, readJ2w68Page, readJ2w68PageCrc, readJ2w68Version, type J2w68Trace, type J2w68Bank } from './read_j2w68.ts';
 import { dksCommand, encodeJ2w68BacklightBrightnessFrame, encodeJ2w68FpsSpeedFrame, encodeJ2w68LayerFrame, encodeJ2w68LightingZoneFrame, eqLightPresetIndex, isOrdinaryProgrammingRecord, layerPage, programmingLayerConfigImage, lightEffect, lightOffset, lightPageSelector, lightingZonePageSelector, lightingZones, matchesStoredLightPreset, readBacklightBrightness, readFpsSpeed, readLightingZoneStates, readLightWrite, fnCommand, mediaCommand, encodeJ2w68DksClearRecord, encodeJ2w68DksRecord, encodeJ2w68DksSession, encodeJ2w68RemapSession, encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, key5TypeOffset, modeOffset, remapPairOffset, readDksWrite, readModeWrite, readRemapWrite, readAssignmentClear, readCounterStrakeMode, readTypeWrite, type BacklightBrightness, type DksAssignment, type DksClear, type CounterStrakeMode, type FnAssignment, type FpsSpeed, type J2w68Layer, type LightingZone, type MediaAssignment, type RemapBinding } from './encode_j2w68_remap.ts';
-import { decodeJ2w68Input, encodeJ2w68PageRead, frameJ2w68Output, type J2w68PageCrcOpcode } from './decode_j2w68.ts';
+import { decodeJ2w68Input, encodeJ2w68PageRead, frameJ2w68Output, j2w68ProgrammingPageProfile, type J2w68PageCrcOpcode } from './decode_j2w68.ts';
 
 interface OpenHidDevice extends EventTarget {
   readonly opened: boolean;
@@ -419,6 +419,23 @@ export async function selectJ2w68LayerOnOpenHidDevice(
   return { layer, selector: layerPage(layer) };
 }
 
+function remapChangedUnexpectedBytes(before: Uint8Array, after: Uint8Array, binding: RemapBinding, applied: boolean) {
+  const { headerBytes, recordBytes } = j2w68ProgrammingPageProfile;
+  const record = headerBytes + binding.keyIndex * recordBytes;
+  const row = record + 9;
+  const column = record + 10;
+  const modMode = record + 17;
+  // The page token is opaque. The stock modifier capture also changed the
+  // otherwise unprojected mod.mode byte from zero to the transmitted mode.
+  for (let index = 4; index < before.length; index++) {
+    if (before[index] === after[index]) continue;
+    if (applied && (index === row || index === column ||
+        (index === modMode && before[index] === 0 && after[index] === binding.mode))) continue;
+    return true;
+  }
+  return false;
+}
+
 // A remap save is a three-frame session that the device answers with status frames
 // the client does not use, so the write runs in a channel that tolerates them and
 // the page reads run in strict channels. Verification compares the selected
@@ -450,8 +467,9 @@ export async function remapJ2w68BindingOnOpenHidDevice(
   }, { tolerateUnsolicited: true });
   const after = await readPage();
   const { applied, changed } = readRemapWrite(before.bytes, after.bytes, binding, selector);
-  if (!isOrdinaryProgrammingRecord(after.candidateFullBytes, binding.keyIndex) ||
-      before.bytes.length !== after.bytes.length || (!applied && changed.length > 0)) {
+  if (!after.candidateFullBytes || !isOrdinaryProgrammingRecord(after.candidateFullBytes, binding.keyIndex) ||
+      (!applied && changed.length > 0) ||
+      remapChangedUnexpectedBytes(before.candidateFullBytes, after.candidateFullBytes, binding, applied)) {
     throw new Error(`Remap write was not confirmed: page 0x${selector.toString(16)} changed unexpectedly. The keyboard may have changed; no second write was sent.`);
   }
   return { applied, page: after.bytes, changed };
