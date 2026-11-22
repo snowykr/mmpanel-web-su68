@@ -41,6 +41,8 @@ With MMPanel closed, a [physical counter-strafe comparison](PROTOCOL.md#the-coun
 
 The [current read-only lighting preimage](PROTOCOL.md#four-named-lighting-zones) is custom Normal at raw brightness 64, not the older FPS/255 fixture. Ghidra identified the bundled key tester's [Windows keyboard hook](MMPanel_STATIC_ANALYSIS.md#recovered-5410-bodies-and-j2w68-transport), not an analog HID route. The [Focus button's own markup](MMPanel_STATIC_ANALYSIS.md#5410-wpf-markup-comparison) lacks a direct command or event. Do not use the tester or the Focus control as evidence of a separate protocol.
 
+The [latest magnetic fixture](PROTOCOL.md#current-read-only-su68-baseline) has identical all-RT-off M1/M2/M3 images, not the older RT-enabled M2 Space fixture. The isolated `(2,2)` threshold test changed and restored only its two M1 bytes, but did not suppress S. A [pending read-only `MI_03` trial](USB_HID_INVENTORY.md#verified-interface-traffic-on-the-wire) returned no data while physical A/D reports were verified on `MI_01`; its role remains unknown.
+
 ## Where to restart the analysis
 
 1. Confirm the 5.4.1.0 digest and retain the same file for each comparison. Start with REA's managed artifact, members, and native-boundary inspection, and dnSpyEx for CIL and resources. Record incomplete or malformed metadata rather than treating it as an absent code path.
