@@ -610,7 +610,7 @@ The matches demonstrate readable zone state across these panel sessions, not res
 
 ### Named `Enter Light` stock round trip
 
-A separate trial on MMPanel 4.64 / SU68 1.5.7 operated only the visible `Enter Light` switch. It recorded the baseline, the switch off, and the switch back on, then read page `0x11` again with the panel closed. The payload frames differ only at zero-based offset 7 (`01 ⇄ 00`).
+A separate trial on MMPanel 4.64 / SU68 1.5.7 operated only the visible `Enter Light` switch. It recorded the baseline, the switch off, and the switch back on, then read page `0x11` again with the panel closed. The payload frames differ only at zero-based offset 7 (`01 ⇄ 00`). The [pinned stock control](MMPanel_STATIC_ANALYSIS.md#j2w68-enter-light-and-mixenter) binds this byte to the MixEnter per-key lighting feature, not an LED specific to the Enter key. The visible effect and what triggers it remain unverified.
 
 | Receipt | SHA-256 prefix | Frames | Observation |
 | --- | --- | --- | --- |
