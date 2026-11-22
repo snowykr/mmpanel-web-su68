@@ -1,6 +1,6 @@
 # MMPanel 4.64 Static Analysis
 
-For the separately identified 5.4.1.0 build and the Windows analysis workspace, see the [Windows reversing handoff](WINDOWS_REVERSING_HANDOFF.md). The findings below are pinned to 4.64.
+For the separately identified 5.4.1.0 build and the Windows analysis workspace, see the [Windows reversing handoff](WINDOWS_REVERSING_HANDOFF.md). Unless explicitly marked 5.4.1.0, the findings below are pinned to 4.64.
 
 ## Files
 
@@ -65,6 +65,23 @@ The JSON separates declaration, delegate binding, and static field loads. There 
 - `USBLib.UsbDevice` names `SendThreadInit20` (`0x06000055`), `GetInputReportData_Big` (`0x06000056`), and `GetInputReportData20` (`0x06000057`). `USBLib.UsbBigDevice` names `SendThreadInit` (`0x0600007b`), `GetInputReportData_Big` (`0x0600007c`), and `thread_send` (`0x0600007f`). These are anchors, not proof of protocol versions or packet lengths. Both send initializers and all three named input-report methods have four-byte `nop; nop; nop; ret` bodies in the file. Those on-disk stubs do not explain the [observed 20-byte report payloads](USB_HID_INVENTORY.md#physical-observations) or select either interface. The restored bodies and resource-based routing below provide separate evidence. Of the 33,722 decoded bodies, 27,249 have one of four trivial four-byte return shapes.
 - Both inspected HID delegate type initializers (`0x060076f3`, `0x06007733`) call `0x0600753b` before binding via `0x06007533`. Method `0x0600753b` reads the 9,153,997-byte resource `lKt0jPlNL40xrN9Nb1.ScT2Fpw3Xcwpjj7pST`, compares module names against `clrjit.dll`, and takes a function pointer to `0x06007537` at `IL_4196`. That callback performs a table lookup and copies bytes into an allocated buffer before writing pointer/length fields and delegating again. Together with the tiny method bodies, this is strong static evidence of code restoration around JIT compilation. The body table has since been recovered offline; see below.
 - The shipped `userappdata/MMPanel/setting.ini` contains only `[LanguageSetting]` with `Language = CN` and `DicomCharsetEncoding = "utf-8"`. `MMPanel.Properties.Settings` (`0x0200010d`) extends `System.Configuration.ApplicationSettingsBase`; its only declared property is `Default` (`0x1700005e`), with getter `0x0600070f`. This type does not declare AP/RT or profile properties. The dispatch map binds `RegistryKey.OpenBaseKey`, `OpenSubKey`, and `DeleteValue` (`0x0a0003db` through `0x0a0003dd`), but the file-backed scan found no associated direct references or delegate field loads. None of this establishes where AP/RT, keymaps, or profiles are persisted. Keep host preferences, profile exports, and device storage separate until the application paths are recovered.
+
+## MMPanel 5.4.1.0 delegate comparison
+
+The installed Windows build (`MMPanel.exe`, SHA-256 `a92dfca91d99f27ecaaa2114537b78dbd1d8727a32f3bf9922ee51f7fe649cb5`) is an x86 managed PE. The on-disk J2W68 `HidRcvProc` (`0x06008514`) and navigation unload command (`0x0600850e`) are four-byte stubs, not evidence that the routines do nothing. The body loader `0x0600a25c` names `clrjit.dll` at `IL_480e` and the 12,774,957-byte resource `D6l9FBggqqR9wY9Brd.WqrDGpO83VBBwlcTSw` at `IL_536c` (SHA-256 `28b8f44f1c2b9fa2d9ca177f6761bb5bad0c34a84b6a34cb7b991d4ff11e98ca`). This locates the new loader, not the restored bodies.
+
+The delegate loader `0x0600a254` opens `2QV9ONSkuurvW9FAdU.dMClQR5pGsDsgmAxYm` at `IL_003d`–`IL_0042` and derives the new XOR state at `IL_0141`–`IL_02d0`. The old unkeyed decoder produced no valid field/target pairs on this resource. The new recurrence recovered 10,244 unique field/target pairs from 81,952 bytes (decoded SHA-256 `05777f21ab6980f6933cd6e52a8049eca10987ff3abe02a3339fdab6b1a63495`); every pair passed metadata range validation. Reproduce with `uv run --offline tools/inspect_mmpanel.py /path/to/5.4.1.0/MMPanel.exe`. The body, string, layout and ROM options remain 4.64-only.
+
+| 5.4.1.0 target | Target token | Reconstructed delegate fields |
+| --- | --- | --- |
+| `kernel32!CreateFile` | `0x06000029` | `0x0400a66a` |
+| `hid!HidD_GetFeature` | `0x0600003d` | `0x0400a628` |
+| `hid!HidD_SetFeature` | `0x06000042` | `0x0400a62a` |
+| `hid!HidD_SetOutputReport` | `0x06000044` | `0x0400a62b` |
+| J2W68 `NavigationViewModel.NAVI_OFF_SAVE_CMD` | `0x0600851b` | `0x0400a823`, `0x0400c874` |
+| `USBLib.UsbDevice.HOOK_ED_CMD` | `0x06000063` | `0x0400ae2d` |
+
+The J2W68 enum declarations retain `HOOK_ED=0xe2`, the sequence selectors `0x03`, `0x05` and `0x14`, and `MONITOR_CFG_INIT=0x12`. These are metadata constants, not evidence of which reports were sent. Delegate identity does not establish that the new build invokes the unload save helper, how that helper constructs a queue entry, or that the device makes any setting durable. No MMPanel code was executed, no USB reports were sent, and the older [capture-based persistence limits](PROTOCOL.md#stock-exit-reports-and-persistence-limits) still apply.
 
 ## Recovered method bodies
 

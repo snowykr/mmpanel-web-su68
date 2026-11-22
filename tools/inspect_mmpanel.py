@@ -2,7 +2,7 @@
 # requires-python = ">=3.10"
 # dependencies = ["dnfile==0.18.0", "dncil==1.0.2"]
 # ///
-"""Summarize HID and persistence call sites in the known MMPanel 4.64 binary."""
+"""Summarize HID and persistence call sites in pinned MMPanel binaries."""
 
 import argparse
 import hashlib
@@ -19,6 +19,9 @@ from dncil.cil.body.reader import read_method_body_from_bytes
 ASSEMBLY_SHA256 = "6407ec5175e27acf2a80653220755095d108054dd6b2a9da3f23df056b16779f"
 DISPATCH_SHA256 = "2ed4d9d7c13991fa3c7628b9502943786de9a9b5f5840cd5b69242bc8af065d9"
 RESOURCE = "FAsRLZLhUKE73PCJDP.vyoXU3GvRYkIkEemyM"
+ASSEMBLY_541_SHA256 = "a92dfca91d99f27ecaaa2114537b78dbd1d8727a32f3bf9922ee51f7fe649cb5"
+DISPATCH_541_RESOURCE = "2QV9ONSkuurvW9FAdU.dMClQR5pGsDsgmAxYm"
+DISPATCH_541_SHA256 = "05777f21ab6980f6933cd6e52a8049eca10987ff3abe02a3339fdab6b1a63495"
 BODY_RESOURCE = "lKt0jPlNL40xrN9Nb1.ScT2Fpw3Xcwpjj7pST"
 BODY_RESOURCE_SHA256 = "57f78738ed6dfd12b0d78af6b14fa1da78fef3db5ed4cc35e3a50ed072dba233"
 BODY_DECODED_SHA256 = "61987ee97443a18cc9d4cb21fbeed872d2a4ab3a31029822cacb8d76e543a2a2"
@@ -74,6 +77,26 @@ def decode_words(raw, key_words=()):
         if leftover != 1 or not key_words:
             raise ValueError("unexpected partial resource word")
         decoded[-1] = raw[-1] ^ (advance(state, full) & 0xFF)
+    return decoded
+
+
+def decode_541_dispatch(raw):
+    # 5.4.1.0 loader 0x0600a254, IL_0141–IL_02d0. The loop advances
+    # independently of the stored words; each word is XORed with the new state.
+    a_seed, b_seed, d_seed = 796727194, 1912180221, 1724473875
+    c = (b_seed + 651452611 + a_seed) & U32
+    a = ((a_seed * a_seed) & U32) % ((c * c) & U32)
+    b = (b_seed + c) & U32
+    d = ((d_seed << 9) | (d_seed >> 23)) & U32
+    constant = (((b << 14) + a) & U32) ^ b
+    state = 0
+    decoded = bytearray(len(raw))
+    for index, (word,) in enumerate(struct.iter_unpack("<I", raw)):
+        t = ((state ^ (state << 7)) + a) & U32
+        t = ((t ^ (t >> 25)) + b) & U32
+        t = (t ^ (t << 12)) & U32
+        state = (state + t + d + constant) & U32
+        struct.pack_into("<I", decoded, index * 4, state ^ word)
     return decoded
 
 
@@ -269,8 +292,13 @@ def token(value):
 
 def inspect(path, *, body_resource=False, string_resource=False, layout_resource=False, j2w68_rom_dir=None):
     data = path.read_bytes()
-    if hashlib.sha256(data).hexdigest() != ASSEMBLY_SHA256:
-        raise ValueError("expected the extracted MMPanel.exe from installer 4.64")
+    assembly_digest = hashlib.sha256(data).hexdigest()
+    if assembly_digest not in (ASSEMBLY_SHA256, ASSEMBLY_541_SHA256):
+        raise ValueError("expected the pinned MMPanel.exe from 4.64 or 5.4.1.0")
+    if assembly_digest == ASSEMBLY_541_SHA256 and (
+        body_resource or string_resource or layout_resource or j2w68_rom_dir is not None
+    ):
+        raise ValueError("only delegate dispatch inspection is verified for MMPanel 5.4.1.0")
     pe = dnfile.dnPE(data=data)
     if body_resource:
         return inspect_body_resource(pe)
@@ -281,9 +309,13 @@ def inspect(path, *, body_resource=False, string_resource=False, layout_resource
     if j2w68_rom_dir is not None:
         return inspect_j2w68_roms(pe, j2w68_rom_dir)
     m = pe.net.mdtables
-    raw = next(r.data for r in pe.net.resources if str(r.name) == RESOURCE)
-    decoded = decode_words(raw)
-    if hashlib.sha256(decoded).hexdigest() != DISPATCH_SHA256:
+    if assembly_digest == ASSEMBLY_541_SHA256:
+        resource, dispatch_digest, decode = DISPATCH_541_RESOURCE, DISPATCH_541_SHA256, decode_541_dispatch
+    else:
+        resource, dispatch_digest, decode = RESOURCE, DISPATCH_SHA256, decode_words
+    raw = next(r.data for r in pe.net.resources if str(r.name) == resource)
+    decoded = decode(raw)
+    if hashlib.sha256(decoded).hexdigest() != dispatch_digest:
         raise ValueError("decoded resource does not match the expected digest")
 
     entries = dict(struct.iter_unpack("<II", decoded))
@@ -347,10 +379,10 @@ def inspect(path, *, body_resource=False, string_resource=False, layout_resource
                                    "offset": f"IL_{op.offset - body.header_size:04x}", "opcode": opcode})
 
     return {
-        "assembly_sha256": ASSEMBLY_SHA256,
-        "resource": RESOURCE,
+        "assembly_sha256": assembly_digest,
+        "resource": resource,
         "resource_bytes": len(raw),
-        "decoded_sha256": DISPATCH_SHA256,
+        "decoded_sha256": dispatch_digest,
         "dispatch_entries": len(entries),
         "decoded_bodies": decoded_count,
         "four_byte_return_shapes": dict(sorted(tail_returns.items())),
