@@ -57,6 +57,8 @@ The same capture contains the raw `MI_02` and `MI_03` HID report descriptors at 
 
 Use the opt-in `inspectSu68KeyboardReports(bytes, usages)` export from `tools/inspect_su68_capture.ts` to compare frame order and microsecond PCAP timestamps for explicitly named usages. It requires a matched device descriptor and exact successful, untruncated `0x82` input completions, omits empty polls, and records other active keys only as a boolean. Its output describes sampled device state; duplicate identical reports are not up/down transitions. The default settings inspector does not expose keyboard content.
 
+A physical arrow-key control on firmware 1.5.7, with MMPanel closed and no settings reports, captured Left (`0x50`), Up (`0x52`), Down (`0x51`) and Right (`0x4f`) on `MI_01` in that order. Frames 7/9, 11/13, 15/17 and 19/21 are the four press/release pairs in `su68-arrow-readonly-20261122T181945133Z/trace.pcap` (SHA-256 `fa250f5d9d3f8ea3aec656054e04e6636b9b45eeb75b6344443ae89ea384f6f4`). No other key was active in these reports and there were no `MI_03` interrupt records. This establishes digital usages on the SU68 itself, not magnetic row/column coordinates or the source of an earlier keystroke on another keyboard.
+
 Frames captured
 while keys were held part-way down alternate between one bit set and all zeros:
 
