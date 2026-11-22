@@ -9,7 +9,7 @@ const {
   J2w68RebootRequiredError, assertJ2w68SettingsFrameAllowed, encodeJ2w68ComboCommand, encodeJ2w68ComboReset,
   encodeJ2w68ComboTrigger, encodeJ2w68DevConfig, encodeJ2w68DriverEnd, encodeJ2w68G24Speed, encodeJ2w68KeyDks,
   encodeJ2w68KeyFn, encodeJ2w68KeyMedia, encodeJ2w68KeyRemap, encodeJ2w68KeyReset, encodeJ2w68KeySave,
-  encodeJ2w68LightConfig, encodeJ2w68MagSave, encodeJ2w68MagSingleSet, encodeJ2w68Macro, encodeJ2w68MacroHeader,
+  encodeJ2w68LightConfig, encodeJ2w68MagSave, encodeJ2w68MagSingleSet, encodeJ2w68MixEnterSave, encodeJ2w68Macro, encodeJ2w68MacroHeader,
   encodeJ2w68MacroSteps, encodeJ2w68MbEq, encodeJ2w68MbPreset, encodeJ2w68MbPresetFromPage, j2w68FrameLogical,
 } = frames;
 
@@ -96,8 +96,13 @@ test('save commands carry the CRC id, layer and the reported four-byte token', (
   assert.equal(logical(encodeJ2w68KeySave(2, page04Token)), pad('08c8023a30568d'));
   assert.equal(logical(encodeJ2w68KeySave(1, 0x8d56303a)), pad('08c2013a30568d'), 'a number is the LE32 token value');
   // MAG token as readJ2w68MagneticState reports it (LE32 of the CRC_INIT reply).
-  assert.equal(logical(encodeJ2w68MagSave(1, 0x2f8071f0)), pad('08ca00f071802f'));
+  // CRC_LAYER equals the bank index (claude-o-persist4, claude-r-restart).
+  assert.equal(logical(encodeJ2w68MagSave(1, 0x2f8071f0)), pad('08ca01f071802f'));
   assert.equal(logical(encodeJ2w68MagSave(0, unhex('f416c5da'))), pad('08c900f416c5da'));
+  assert.equal(logical(encodeJ2w68MagSave(2, 0x11223344)), pad('08cb0244332211'));
+  // claude-l-persist3: the measured MixEnter save.
+  assert.equal(logical(encodeJ2w68MixEnterSave(unhex('c16f02ef'))), pad('08c500c16f02ef'));
+  assert.throws(() => encodeJ2w68MagSave(3, 0), RangeError);
   assert.equal(logical(encodeJ2w68DriverEnd()), pad('08f2'));
   assert.throws(() => encodeJ2w68KeySave(3, page04Token), RangeError);
   assert.throws(() => encodeJ2w68MagSave(0, unhex('f071802f00')), RangeError);

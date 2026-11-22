@@ -20,12 +20,14 @@ export const J2W68_MASTER_CMD = {
   KEY: 0x03,
   KEY_SEQ: 0x04,
   MB: 0x05,
+  MC: 0x0b,
   CBK: 0x0d,
   G24_SET: 0x0f,
   LIGHT_CFG: 0x11,
   MAG_CFG: 0x31,
   KEY_M1_CRC: 0xc1,
   KEY_M2_CRC: 0xc2,
+  ME_CRC: 0xc5,
   KEY_M3_CRC: 0xc8,
   MAG_CFG_M1_CRC: 0xc9,
   MAG_CFG_M2_CRC: 0xca,
@@ -216,6 +218,9 @@ export const J2W68_IMAGE_BYTES = {
   LIGHT_CFG: 18,
   CBK: 220,
   G24: 5,
+  MC: 106,
+  MT: 750,
+  ME: 612,
 } as const;
 
 function requireImage(bytes: Uint8Array, length: number, name: string) {
@@ -429,6 +434,45 @@ export function decodeJ2w68MixButtom(page: Uint8Array) {
         dir: page[offset], reserved: page[offset + 1], isCustomRgb: page[offset + 2],
         r: page[offset + 3], g: page[offset + 4], b: page[offset + 5],
         speed1: view.getUint16(offset + 6, true), speed2: view.getUint16(offset + 8, true),
+      };
+    }),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// MC_INIT (0x09): MixCircle { mode, nullA, 13 × mc_light } with
+// mc_light { isCustomRGB, r, g, b, u2 speed1, u2 speed2 } (8 bytes). Record
+// order and MC_MODE_CMD ids follow the MMPanel 5.4.1.0 metadata.
+
+export type J2w68McLightName =
+  | 'breath' | 'gradient' | 'stream' | 'star' | 'apmGradient' | 'apmStream' | 'normally' | 'blink'
+  | 'apmReptile' | 'timer' | 'bump' | 'lazer' | 'horse';
+
+export const J2W68_MC_LIGHTS: readonly { readonly name: J2w68McLightName; readonly mode: number }[] = [
+  { name: 'breath', mode: 3 }, { name: 'gradient', mode: 4 }, { name: 'stream', mode: 5 }, { name: 'star', mode: 6 },
+  { name: 'apmGradient', mode: 1 }, { name: 'apmStream', mode: 2 }, { name: 'normally', mode: 7 },
+  { name: 'blink', mode: 8 }, { name: 'apmReptile', mode: 9 }, { name: 'timer', mode: 10 }, { name: 'bump', mode: 11 },
+  { name: 'lazer', mode: 12 }, { name: 'horse', mode: 13 },
+];
+
+export const J2W68_MC_LIGHT_BYTES = 8;
+export const J2W68_MC_LIGHTS_OFFSET = 2;
+
+export function j2w68McLightOffset(mode: number) {
+  const index = J2W68_MC_LIGHTS.findIndex(light => light.mode === mode);
+  if (index < 0) throw new RangeError('Not a J2W68 MixCircle mode id');
+  return J2W68_MC_LIGHTS_OFFSET + J2W68_MC_LIGHT_BYTES * index;
+}
+
+export function decodeJ2w68MixCircle(page: Uint8Array) {
+  const view = requireImage(page, J2W68_IMAGE_BYTES.MC, 'MC_INIT page');
+  return {
+    mode: page[0],
+    lights: J2W68_MC_LIGHTS.map(({ name, mode }) => {
+      const offset = j2w68McLightOffset(mode);
+      return {
+        name, mode, offset, isCustomRgb: page[offset], r: page[offset + 1], g: page[offset + 2], b: page[offset + 3],
+        speed1: view.getUint16(offset + 4, true), speed2: view.getUint16(offset + 6, true),
       };
     }),
   };

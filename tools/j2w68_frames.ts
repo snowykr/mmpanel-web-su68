@@ -11,6 +11,7 @@ import {
   J2W68_CBK_CMD, J2W68_COLUMNS, J2W68_COMBO_PAIRS, J2W68_COMBO_SLOTS, J2W68_DEV_CFG_FIELDS, J2W68_FORBIDDEN_MASTER_CMD,
   J2W68_FORBIDDEN_SUBTYPE, J2W68_HEAD, J2W68_IMAGE_BYTES, J2W68_KEY_CRC_IDS, J2W68_KEY_MODE, J2W68_MAG_CRC_IDS,
   J2W68_MASTER_CMD, J2W68_MB_LIGHTS, J2W68_MB_MODE, J2W68_PROG_CMD, J2W68_ROWS, J2W68_SEQ_CMD, j2w68MbLightOffset,
+  j2w68McLightOffset,
   requireJ2w68KeyPosition, type J2w68DevCfgField,
 } from './j2w68_protocol.ts';
 
@@ -66,10 +67,14 @@ export const encodeJ2w68MagSingleSet: typeof encodeJ2w68KeyEdit = encodeJ2w68Key
 // KEY (`08 03`). The source key is (KEY_ROW, KEY_COL), both zero-based. KEY_MEM
 // (byte 3) is ignored by firmware 1.5.7: the active dev_cfg_t.key_layer picks
 // the page. It defaults to 0; stock writes the layer index there.
+// `allStep` (KEY_ALL_STEP, bytes 4–5) is the page's total macro step count. The
+// measured set frames carried the page's unchanged total; a caller that builds
+// from a fresh page passes that page's current total (or the remaining total
+// for a reset).
 
-type KeyAddress = { row: number; col: number; keyMem?: number };
+type KeyAddress = { row: number; col: number; keyMem?: number; allStep?: number };
 
-function keyFrame(command: number, { row, col, keyMem = 0 }: KeyAddress, allStep = 0) {
+function keyFrame(command: number, { row, col, keyMem = 0, allStep = 0 }: KeyAddress) {
   requireJ2w68KeyPosition(row, col);
   const logical = new Uint8Array(20);
   logical.set([J2W68_HEAD.MASTER_PROC, J2W68_MASTER_CMD.KEY, command, layerIndex('KEY_MEM', keyMem)]);
@@ -135,10 +140,10 @@ export function encodeJ2w68KeyDks({ desRow: row1, desCol: col0, interval, ...add
 // PROG_SINGE_RESET: restores the key_t to its factory default except the six
 // macro words. `allStep` is the page's total macro step count that remains
 // after the reset (stock ResetKey writes it at bytes 4–5).
-export type J2w68KeyReset = KeyAddress & { allStep?: number };
+export type J2w68KeyReset = KeyAddress;
 
-export function encodeJ2w68KeyReset({ allStep = 0, ...address }: J2w68KeyReset) {
-  return settingsFrame(keyFrame(J2W68_PROG_CMD.PROG_SINGE_RESET, address, allStep));
+export function encodeJ2w68KeyReset(address: J2w68KeyReset) {
+  return settingsFrame(keyFrame(J2W68_PROG_CMD.PROG_SINGE_RESET, address));
 }
 
 // ---------------------------------------------------------------------------
@@ -154,7 +159,8 @@ export type J2w68Macro = KeyAddress & {
 
 export function encodeJ2w68MacroHeader({ allStep, isRoll, isCombo, rollDelay, steps, ...address }: J2w68Macro) {
   const count = int('macro step count', steps.length, 1, 0xffff);
-  const logical = keyFrame(J2W68_PROG_CMD.PROG_SINGE_SET, address, int('macro total step count', allStep, count, 0xffff));
+  const logical = keyFrame(J2W68_PROG_CMD.PROG_SINGE_SET,
+    { ...address, allStep: int('macro total step count', allStep, count, 0xffff) });
   logical[8] = J2W68_KEY_MODE.PROG;
   writeU16(logical, 9, count);
   logical[11] = flag('macro roll flag', isRoll);
@@ -190,11 +196,17 @@ export function encodeJ2w68Macro(macro: J2w68Macro) {
 }
 
 // ---------------------------------------------------------------------------
-// Save commands: `08 <crc id> <layer> <token LE32>`. The token is the opaque
-// crc_value the device reported (Programming page bytes 0–3, or the bank's
-// *_CRC_INIT reply bytes 8–11); a number is taken as that LE32 value. Each save
-// is answered by SAVE_END after ~615 ms (KEY) or ~175 ms (MAG). Hardware: c1 00,
-// c2 01, c8 02 and ca 00; c9 00 is the stock M1 save; cb 00 was never sent.
+// Save commands: `08 <crc id> <layer> <token LE32>`. The command id selects the
+// table written to flash; CRC_LAYER (byte 2) selects whose token slot receives
+// the value, by index. A mismatched pair (for example `08 ca 00`) stores the
+// token in another table's slot, so each encoder derives CRC_LAYER from the
+// same index as the command id: a mismatched pair cannot be produced.
+// Verified on firmware 1.5.7 across a restart: KEY c1 00 / c2 01 / c8 02, MAG
+// c9 00 / ca 01 / cb 02, ME c5 00. A token different from the stored one is
+// accepted and persists. The token is the opaque crc_value (Programming and
+// MixEnter page bytes 0–3, or the bank's *_CRC_INIT reply bytes 8–11); a number
+// is taken as that LE32 value. Each save is answered by SAVE_END after ~615 ms
+// (KEY), ~340 ms (ME) or ~175 ms (MAG).
 
 export type J2w68Token = Uint8Array | number;
 
@@ -220,13 +232,18 @@ export function encodeJ2w68KeySave(layer: 0 | 1 | 2, token: J2w68Token) {
   return saveFrame(J2W68_KEY_CRC_IDS[layerIndex('Programming layer', layer)], layer, token);
 }
 
-// MAG_CFG_M1/M2/M3_CRC for bank 0, 1 or 2. CRC_LAYER is 0 as in the verified frames.
+// MAG_CFG_M1/M2/M3_CRC for bank 0, 1 or 2, with CRC_LAYER equal to the bank.
 export function encodeJ2w68MagSave(bank: 0 | 1 | 2, token: J2w68Token) {
-  return saveFrame(J2W68_MAG_CRC_IDS[layerIndex('magnetic bank', bank)], 0, token);
+  return saveFrame(J2W68_MAG_CRC_IDS[layerIndex('magnetic bank', bank)], bank, token);
 }
 
-// DRIVER_ED (`08 f2`): saves LIGHT_CFG and MB (SAVE_END after ~370 ms). It did
-// not save unsaved KEY or MAG edits.
+// ME_CRC (`08 c5 00`): saves the MixEnter table (page 0x08).
+export function encodeJ2w68MixEnterSave(token: J2w68Token) {
+  return saveFrame(J2W68_MASTER_CMD.ME_CRC, 0, token);
+}
+
+// DRIVER_ED (`08 f2`): saves DEV, LIGHT_CFG, MB, MC and MT (SAVE_END after
+// ~200–370 ms). It does not save KEY, MAG or ME tables.
 export function encodeJ2w68DriverEnd() {
   return settingsFrame(Uint8Array.of(J2W68_HEAD.MASTER_PROC, J2W68_MASTER_CMD.DRIVER_ED));
 }
@@ -340,6 +357,39 @@ export function encodeJ2w68MbEq({ mode, backMode, backSpeed, specStyle, mainGain
   logical.set([u8('EQ mode', mode), u8('EQ back mode', backMode), u8('EQ main gain', mainGain)], 8);
   logical.set(specGains.map((gain, i) => u8(`EQ spectrum gain ${i}`, gain)), 11);
   return settingsFrame(logical);
+}
+
+// ---------------------------------------------------------------------------
+// MC (`08 0b 00`): MixCircle. Activates `mode` (page 0x09[0]) and stores some of
+// that mode's mc_light fields (J2W68_MC_STORED_FIELDS in j2w68_expect.ts).
+// Frame: mode at 3, speed1 LE16 at 4, speed2 LE16 at 6, custom, r, g, b at 8–11.
+// Not persistent without DRIVER_ED.
+
+export type J2w68McMode = {
+  mode: number; speed1: number; speed2: number; isCustomRgb: number; r: number; g: number; b: number;
+};
+
+export function encodeJ2w68McMode({ mode, speed1, speed2, isCustomRgb, r, g, b }: J2w68McMode) {
+  j2w68McLightOffset(mode);
+  const logical = new Uint8Array(20);
+  logical.set([J2W68_HEAD.MASTER_PROC, J2W68_MASTER_CMD.MC, 0, mode]);
+  writeU16(logical, 4, u16('speed1', speed1));
+  writeU16(logical, 6, u16('speed2', speed2));
+  logical.set([flag('custom RGB flag', isCustomRgb), u8('red', r), u8('green', g), u8('blue', b)], 8);
+  return settingsFrame(logical);
+}
+
+// The frame that writes a mode's mc_light record back as read from page 0x09.
+export function encodeJ2w68McModeFromPage(page: Uint8Array, mode: number) {
+  if (!(page instanceof Uint8Array) || page.length !== J2W68_IMAGE_BYTES.MC) {
+    throw new RangeError('MC restoration requires a complete 106-byte page 0x09');
+  }
+  const o = j2w68McLightOffset(mode);
+  const view = new DataView(page.buffer, page.byteOffset, page.byteLength);
+  return encodeJ2w68McMode({
+    mode, isCustomRgb: page[o], r: page[o + 1], g: page[o + 2], b: page[o + 3],
+    speed1: view.getUint16(o + 4, true), speed2: view.getUint16(o + 6, true),
+  });
 }
 
 // ---------------------------------------------------------------------------

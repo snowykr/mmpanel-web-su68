@@ -4,10 +4,11 @@ import { bases, cases } from './fixtures/j2w68-hardware.mjs';
 import { frameJ2w68Output } from '../tools/decode_j2w68.ts';
 import {
   encodeJ2w68ComboCommand, encodeJ2w68ComboTrigger, encodeJ2w68DevConfig, encodeJ2w68KeyFn, encodeJ2w68KeyMedia,
-  encodeJ2w68KeyRemap, encodeJ2w68MacroHeader, encodeJ2w68MbPreset,
+  encodeJ2w68KeyRemap, encodeJ2w68MacroHeader, encodeJ2w68MbPreset, encodeJ2w68McMode, encodeJ2w68McModeFromPage,
+  j2w68FrameLogical,
 } from '../tools/j2w68_frames.ts';
 import {
-  J2W68_MB_STORED_FIELDS, diffJ2w68Images, expectJ2w68ComboAfter, expectJ2w68DevInitAfter, expectJ2w68G24After,
+  J2W68_MB_STORED_FIELDS, J2W68_MC_STORED_FIELDS, diffJ2w68Images, expectJ2w68MixCircleAfter, expectJ2w68TokenAfter, j2w68Crc32, expectJ2w68ComboAfter, expectJ2w68DevInitAfter, expectJ2w68G24After,
   expectJ2w68LightConfigAfter, expectJ2w68MacroSequenceBlock, expectJ2w68MagBankAfter, expectJ2w68MixButtomAfter,
   expectJ2w68ProgrammingAfter, maskJ2w68MacroWords,
 } from '../tools/j2w68_expect.ts';
@@ -90,8 +91,7 @@ test('macro sequence blocks match the step bytes read back after save and reboot
 
 test('Programming expectations refuse unmeasured cases', () => {
   const page = unhex(bases.programming);
-  assert.throws(() => expectJ2w68ProgrammingAfter(page, encodeJ2w68KeyFn({ row: 0, col: 5 })), RangeError);
-  assert.throws(() => expectJ2w68ProgrammingAfter(page, encodeJ2w68KeyMedia({ row: 0, col: 5, index: 1, data: 2 })), RangeError);
+  assert.throws(() => expectJ2w68ProgrammingAfter(page, frameJ2w68Output(unhex('0803010000000005050000'))), RangeError, 'SNAP');
   const remapped = after(byName('key remap layer 1'));
   assert.throws(() => expectJ2w68ProgrammingAfter(remapped, encodeJ2w68KeyRemap({ row: 2, col: 1, desRow: 3, desCol: 5 })), RangeError,
     'a remap over a non-default record');
@@ -101,10 +101,12 @@ test('Programming expectations refuse unmeasured cases', () => {
   const header = encodeJ2w68MacroHeader({ row: 0, col: 5, allStep: 1, isRoll: 0, isCombo: 1, rollDelay: 30,
     steps: [{ row: 3, col: 1, down: true, interval: 1 }] });
   assert.throws(() => expectJ2w68ProgrammingAfter(page, header), RangeError, 'a header without its packs');
-  const media = Uint8Array.from(page);
-  media[8 + 64 * 5 + 3] = 7;
-  assert.throws(() => expectJ2w68ProgrammingAfter(media, frameJ2w68Output(unhex('0803020000000005'))), RangeError,
-    'a reset of a media record');
+  const locked = Uint8Array.from(page);
+  locked[8 + 64 * 5 + 1] = 1;
+  assert.throws(() => expectJ2w68ProgrammingAfter(locked, frameJ2w68Output(unhex('0803020000000005'))), RangeError,
+    'a reset of a record with an unmeasured field');
+  assert.throws(() => expectJ2w68ProgrammingAfter(locked, encodeJ2w68KeyFn({ row: 0, col: 5 })), RangeError,
+    'FN over a non-default record');
   assert.throws(() => expectJ2w68ProgrammingAfter(page.subarray(0, 3208), header), RangeError);
 });
 
@@ -143,4 +145,49 @@ test('MB expectations follow the measured per-preset stored-field table, includi
   assert.throws(() => expectJ2w68MixButtomAfter(page.subarray(0, 38), encodeJ2w68MbPreset({
     mode: 2, dir: 0, speed1: 0, speed2: 0, isCustomRgb: 1, r: 0xc5, g: 0, b: 0xff,
   })), RangeError, 'the 38-byte projection');
+});
+
+test('FN and MEDIA sets and their single resets predict the complete page (claude-m-subcommands)', () => {
+  const page = unhex(bases.programming);
+  for (const layerNum of [1, 2]) {
+    const fn = expectJ2w68ProgrammingAfter(page, encodeJ2w68KeyFn({ row: 0, col: 7, layerNum }));
+    assert.deepEqual(diffJ2w68Images(page, fn.expected), [456, 460]);
+    assert.deepEqual([fn.expected[456], fn.expected[460]], [3, layerNum]);
+    const reset = expectJ2w68ProgrammingAfter(fn.expected, frameJ2w68Output(unhex('0803020000000007')));
+    assert.deepEqual(reset.expected, page);
+  }
+  const media = expectJ2w68ProgrammingAfter(page, encodeJ2w68KeyMedia({ row: 0, col: 7, index: 3, data: 0xe9, upClear: 1 }));
+  assert.deepEqual(diffJ2w68Images(page, media.expected), [456, 458, 459]);
+  assert.deepEqual([...media.expected.subarray(456, 460)], [2, 0, 3, 0xe9]);
+  assert.deepEqual(expectJ2w68ProgrammingAfter(media.expected, frameJ2w68Output(unhex('0803020000000007'))).expected, page);
+});
+
+// claude-k-auxlight-20261122t194020z page 0x09 before the MC trials.
+const mcPage = unhex('030000ff00ff70170000000000001027000000000000b80b000000000000c409000000000000d4300000000000008813000000ff00ff0000000000ff00ffe803000000ff00ff8813000000ff00ff8813000000ff00ffc409000000ff00ff9411000000ff00ffb0040000');
+
+test('MC expectations reproduce the three measured MixCircle modes and refuse the rest', () => {
+  const patch = (changes) => { const p = Uint8Array.from(mcPage); for (const [i, v] of changes) p[i] = v; return p; };
+  const cases = [
+    ['080b000371180302011234560000000000000000', [[2, 1], [3, 18], [4, 52], [5, 86], [6, 113], [7, 24]]],
+    ['080b000701010302011234560000000000000000', [[0, 7], [51, 18], [52, 52], [53, 86]]],
+    ['080b0001d5310302011234560000000000000000', [[0, 1], [38, 213], [39, 49]]],
+  ];
+  for (const [frame, changes] of cases) {
+    assert.deepEqual(expectJ2w68MixCircleAfter(mcPage, frameJ2w68Output(unhex(frame))), patch(changes), frame);
+  }
+  // The restoration frames written in the run reproduce the original records.
+  assert.equal(Buffer.from(j2w68FrameLogical(encodeJ2w68McModeFromPage(mcPage, 3))).toString('hex'), '080b00037017000000ff00ff0000000000000000');
+  assert.equal(Buffer.from(j2w68FrameLogical(encodeJ2w68McModeFromPage(mcPage, 1))).toString('hex'), '080b0001d4300000000000000000000000000000');
+  assert.throws(() => expectJ2w68MixCircleAfter(mcPage, encodeJ2w68McMode({ mode: 4, speed1: 1, speed2: 0, isCustomRgb: 0, r: 0, g: 0, b: 0 })), RangeError);
+  assert.throws(() => encodeJ2w68McMode({ mode: 14, speed1: 1, speed2: 0, isCustomRgb: 0, r: 0, g: 0, b: 0 }), RangeError);
+  assert.deepEqual(Object.keys(J2W68_MC_STORED_FIELDS), ['breath', 'normally', 'apmGradient']);
+});
+
+test('save tokens are a CRC-32 of the saved content and replace only the leading four bytes', () => {
+  assert.equal(j2w68Crc32(new TextEncoder().encode('123456789')), 0xcbf43926);
+  const page = unhex(bases.programming);
+  const token = j2w68Crc32(page.subarray(4));
+  const after = expectJ2w68TokenAfter(page, token);
+  assert.deepEqual(diffJ2w68Images(page, after).every(i => i < 4), true);
+  assert.equal(new DataView(after.buffer).getUint32(0, true), token);
 });

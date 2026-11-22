@@ -10,8 +10,9 @@ import { j2w68FrameLogical, type J2w68Frame } from './j2w68_frames.ts';
 import {
   J2W68_CBK_CMD, J2W68_COMBO_PAIRS, J2W68_COMBO_RECORD_BYTES, J2W68_DEV_CFG_FIELDS, J2W68_IMAGE_BYTES, J2W68_KEY_FIELD,
   J2W68_KEY_MODE, J2W68_KEY_RECORD_BYTES, J2W68_MACRO_WORD_BYTES, J2W68_MASTER_CMD,
-  J2W68_MB_LIGHTS, J2W68_MB_MODE, J2W68_PROG_CMD, J2W68_SEQ_CMD, j2w68FactoryKeyRecord, j2w68KeyRecordOffset,
-  j2w68MagRecordOffset, j2w68MbLightOffset, type J2w68DevCfgField, type J2w68MbLightName,
+  J2W68_MB_LIGHTS, J2W68_MB_MODE, J2W68_MC_LIGHTS, J2W68_PROG_CMD, J2W68_SEQ_CMD, j2w68FactoryKeyRecord,
+  j2w68KeyRecordOffset, j2w68MagRecordOffset, j2w68MbLightOffset, j2w68McLightOffset, type J2w68DevCfgField,
+  type J2w68MbLightName, type J2w68McLightName,
 } from './j2w68_protocol.ts';
 
 function requireImage(bytes: Uint8Array, length: number, name: string) {
@@ -90,12 +91,31 @@ function requireFactoryRecord(page: Uint8Array, row: number, col: number, what: 
 }
 
 // Fields that differed from the factory record in the measured reset preimages
-// (remap, DKS and macro records).
+// (remap, DKS, FN, MEDIA and macro records). dks.interval is included because a
+// DKS write with a non-default interval stores it there; that reset is an
+// extrapolation that only a complete readback can confirm.
 const resettableFields = new Set<number>([
-  J2W68_KEY_FIELD.mode, J2W68_KEY_FIELD.modKeyRow, J2W68_KEY_FIELD.modKeyCol, J2W68_KEY_FIELD.modMode,
+  J2W68_KEY_FIELD.mode, J2W68_KEY_FIELD.mediaIndex, J2W68_KEY_FIELD.mediaData, J2W68_KEY_FIELD.layerNum,
+  J2W68_KEY_FIELD.modKeyRow, J2W68_KEY_FIELD.modKeyCol, J2W68_KEY_FIELD.modMode,
   J2W68_KEY_FIELD.progStep, J2W68_KEY_FIELD.progStep + 1, J2W68_KEY_FIELD.progIsRoll, J2W68_KEY_FIELD.progIsCombo,
   J2W68_KEY_FIELD.progRollDelay, J2W68_KEY_FIELD.progRollDelay + 1, J2W68_KEY_FIELD.dksKeyRow, J2W68_KEY_FIELD.dksKeyCol,
+  J2W68_KEY_FIELD.dksInterval, J2W68_KEY_FIELD.dksInterval + 1,
 ]);
+
+// True when PROG_SINGE_RESET of this record has a predicted after-image.
+export function isJ2w68KeyRecordResettable(page: Uint8Array, row: number, col: number) {
+  requireImage(page, J2W68_IMAGE_BYTES.PROGRAMMING, 'Programming page');
+  const offset = j2w68KeyRecordOffset(row, col);
+  const factory = j2w68FactoryKeyRecord(row, col);
+  return recordWithoutWords(page, offset).every((byte, i) => byte === factory[i] || resettableFields.has(i));
+}
+
+// True when the record (macro words ignored) equals its factory default, the
+// only preimage on which set frames were measured.
+export function isJ2w68KeyRecordDefault(page: Uint8Array, row: number, col: number) {
+  requireImage(page, J2W68_IMAGE_BYTES.PROGRAMMING, 'Programming page');
+  return sameBytes(recordWithoutWords(page, j2w68KeyRecordOffset(row, col)), j2w68FactoryKeyRecord(row, col));
+}
 
 function allStepOf(page: Uint8Array) {
   return new DataView(page.buffer, page.byteOffset, page.byteLength).getUint32(4, true);
@@ -114,10 +134,10 @@ export type J2w68ProgrammingExpectation = {
 };
 
 // Applies a sequence of KEY / KEY_SEQ frames, all sent while the page's layer
-// was active. Measured: MOD remap and DKS set on a factory-default record with
-// an unchanged total step count, PROG_SINGE_RESET of remap/DKS/macro records,
-// and macro headers (each followed by its KEY_SEQ packs) on factory-default
-// records. FN and MEDIA have no complete-page measurement and throw.
+// was active. Measured: MOD remap, DKS, FN and MEDIA set on a factory-default
+// record with an unchanged total step count, PROG_SINGE_RESET of remap, DKS,
+// FN, MEDIA and macro records, and macro headers (each followed by its KEY_SEQ
+// packs) on factory-default records. SNAP and mouse targets throw.
 export function expectJ2w68ProgrammingAfter(
   page: Uint8Array, frames: J2w68Frame | readonly J2w68Frame[],
 ): J2w68ProgrammingExpectation {
@@ -165,16 +185,28 @@ export function expectJ2w68ProgrammingAfter(
       macroRecords.push({ row, col });
       continue;
     }
-    if (mode !== J2W68_KEY_MODE.MOD && mode !== J2W68_KEY_MODE.DKS) {
-      throw new RangeError('FN, MEDIA and SNAP records have no complete-page measurement');
-    }
-    const offset = requireFactoryRecord(after, row, col, mode === J2W68_KEY_MODE.MOD ? 'A remap' : 'A DKS write');
+    const names: Record<number, string> = {
+      [J2W68_KEY_MODE.MOD]: 'A remap', [J2W68_KEY_MODE.DKS]: 'A DKS write',
+      [J2W68_KEY_MODE.FN]: 'An FN write', [J2W68_KEY_MODE.MEDIA]: 'A MEDIA write',
+    };
+    if (!(mode in names)) throw new RangeError('SNAP records have no complete-page measurement');
+    const offset = requireFactoryRecord(after, row, col, names[mode]);
     if (allStep !== allStepOf(after)) throw new RangeError('A KEY frame that changes the total step count was not measured');
     if (mode === J2W68_KEY_MODE.MOD) {
       if (logical[9] !== 0) throw new RangeError('Only keyboard remaps were measured');
       after[offset + f.modKeyRow] = logical[10];
       after[offset + f.modKeyCol] = logical[11];
       after[offset + f.modMode] = logical[16];
+    } else if (mode === J2W68_KEY_MODE.FN) {
+      // claude-m-subcommands: mode 0→3 and layer.layer_num ff→n.
+      after[offset + f.mode] = J2W68_KEY_MODE.FN;
+      after[offset + f.layerNum] = logical[9];
+    } else if (mode === J2W68_KEY_MODE.MEDIA) {
+      // claude-m-subcommands: mode 0→2 and media { index, data } as sent; the
+      // MEIDA_UP_CLEAR byte left no visible field.
+      after[offset + f.mode] = J2W68_KEY_MODE.MEDIA;
+      after[offset + f.mediaIndex] = logical[9];
+      after[offset + f.mediaData] = logical[10];
     } else {
       after[offset + f.mode] = J2W68_KEY_MODE.DKS;
       after[offset + f.dksKeyRow] = logical[10];
@@ -295,6 +327,71 @@ export function expectJ2w68MixButtomAfter(page: Uint8Array, frame: J2w68Frame) {
     if (field === 'rgb') after.set(logical.subarray(9, 12), offset + 3);
     if (field === 'speed1') after.set(logical.subarray(4, 6), offset + 6);
   }
+  return after;
+}
+
+// ---------------------------------------------------------------------------
+// MC_INIT (claude-k-auxlight). Sending a mode activates it (page[0]) and stores
+// only these fields of its mc_light record; speed2 was never stored. Only the
+// three measured modes have an expectation; the others throw.
+
+export type J2w68McStoredField = 'isCustomRgb' | 'rgb' | 'speed1';
+
+export const J2W68_MC_STORED_FIELDS: Readonly<Partial<Record<J2w68McLightName, readonly J2w68McStoredField[]>>> = {
+  breath: ['isCustomRgb', 'rgb', 'speed1'],
+  normally: ['rgb'],
+  apmGradient: ['speed1'],
+};
+
+export function expectJ2w68MixCircleAfter(page: Uint8Array, frame: J2w68Frame) {
+  requireImage(page, J2W68_IMAGE_BYTES.MC, 'MC_INIT page');
+  const logical = logicalOf(frame, J2W68_MASTER_CMD.MC, 'MC');
+  if (logical[2] !== 0) throw new RangeError('Only the MC mode frame was measured');
+  const mode = logical[3];
+  const light = J2W68_MC_LIGHTS.find(candidate => candidate.mode === mode);
+  const stored = light && J2W68_MC_STORED_FIELDS[light.name];
+  if (!stored) throw new RangeError('This MixCircle mode has no measured effect');
+  const offset = j2w68McLightOffset(mode);
+  const after = Uint8Array.from(page);
+  after[0] = mode;
+  for (const field of stored) {
+    if (field === 'isCustomRgb') after[offset] = logical[8];
+    if (field === 'rgb') after.set(logical.subarray(9, 12), offset + 1);
+    if (field === 'speed1') after.set(logical.subarray(4, 6), offset + 4);
+  }
+  return after;
+}
+
+// ---------------------------------------------------------------------------
+// Save tokens. A save carries a four-byte crc_value; the device stores any
+// value and reports it back (Programming and MixEnter page bytes 0–3, the
+// bank's *_CRC_INIT reply). Studio derives a fresh token from the content it
+// saves, so a vendor host cache keyed by the old token is invalidated rather
+// than left silently stale. This is a client choice, not the firmware's
+// checksum algorithm.
+
+const crcTable = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+// CRC-32 (IEEE 802.3, reflected) as an unsigned number.
+export function j2w68Crc32(bytes: Uint8Array) {
+  let crc = 0xffffffff;
+  for (const byte of bytes) crc = crcTable[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+// The page with its leading LE32 token replaced (Programming and MixEnter saves).
+export function expectJ2w68TokenAfter(page: Uint8Array, token: number) {
+  if (!(page instanceof Uint8Array) || page.length < 4) throw new RangeError('A token page is at least four bytes');
+  const after = Uint8Array.from(page);
+  new DataView(after.buffer).setUint32(0, token >>> 0, true);
   return after;
 }
 
