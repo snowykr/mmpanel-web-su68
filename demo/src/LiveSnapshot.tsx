@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from 'react';
 import { su68Labels, su68Matrix } from './su68Matrix';
 import { eqLightPresetIndex, lightingZonePageSelector, lightingZones, layerPage, lightEffects, remapPairOffset, type BacklightBrightness, type FpsSpeed, type LightingZone } from '../../tools/encode_j2w68_remap';
+import { j2w68ComboPageSelector } from '../../tools/decode_j2w68';
 import { advancedAssignmentKeyIndex } from '../../tools/read_j2w68_webhid';
 import { m2SpaceHeadTarget, type M2SpaceHeadTarget, type Su68BatchChange } from './liveReadSession';
 import { su68BatchValueMax, type LiveBatchSummary, type LivePageSummary } from './useLiveRead';
@@ -44,6 +45,7 @@ type LiveSnapshotProps = {
   onReadInfo: () => void;
   onReadPageCrcs: () => void;
   onReadPage: (selector: number) => void;
+  onReadLayer1Macro: () => void;
   onReadLightingZones: () => void;
   onWriteRemap: (keyIndex: number, row: number, column: number, layer: 1 | 2 | 3) => void;
   onWriteLight: (index: number) => void;
@@ -77,17 +79,24 @@ function downloadJson(data: SnapshotExport | StoredProfile, filename: string) {
 }
 
 // Explicit read-only page probes beyond the startup set.
-const pageCandidates = [0x02, 0x04, 0x06, 0x08, 0x13] as const;
+const pageCandidates = [0x02, 0x04, 0x06, 0x13] as const;
+const auxiliaryPages = [[0x07, 'MixTop'], [0x08, 'MixEnter'], [0x09, 'MixCircle'], [0x0f, 'wireless configuration']] as const;
 
-function ProgrammingReadback({ selector, bindings, descriptorAllStepCount }: LivePageSummary) {
+function ProgrammingReadback({ selector, bindings, macroDescriptor, macro }: LivePageSummary) {
   const layer = selector === 0x02 ? 1 : selector === 0x04 ? 2 : selector === 0x13 ? 3 : null;
   if (layer === null) return null;
   return (
     <div className="muted">
       <p>Programming layer {layer} from the last read. Reading the page does not select that layer.</p>
-      <p role="status">{descriptorAllStepCount === null
+      <p role="status">{macroDescriptor === null
         ? 'Macro descriptor step count unknown: the page did not match the measured fragment shape.'
-        : `Macro descriptor step count: ${descriptorAllStepCount}. No macro sequence was read.`}</p>
+        : `Macro descriptor step count: ${macroDescriptor.allStepCount}. Candidate mode-1 record total: ${macroDescriptor.recordStepTotal} (${macroDescriptor.allStepCount === macroDescriptor.recordStepTotal ? 'matches header' : 'does not match header'}).${macro ? '' : ' No macro sequence was read.'}`}</p>
+      {macro && <>
+        <p role="status">Layer 1 record {macro.recordIndex}: read {macro.steps.length} stored keyboard steps.</p>
+        <ol aria-label="Stored macro steps">{macro.steps.map((step, index) => <li key={index}>
+          {step.status === 1 ? 'Press' : 'Release'} row {step.keyRow}, column {step.keyColumn}; delay {step.interval} ms.
+        </li>)}</ol>
+      </>}
       {!bindings ? <p>Binding fields are unknown: the page did not match the verified fragment shape.</p> : <>
         <ul aria-label={`Programming layer ${layer} binding readback`}>
           {bindings.map(binding => <li key={binding.keyIndex}>
@@ -233,7 +242,7 @@ const capabilityRows = [
   ['Layered remap', 'target pair readback for record 5 on layers 1–3 and record 6 on layer 1 only'],
   ['DKS, FN, media and clear', 'record 5 on layer 3 only; DKS trigger cannot be read back'],
   ['Counter-strafe', 'Off, WASD DKS and SNAP; checks known markers on the layer 3 page'],
-  ['Backlight presets', 'captured frames; confirmation requires only the index to change on page 0x06 and no change on page 0x11'],
+  ['Backlight presets', 'captured frames only when stored target parameters match; confirmation requires only the index to change on page 0x06'],
   ['FPS speed', 'stock values 10000 and 10426 only; requires the exact active FPS and all-on brightness-255 preimages'],
   ['Lighting zones', `read the 16 stock switch combinations at brightness 255 on page 0x${lightingZonePageSelector.toString(16)} and toggle one switch per write; physical LED output is unverified`],
   ['Backlight brightness', 'raw 216 or 255 only, on exact page 0x11 readback with all four zones on'],
@@ -519,9 +528,18 @@ function LiveM2SpaceHead({ status, snapshot, recoveryBaseline, m2SpaceHead, onWr
   );
 }
 
+function DeviceSettingsReadback({ config }: { config: NonNullable<LivePageSummary['deviceConfig']> | null }) {
+  if (!config) return <p className="muted" role="status">Device settings unknown: the device configuration did not match the measured fragment shape.</p>;
+  const { programming, magnetic, windowsKeyLock, wirelessSleep, sleepDelay, fastSleep, fastSleepDelay, fpsEnhance } = config;
+  return <section aria-label="Device settings readback">
+    <p className="muted" role="status">Active Programming layer: {programming <= 2 ? programming + 1 : 'unknown'}. Active magnetic bank: {magnetic <= 2 ? `M${magnetic + 1}` : 'unknown'}.</p>
+    <p className="muted">Raw reported settings (read-only): Windows-key lock {windowsKeyLock}, Wireless Sleep {wirelessSleep}, sleep delay {sleepDelay}, Fast Sleep {fastSleep}, fast sleep delay {fastSleepDelay}, FPS Enhance {fpsEnhance}. Delay units and physical effects are unverified.</p>
+  </section>;
+}
+
 export function LiveSnapshot({
   status, error, snapshot, recoveryBaseline, batch, m2SpaceHead, restorePosition, bank, setBank, firmware, pageCrcs, page, remap, lighting, fpsSpeed, trace,
-  onRead, onActivateMagneticBank, onReadInfo, onReadPageCrcs, onReadPage, onReadLightingZones, onWriteRemap, onWriteLight, onWriteFpsSpeed, onWriteLightingZone, onWriteBacklightBrightness, onWriteDks, onWriteMode, onWriteType, onDisconnect, onApply, onApplyMagneticBatch, onWriteM2SpaceHead, onRestore, canRestore,
+  onRead, onActivateMagneticBank, onReadInfo, onReadPageCrcs, onReadPage, onReadLayer1Macro, onReadLightingZones, onWriteRemap, onWriteLight, onWriteFpsSpeed, onWriteLightingZone, onWriteBacklightBrightness, onWriteDks, onWriteMode, onWriteType, onDisconnect, onApply, onApplyMagneticBatch, onWriteM2SpaceHead, onRestore, canRestore,
 }: LiveSnapshotProps) {
   const titleId = useId();
   const [remapLayer, setRemapLayer] = useState<1 | 2 | 3>(1);
@@ -576,6 +594,12 @@ export function LiveSnapshot({
             <button className="quiet" key={selector} type="button" disabled={status === 'reading'}
               onClick={() => onReadPage(selector)}>Read page 0x{selector.toString(16)}</button>
           ))}
+          {auxiliaryPages.map(([selector, label]) => (
+            <button className="quiet" key={selector} type="button" disabled={status === 'reading'}
+              onClick={() => onReadPage(selector)}>Read {label}</button>
+          ))}
+          <button className="quiet" type="button" disabled={status === 'reading'} onClick={onReadLayer1Macro}>Read layer 1 macro steps</button>
+          <button className="quiet" type="button" disabled={status === 'reading'} onClick={() => onReadPage(j2w68ComboPageSelector)}>Read Combo page</button>
           <button className="quiet" type="button" onClick={onDisconnect}>Disconnect</button>
           {snapshot && <button className="quiet" type="button" disabled={status === 'reading'} onClick={() => downloadSnapshot(snapshot)}>Download snapshot JSON</button>}
         </div>
@@ -588,14 +612,22 @@ export function LiveSnapshot({
               onClick={() => onActivateMagneticBank(target)}>Activate M{target}</button>)}
           </div>
         </section>
+        <p className="muted">Macro readback is limited to four keyboard steps on layer 1 record 5 (key 5), firmware 1.5.7. It makes no edits.</p>
         <p className="status" role="status">{statusText}</p>
         {snapshot?.bank === 2 && <LiveM2SpaceHead {...{ status, snapshot, recoveryBaseline, m2SpaceHead, onWriteM2SpaceHead }} />}
         {page && <p className="muted">Last page read, 0x{page.selector.toString(16)}: {page.fragments} fragments, {page.bytes} advertised bytes{page.candidateBytes !== null ? `, ${page.candidateBytes} candidate bytes` : ''}, first advertised bytes{" "}
           <code className="count">{page.head}</code>.</p>}
-        {page?.selector === 0x01 && <p className="muted" role="status">{page.deviceLayers
-          ? `Active Programming layer: ${page.deviceLayers.programming <= 2 ? page.deviceLayers.programming + 1 : 'unknown'}. Active magnetic bank: ${page.deviceLayers.magnetic <= 2 ? `M${page.deviceLayers.magnetic + 1}` : 'unknown'}.`
-          : 'Active layers unknown: the device configuration did not match the measured fragment shape.'}</p>}
+        {page?.selector === 0x01 && <DeviceSettingsReadback config={page.deviceConfig ?? null} />}
+        {page?.selector === 0x0f && <p className="muted" role="status">{page.wirelessAirRate === undefined
+          ? 'Wireless AirRate unknown: the page did not match the measured fragment shape.'
+          : `Wireless AirRate (raw): ${page.wirelessAirRate}. Read-only; not a wired polling-rate measurement.`}</p>}
         {page && <ProgrammingReadback {...page} />}
+        {page?.selector === j2w68ComboPageSelector && <p className="muted" role="status">{!page.combo
+          ? 'Combo state unknown: the page did not match the measured fragment shape.'
+          : page.combo.unrecognized.length === 0
+            ? `Combo: all ${page.combo.records} slots match the empty stock state.`
+            : `Combo slots ${page.combo.unrecognized.join(', ')} differ from the empty stock state. Their assignments are unverified.`}
+          {' '}No settings were written.</p>}
         {page?.mode != null && <p className="muted">Counter-strafe marker from the last page read:{" "}
           <code className="count">{page.mode === 'off' ? 'off' : page.mode === 'snap' ? 'SNAP' : page.mode === 'wasdDks' ? 'WASD DKS' : 'unknown'}</code>{" "}
           (page[{1328}]).</p>}
@@ -625,7 +657,7 @@ export function LiveSnapshot({
           </select>{" "}
           <button className="quiet" type="button" disabled={writingBlocked || remapPairOffset(remapSelector, remapKey) === null}
             onClick={() => onWriteRemap(remapKey, remapRow, remapColumn, remapLayer)}>Write remap</button>{" "}
-          (requires the measured active-M1 configuration. Confirms the Programming layer before writing one record and checking its target pair. No automatic restoration. Column 0 targets a modifier slot; only row 4 was observed, as left Shift.)
+          (requires the measured active-M1 configuration and an ordinary binding without stored macro steps. Confirms the Programming layer before writing and checking the target pair. No automatic restoration. Column 0 targets a modifier slot; only row 4 was observed, as left Shift.)
         </div>
         <div className="muted">
           <span>Backlight preset</span>{" "}

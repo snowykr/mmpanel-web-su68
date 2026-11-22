@@ -1,4 +1,4 @@
-import { readJ2w68M1OnOpenHidDevice, readJ2w68MagneticStateOnOpenHidDevice, readJ2w68PageCrcOnOpenHidDevice, readJ2w68PageOnOpenHidDevice, readJ2w68VersionOnOpenHidDevice, remapJ2w68BindingOnOpenHidDevice, selectJ2w68LayerOnOpenHidDevice, selectJ2w68MagneticBankOnOpenHidDevice, writeJ2w68BacklightBrightnessOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68FpsSpeedOnOpenHidDevice, writeJ2w68LightingZoneOnOpenHidDevice, writeJ2w68LightOnOpenHidDevice, writeJ2w68ModeOnOpenHidDevice, writeJ2w68TypeOnOpenHidDevice } from '../../tools/read_j2w68_webhid.ts';
+import { readJ2w68Layer1MacroOnOpenHidDevice, readJ2w68M1OnOpenHidDevice, readJ2w68MagneticStateOnOpenHidDevice, readJ2w68PageCrcOnOpenHidDevice, readJ2w68PageOnOpenHidDevice, readJ2w68VersionOnOpenHidDevice, remapJ2w68BindingOnOpenHidDevice, selectJ2w68LayerOnOpenHidDevice, selectJ2w68MagneticBankOnOpenHidDevice, writeJ2w68BacklightBrightnessOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68FpsSpeedOnOpenHidDevice, writeJ2w68LightingZoneOnOpenHidDevice, writeJ2w68LightOnOpenHidDevice, writeJ2w68ModeOnOpenHidDevice, writeJ2w68TypeOnOpenHidDevice } from '../../tools/read_j2w68_webhid.ts';
 import { lightPageSelector, lightingZonePageSelector, readFpsSpeed, type BacklightBrightness, type CounterStrakeMode, type LightingZone, type DksAssignment, type DksClear, type FnAssignment, type FpsSpeed, type J2w68Layer, type MediaAssignment, type RemapBinding } from '../../tools/encode_j2w68_remap.ts';
 import { decodeJ2w68BankBytes, j2w68BankBytes, j2w68MagneticRecordBytes, j2w68PageCrcOpcodes } from '../../tools/decode_j2w68.ts';
 import type { J2w68Bank, J2w68Trace } from '../../tools/read_j2w68.ts';
@@ -288,6 +288,17 @@ function bindFpsSpeedPage(lease: FpsSpeedLease, page: LivePage) {
   if (page.selector === lightPageSelector && bytes && readFpsSpeed(bytes) !== null) {
     lease.binding = { page, preimage: Uint8Array.from(bytes) };
   }
+}
+
+export async function readOwnedSu68Layer1Macro(
+  hid: LiveHid, signal: AbortSignal, boundBaseline?: LiveSnapshot, { trace }: { trace?: J2w68Trace } = {},
+) {
+  signal.throwIfAborted();
+  invalidateOwnedSu68FpsSpeedPage(hid);
+  const device = boundBaseline === undefined ? await untilAborted(requestSu68Device(hid), signal) : boundDevice(boundBaseline);
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(20_000)]);
+  return withOwnedSu68Device(hid, deadline, device,
+    (opened, session) => readJ2w68Layer1MacroOnOpenHidDevice(opened, session, { trace }));
 }
 
 // Read-only whole-page probe. It sends the stock page request and one HAND per

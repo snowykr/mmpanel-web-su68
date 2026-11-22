@@ -1,4 +1,4 @@
-import { frameJ2w68Output } from './decode_j2w68.ts';
+import { frameJ2w68Output, j2w68ProgrammingPageProfile } from './decode_j2w68.ts';
 
 // Payload byte 4 identifies the source record. Row and column identify its
 // target, not a byte offset. The live writer permits only measured mappings.
@@ -233,6 +233,16 @@ export function remapPairOffset(selector: number, keyIndex: number): number | nu
   return null;
 }
 
+// Mode and macro step count are separate from the target row/column. A
+// stored macro can retain the ordinary pair even when pressing the key no
+// longer uses it. Require the measured full shape before trusting the record.
+export function isOrdinaryProgrammingRecord(candidate: Uint8Array | null, keyIndex: number) {
+  const { headerBytes, recordBytes } = j2w68ProgrammingPageProfile;
+  const start = headerBytes + keyIndex * recordBytes;
+  return candidate?.length === 4808 && candidate[start] === 0 &&
+    candidate[start + 20] === 0 && candidate[start + 21] === 0;
+}
+
 export type ProgrammingBindingReadback = { keyIndex: number } & (
   | { kind: 'target'; row: number; column: number }
   | { kind: 'media'; mediaType: number; mediaIndex: number }
@@ -257,7 +267,7 @@ export function readProgrammingBindings({ selector, bytes, candidateFullBytes }:
       }
     }
     const offset = remapPairOffset(selector, keyIndex);
-    if (offset === null) return { keyIndex, kind: 'unknown' };
+    if (offset === null || !isOrdinaryProgrammingRecord(candidateFullBytes, keyIndex)) return { keyIndex, kind: 'unknown' };
     const row = bytes[offset];
     const column = bytes[offset + 1];
     if (row < 1 || row > 5 || column > 15) return { keyIndex, kind: 'unknown' };

@@ -1,5 +1,5 @@
-import { readJ2w68M1, readJ2w68MagneticState, readJ2w68Page, readJ2w68PageCrc, readJ2w68Version, type J2w68Trace, type J2w68Bank } from './read_j2w68.ts';
-import { dksCommand, encodeJ2w68BacklightBrightnessFrame, encodeJ2w68FpsSpeedFrame, encodeJ2w68LayerFrame, encodeJ2w68LightingZoneFrame, eqLightPresetIndex, layerPage, programmingLayerConfigImage, lightEffect, lightOffset, lightPageSelector, lightingZonePageSelector, lightingZones, matchesStoredLightPreset, readBacklightBrightness, readFpsSpeed, readLightingZoneStates, readLightWrite, fnCommand, mediaCommand, encodeJ2w68DksClearRecord, encodeJ2w68DksRecord, encodeJ2w68DksSession, encodeJ2w68RemapSession, encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, key5TypeOffset, modeOffset, remapPairOffset, readDksWrite, readModeWrite, readRemapWrite, readAssignmentClear, readCounterStrakeMode, readTypeWrite, type BacklightBrightness, type DksAssignment, type DksClear, type CounterStrakeMode, type FnAssignment, type FpsSpeed, type J2w68Layer, type LightingZone, type MediaAssignment, type RemapBinding } from './encode_j2w68_remap.ts';
+import { readJ2w68Layer1Macro, readJ2w68M1, readJ2w68MagneticState, readJ2w68Page, readJ2w68PageCrc, readJ2w68Version, type J2w68Trace, type J2w68Bank } from './read_j2w68.ts';
+import { dksCommand, encodeJ2w68BacklightBrightnessFrame, encodeJ2w68FpsSpeedFrame, encodeJ2w68LayerFrame, encodeJ2w68LightingZoneFrame, eqLightPresetIndex, isOrdinaryProgrammingRecord, layerPage, programmingLayerConfigImage, lightEffect, lightOffset, lightPageSelector, lightingZonePageSelector, lightingZones, matchesStoredLightPreset, readBacklightBrightness, readFpsSpeed, readLightingZoneStates, readLightWrite, fnCommand, mediaCommand, encodeJ2w68DksClearRecord, encodeJ2w68DksRecord, encodeJ2w68DksSession, encodeJ2w68RemapSession, encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, key5TypeOffset, modeOffset, remapPairOffset, readDksWrite, readModeWrite, readRemapWrite, readAssignmentClear, readCounterStrakeMode, readTypeWrite, type BacklightBrightness, type DksAssignment, type DksClear, type CounterStrakeMode, type FnAssignment, type FpsSpeed, type J2w68Layer, type LightingZone, type MediaAssignment, type RemapBinding } from './encode_j2w68_remap.ts';
 import { frameJ2w68Output, type J2w68PageCrcOpcode } from './decode_j2w68.ts';
 
 interface OpenHidDevice extends EventTarget {
@@ -415,9 +415,15 @@ export async function remapJ2w68BindingOnOpenHidDevice(
   if (binding.mode !== 1) throw new RangeError('Only mode 1 remap writes are supported.');
   const frames = encodeJ2w68RemapSession(binding);
   const readPage = () => readJ2w68PageOnOpenHidDevice(device, selector, signal, { trace });
-  await selectJ2w68LayerOnOpenHidDevice(device, layer, signal, { trace });
   const before = await readPage();
-  if (before.bytes.length <= offset + 1) throw new Error('Remap page is too short to check the target pair; no remap record was sent.');
+  if (!before.candidateFullBytes || !isOrdinaryProgrammingRecord(before.candidateFullBytes, binding.keyIndex)) {
+    throw new Error('Remap requires a complete Programming page and an ordinary binding without stored steps; no settings were written.');
+  }
+  await selectJ2w68LayerOnOpenHidDevice(device, layer, signal, { trace });
+  const selected = await readPage();
+  if (!selected.candidateFullBytes || !sameBytes(selected.candidateFullBytes, before.candidateFullBytes)) {
+    throw new Error('The Programming page changed during layer selection; no remap record was sent.');
+  }
   await withReportChannel(device, signal, async (transport, session) => {
     for (const frame of frames) {
       trace?.('tx', frame.data);
@@ -426,7 +432,8 @@ export async function remapJ2w68BindingOnOpenHidDevice(
   }, { tolerateUnsolicited: true });
   const after = await readPage();
   const { applied, changed } = readRemapWrite(before.bytes, after.bytes, binding, selector);
-  if (before.bytes.length !== after.bytes.length || (!applied && changed.length > 0)) {
+  if (!isOrdinaryProgrammingRecord(after.candidateFullBytes, binding.keyIndex) ||
+      before.bytes.length !== after.bytes.length || (!applied && changed.length > 0)) {
     throw new Error(`Remap write was not confirmed: page 0x${selector.toString(16)} changed unexpectedly. The keyboard may have changed; no second write was sent.`);
   }
   return { applied, page: after.bytes, changed };
@@ -537,6 +544,15 @@ export async function readJ2w68PageOnOpenHidDevice(
 ) {
   return withReportChannel(device, signal, (transport, session) =>
     readJ2w68Page(transport, selector, {
+      signal: session, trace, randomTail: () => crypto.getRandomValues(new Uint8Array(19)),
+    }));
+}
+
+export async function readJ2w68Layer1MacroOnOpenHidDevice(
+  device: OpenHidDevice, signal?: AbortSignal, { trace }: SessionOptions = {},
+) {
+  return withReportChannel(device, signal, (transport, session) =>
+    readJ2w68Layer1Macro(transport, {
       signal: session, trace, randomTail: () => crypto.getRandomValues(new Uint8Array(19)),
     }));
 }

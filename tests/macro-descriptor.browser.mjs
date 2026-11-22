@@ -11,7 +11,7 @@ export async function verifyMacroDescriptorReadback(page, url) {
     const rx = hex('6a6d64663f2ef0430a41ea8f2bfce0e7d5527ba5');
     const reports = [{ reportId: 4, items: [{ reportSize: 8, reportCount: 20 }] }];
     const requests = [];
-    let selector, index, hands = 0;
+    let selector, index, hands = 0, image;
     class Device extends EventTarget {
       vendorId = 0x2233;
       productId = 0x0061;
@@ -23,7 +23,8 @@ export async function verifyMacroDescriptorReadback(page, url) {
         if (++index > 401) return;
         const payload = new Uint8Array(20);
         payload.set([8, 0, selector, 0x91, 1, index & 0xff, index >> 8, selector === 0x13 ? 9 : 8]);
-        if (index === 1 && selector !== 0x02) payload.set([2, 1], 12);
+        const offset = (index - 1) * 12;
+        payload.set(image.subarray(offset, offset + 12), 8);
         const wire = payload.map((byte, i) => byte ^ rx[i]);
         this.dispatchEvent(Object.assign(new Event('inputreport'), { reportId: 4, data: new DataView(wire.buffer) }));
       }
@@ -36,6 +37,12 @@ export async function verifyMacroDescriptorReadback(page, url) {
           throw Error('Only descriptor page requests are allowed');
         }
         selector = logical[2];
+        image = new Uint8Array(4808);
+        if (selector !== 0x02) {
+          image.set([2, 1], 4); // 258 steps in the header.
+          image[4744] = 1; // The last record, outside the advertised projection.
+          image.set(requests.length === 2 ? [2, 1] : [3, 1], 4764);
+        }
         index = 0;
         this.emit();
       }
@@ -68,10 +75,11 @@ export async function verifyMacroDescriptorReadback(page, url) {
         .find(el => !el.disabled && el.textContent.trim() === label));
       (await button('Request HID permission')).click();
       const messages = [];
-      for (const selector of ['2', '4', '13']) {
+      for (const selector of ['2', '4', '4', '13']) {
+        const previousHands = mock.hands;
         (await button(`Read page 0x${selector}`)).click();
         messages.push(await poll(`macro readback for page ${selector}`, () => {
-          if (mock.device.opened || ![...document.querySelectorAll('p')]
+          if (mock.hands !== previousHands + 401 || mock.device.opened || ![...document.querySelectorAll('p')]
             .some(el => el.textContent.startsWith(`Last page read, 0x${selector}:`))) return null;
           return [...document.querySelectorAll('[role="status"]')]
             .find(el => el.textContent.startsWith('Macro descriptor step count'))?.textContent;
@@ -83,14 +91,15 @@ export async function verifyMacroDescriptorReadback(page, url) {
     assert.deepEqual(result.viewport, [1280, 720]);
     assert.ok(result.width <= 1280);
     assert.deepEqual(result.messages, [
-      'Macro descriptor step count: 0. No macro sequence was read.',
-      'Macro descriptor step count: 258. No macro sequence was read.',
+      'Macro descriptor step count: 0. Candidate mode-1 record total: 0 (matches header). No macro sequence was read.',
+      'Macro descriptor step count: 258. Candidate mode-1 record total: 258 (matches header). No macro sequence was read.',
+      'Macro descriptor step count: 258. Candidate mode-1 record total: 259 (does not match header). No macro sequence was read.',
       'Macro descriptor step count unknown: the page did not match the measured fragment shape.',
     ]);
-    assert.deepEqual(result.requests, [2, 4, 0x13].map(selector => [8, 0, selector, ...Array(17).fill(0)]));
-    assert.equal(result.hands, 3 * 401);
+    assert.deepEqual(result.requests, [2, 4, 4, 0x13].map(selector => [8, 0, selector, ...Array(17).fill(0)]));
+    assert.equal(result.hands, 4 * 401);
     assert.equal(result.opened, false);
-    return { viewport: result.viewport, messages: result.messages, selectors: [2, 4, 0x13], hands: result.hands, settingsWrites: 0 };
+    return { viewport: result.viewport, messages: result.messages, selectors: result.requests.map(request => request[2]), hands: result.hands, settingsWrites: 0 };
   } finally {
     try {
       if (script) await page.cdp('Page.removeScriptToEvaluateOnNewDocument', { identifier: script.identifier });

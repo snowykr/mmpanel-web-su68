@@ -3,10 +3,11 @@ import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import {
   applyOwnedSu68Edit, applyOwnedSu68MagneticBatch, applyOwnedSu68M2SpaceHead, isSu68SnapshotRestored,
-  readOwnedSu68Page, readOwnedSu68Session, Su68BatchEditError, Su68RecoveryRequiredError, writeOwnedSu68FpsSpeed,
+  readOwnedSu68Layer1Macro, readOwnedSu68Page, readOwnedSu68Session, Su68BatchEditError, Su68RecoveryRequiredError, writeOwnedSu68FpsSpeed,
 } from '../demo/src/liveReadSession.ts';
 import { su68Matrix } from '../demo/src/su68Matrix.ts';
 import { readJ2w68M1, readJ2w68Page, readJ2w68PageCrc } from '../tools/read_j2w68.ts';
+import { readJ2w68ComboBaseline, readJ2w68DeviceConfig } from '../tools/decode_j2w68.ts';
 import { encodeJ2w68FpsSpeedFrame, encodeJ2w68RemapSession, readAssignmentClear, readDksWrite, readLightWrite, readModeWrite, readRemapWrite, readTypeWrite, remapPageDiff } from '../tools/encode_j2w68_remap.ts';
 import { readJ2w68M1OnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
 import { writeJ2w68KeyOnOpenHidDevice } from '../tools/write_j2w68_webhid.ts';
@@ -212,6 +213,66 @@ function fakeOwnedHid({ opened = false, open = async () => {}, close = async () 
   });
   return { hid, device, calls };
 }
+
+test('reads only the measured macro shape through a single owned HID session', async () => {
+  const image = Buffer.alloc(4808);
+  image.set(Buffer.from('65774f3a0400000000000100ff000000000100000000000000000000', 'hex'));
+  image[328] = 1;
+  image[348] = 4;
+  const stored = Buffer.from('0100110018020a000000000001010303030304040000000001000100', 'hex');
+  const page = (selector, count, advertised, bytes) => [selector, Array.from({ length: count }, (_, i) =>
+    packedReply(selector, count, i + 1, advertised, bytes?.subarray(i * 12, (i + 1) * 12)))];
+  const descriptor = page(2, 401, 8, image);
+  const spacer = page(6, 19, 2);
+  const version = last => [['send', output([0x10])[1]], ['receive', input([0x10, 0, 0, 0, 0, 0, 0, 0, 1, 5, last])]];
+  for (const { last = 7, stages = [], extra = [], failure } of [
+    { stages: [descriptor, spacer, page(3, 3, 4, stored)] },
+    { last: 8, failure: /only verified on firmware/ },
+    { stages: [page(2, 401, 8, Buffer.alloc(4808))], failure: /exactly four stored steps/ },
+    { stages: [descriptor], extra: [output([8, 0, 6]), ['receive', packedReply(6, 1, 1, 2)]], failure: /0x6.*fragment shape/ },
+    { stages: [descriptor, spacer], extra: [output([8, 0, 3]), ['receive', packedReply(3, 65535, 1, 4)]], failure: /0x3.*fragment shape/ },
+    { stages: [descriptor, spacer, page(3, 3, 4, image.subarray(0, 28))], failure: /echoed the descriptor/ },
+    { stages: [descriptor, spacer, page(3, 3, 4, Buffer.from(stored).fill(255, 16, 17))], failure: /outside the verified keyboard-step layout/ },
+  ]) {
+    const { hid, device, calls } = fakeOwnedHid();
+    const expected = attachTranscript(device, [...version(last), ...transcript(stages), ...extra]);
+    const result = readOwnedSu68Layer1Macro(hid, new AbortController().signal);
+    if (failure) await assert.rejects(result, failure);
+    else assert.deepEqual((await result).macro, { recordIndex: 5, steps: [
+      { interval: 1, type: 0, keyColumn: 1, keyRow: 3, mouseButton: 0, status: 1 },
+      { interval: 17, type: 0, keyColumn: 1, keyRow: 3, mouseButton: 0, status: 0 },
+      { interval: 536, type: 0, keyColumn: 3, keyRow: 4, mouseButton: 0, status: 1 },
+      { interval: 10, type: 0, keyColumn: 3, keyRow: 4, mouseButton: 0, status: 0 },
+    ] });
+    assert.equal(expected.length, 0);
+    assert.deepEqual(calls, ['open', 'close']);
+    assert.equal(device.listeners, 0);
+  }
+});
+
+test('reads the Combo baseline without inferring assignments from changed bytes', async () => {
+  const baseline = Buffer.alloc(220, 0xff);
+  for (let offset = 0; offset < baseline.length; offset += 22) baseline.set([1, 0], offset);
+  for (const [changes, shortFinal, expected] of [
+    [[], false, { records: 10, unrecognized: [] }],
+    [[[8, 0], [199, 1], [219, 0]], false, { records: 10, unrecognized: [1, 10] }],
+    [[], true, null],
+  ]) {
+    const image = Buffer.from(baseline);
+    for (const [offset, value] of changes) image[offset] = value;
+    const replies = Array.from({ length: 19 }, (_, i) =>
+      packedReply(0x0d, 19, i + 1, shortFinal && i === 18 ? 3 : 4, image.subarray(i * 12, (i + 1) * 12)));
+    const { hid, device, calls } = fakeOwnedHid();
+    const frames = attachTranscript(device, transcript([[0x0d, replies]]));
+    const result = await readOwnedSu68Page(hid, new AbortController().signal, 0x0d);
+    assert.equal(result.bytes.length, shortFinal ? 75 : 76);
+    assert.deepEqual(result.candidateFullBytes, shortFinal ? null : Uint8Array.from(image));
+    assert.deepEqual(readJ2w68ComboBaseline(result.candidateFullBytes), expected);
+    assert.equal(frames.length, 0);
+    assert.deepEqual(calls, ['open', 'close']);
+    assert.equal(device.listeners, 0);
+  }
+});
 
 const pending = Symbol('pending');
 
@@ -1277,15 +1338,23 @@ test('reconstructs the witnessed 18-byte page 0x11 candidate from twelve bytes p
   assert.deepEqual([...page.candidateFullBytes], [...first, ...final.subarray(0, 6)]);
 });
 
-test('reads all fourteen DEV_INIT bytes without sending a layer selector', async () => {
-  const configuration = Buffer.from('050002010100010a013700010100','hex');
+test('reads device settings from all fourteen DEV_INIT bytes without sending a layer selector', async () => {
+  const configuration = Buffer.from('050002010181001701470001ab00', 'hex');
   const replies = [packedReply(1, 2, 1, 2, configuration.subarray(0, 12)), packedReply(1, 2, 2, 2, configuration.subarray(12))];
   const session = mockSession(transcript([[1, replies]]));
   const page = await readJ2w68Page(session.transport, 1, { randomTail: session.randomTail });
-  assert.deepEqual(page.bytes, Uint8Array.of(5, 0, 1, 0));
+  assert.deepEqual(page.bytes, Uint8Array.of(5, 0, 0xab, 0));
   assert.deepEqual(page.candidateFullBytes, Uint8Array.from(configuration));
+  assert.deepEqual(readJ2w68DeviceConfig(page.candidateFullBytes), {
+    programming: 2, magnetic: 1, windowsKeyLock: 0x81, wirelessSleep: 0,
+    sleepDelay: 23, fastSleep: 1, fastSleepDelay: 71, fpsEnhance: 0xab,
+  });
+  assert.deepEqual(session.events, transcript([[1, replies]]));
+  assert.equal(readJ2w68DeviceConfig(page.bytes), null);
   const malformed = mockSession(transcript([[1, [replies[0], packedReply(1, 2, 2, 3, [1, 0, 0xff])]]]));
-  assert.equal((await readJ2w68Page(malformed.transport, 1, { randomTail: malformed.randomTail })).candidateFullBytes, null);
+  const wrongShape = await readJ2w68Page(malformed.transport, 1, { randomTail: malformed.randomTail });
+  assert.equal(wrongShape.candidateFullBytes, null);
+  assert.equal(readJ2w68DeviceConfig(wrongShape.candidateFullBytes), null);
 });
 
 test('reconstructs the witnessed 218-byte page 0x06 candidate without changing the advertised projection', async () => {
@@ -1299,6 +1368,32 @@ test('reconstructs the witnessed 218-byte page 0x06 candidate without changing t
   assert.deepEqual([...page.bytes], payloads.flatMap(payload => payload.slice(0, 2)));
   assert.equal(page.candidateFullBytes.length, 218);
   assert.deepEqual([...page.candidateFullBytes], [...payloads.slice(0, 18).flat(), ...payloads[18].slice(0, 2)]);
+});
+
+test('reads the measured five-byte wireless page without a setting command', async () => {
+  const bytes = Uint8Array.of(4, 9, 0xcd, 0x20, 0xab);
+  for (const advertised of [5, 4]) {
+    const replies = [packedReply(0x0f, 1, 1, advertised, bytes)];
+    const expected = transcript([[0x0f, replies]]);
+    const session = mockSession(expected);
+    const result = await readJ2w68Page(session.transport, 0x0f, { randomTail: session.randomTail });
+    assert.deepEqual(result.candidateFullBytes, advertised === 5 ? bytes : null);
+    assert.deepEqual(session.events, expected);
+  }
+});
+
+test('retains all nonfinal bytes for the measured auxiliary lighting pages', async () => {
+  for (const [selector, count, length, totalBytes] of [[0x07, 63, 6, 750], [0x08, 51, 12, 612], [0x09, 9, 10, 106]]) {
+    const payloads = Array.from({ length: count }, (_, i) =>
+      Array.from({ length: 12 }, (_, offset) => (i * 12 + offset) % 251));
+    const replies = payloads.map((payload, i) => packedReply(selector, count, i + 1, length, payload));
+    const expected = transcript([[selector, replies]]);
+    const session = mockSession(expected);
+    const page = await readJ2w68Page(session.transport, selector, { randomTail: session.randomTail });
+    assert.deepEqual(page.bytes, Uint8Array.from(payloads.flatMap(payload => payload.slice(0, length))));
+    assert.deepEqual(page.candidateFullBytes, Uint8Array.from(payloads.flat().slice(0, totalBytes)));
+    assert.deepEqual(session.events, expected);
+  }
 });
 
 test('rejects page fragments whose advertised length is outside one to twelve bytes', async () => {

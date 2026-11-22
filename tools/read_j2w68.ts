@@ -1,7 +1,7 @@
 import {
-  assembleJ2w68Bank, decodeJ2w68BankBytes, decodeJ2w68Input, decodeJ2w68PageCrc, decodeJ2w68Version, encodeJ2w68Hand,
+  assembleJ2w68Bank, decodeJ2w68BankBytes, decodeJ2w68Input, decodeJ2w68MacroSteps, decodeJ2w68PageCrc, decodeJ2w68Version, echoesJ2w68MacroDescriptor, encodeJ2w68Hand,
   encodeJ2w68PageCrcRead, encodeJ2w68PageRead, encodeJ2w68Read, encodeJ2w68Startup, j2w68BankAdvertisedFragmentBytes,
-  j2w68BankFragmentCount, j2w68ProgrammingPageProfile, j2w68ProgrammingPageSelectors, type J2w68PageCrcOpcode,
+  j2w68AuxiliaryLightingPageProfiles, j2w68BankFragmentCount, j2w68ComboPageProfile, j2w68ComboPageSelector, j2w68ProgrammingPageProfile, j2w68ProgrammingPageSelectors, j2w68WirelessConfigPageProfile, readJ2w68MacroDescriptor, type J2w68PageCrcOpcode,
 } from './decode_j2w68.ts';
 
 export type J2w68Bank = 1 | 2 | 3;
@@ -24,7 +24,7 @@ export interface J2w68Transport {
 
 const startup = [
   { opcode: 0x00, count: 1, advertisedLength: 4 },
-  { opcode: 0x0f, count: 1, advertisedLength: 5 },
+  { opcode: 0x0f, count: j2w68WirelessConfigPageProfile.fragments, advertisedLength: j2w68WirelessConfigPageProfile.advertised },
   { opcode: 0x01, count: 2, advertisedLength: 2 },
   { opcode: 0x11, count: 2, advertisedLength: 6 },
   { opcode: 0x18, count: 38, advertisedLength: 6 },
@@ -50,26 +50,36 @@ export async function readJ2w68PageCrc(
 // fragment length. This is a read projection only; it does not authorize writes.
 // Each profile retains all 12 payload bytes of a nonfinal fragment and the
 // advertised bytes of the final one.
-const candidateProfiles = new Map<number, { fragments: number; advertised: number }>([
+type PageProfile = { fragments: number; advertised: number };
+const lightPageProfile = { fragments: 19, advertised: 2 } as const;
+const candidateProfiles = new Map<number, PageProfile>([
   [0x01, { fragments: 2, advertised: 2 }],
   ...j2w68ProgrammingPageSelectors.map(selector => [selector, j2w68ProgrammingPageProfile] as const),
-  [0x06, { fragments: 19, advertised: 2 }],
+  [0x06, lightPageProfile],
+  ...Object.entries(j2w68AuxiliaryLightingPageProfiles).map(([selector, profile]) => [Number(selector), profile] as const),
+  [j2w68ComboPageSelector, j2w68ComboPageProfile],
+  [0x0f, j2w68WirelessConfigPageProfile],
   [0x11, { fragments: 2, advertised: 6 }],
 ]);
 const candidateFragmentBytes = 12;
+type PageReadOptions = ReadOptions & { randomTail: () => Uint8Array };
+
+export function readJ2w68Page(transport: J2w68Transport, selector: number, options: PageReadOptions) {
+  return readPage(transport, selector, options);
+}
 
 // Read one whole configuration page. The fragment count is only known from the
 // first reply, so pacing uses HAND frames exactly like the bank reader.
-export async function readJ2w68Page(
-  transport: J2w68Transport, selector: number,
-  { signal, trace, randomTail }: ReadOptions & { randomTail: () => Uint8Array },
+async function readPage(
+  transport: J2w68Transport, selector: number, { signal, trace, randomTail }: PageReadOptions,
+  required?: PageProfile,
 ) {
   const deadline = readDeadline(signal);
   const request = encodeJ2w68PageRead(selector);
   trace?.('tx', request.data);
   await transport.send(request.reportId, request.data, deadline, true);
   const body: number[] = [];
-  const profile = candidateProfiles.get(selector);
+  const profile = required ?? candidateProfiles.get(selector);
   let candidateFullBytes: Uint8Array | null = null;
   let total = 0;
   for (let index = 1; index <= Math.max(total, 1); index++) {
@@ -94,6 +104,9 @@ export async function readJ2w68Page(
     const receivedIndex = logical[5] | (logical[6] << 8);
     if (receivedIndex !== index) throw new RangeError(`Unexpected page fragment ${receivedIndex}/${total}`);
     const length = logical[7];
+    if (required && (total !== required.fragments || length !== required.advertised)) {
+      throw new RangeError(`Page 0x${selector.toString(16)} does not match the measured fragment shape.`);
+    }
     if (length < 1 || length > candidateFragmentBytes) {
       throw new RangeError(`Invalid page fragment length ${length}`);
     }
@@ -107,8 +120,35 @@ export async function readJ2w68Page(
     }
     const hand = encodeJ2w68Hand(randomTail());
     await transport.send(hand.reportId, hand.data, deadline, index < total);
+    deadline.throwIfAborted();
   }
   return { selector, fragments: total, bytes: Uint8Array.from(body), candidateFullBytes };
+}
+
+// This order avoided the observed descriptor echo on firmware 1.5.7 with
+// one open WebHID handle. Count and length alone do not prove content.
+export async function readJ2w68Layer1Macro(transport: J2w68Transport, options: PageReadOptions) {
+  if (await readJ2w68Version(transport, options) !== '1.5.7') {
+    throw new Error('Macro step readback is only verified on firmware 1.5.7.');
+  }
+  const page = await readPage(transport, 0x02, options, j2w68ProgrammingPageProfile);
+  const descriptorBytes = page.candidateFullBytes;
+  const descriptor = readJ2w68MacroDescriptor(page.selector, descriptorBytes);
+  if (!descriptorBytes || !descriptor || descriptor.allStepCount !== 4 || descriptor.recordStepTotal !== 4 ||
+      descriptor.records.length !== 1 || descriptor.records[0].recordIndex !== 5) {
+    throw new Error('Macro readback requires exactly four stored steps on layer 1 record 5. No sequence was requested.');
+  }
+  await readPage(transport, 0x06, options, lightPageProfile);
+  const { candidateFullBytes: body } = await readPage(transport, 0x03, options, { fragments: 3, advertised: 4 });
+  if (!body || echoesJ2w68MacroDescriptor(body, descriptorBytes)) {
+    throw new Error('The macro response echoed the descriptor. No steps were accepted.');
+  }
+  const record = decodeJ2w68MacroSteps(body, descriptor)?.[0];
+  if (!record || record.steps.some(step => step.type !== 0 || step.mouseButton !== 0 ||
+      step.keyRow < 1 || step.keyRow > 5 || step.keyColumn > 14 || step.status > 1)) {
+    throw new Error('The macro response is outside the verified keyboard-step layout.');
+  }
+  return { page, macro: record };
 }
 
 type MagneticReadOptions = ReadOptions & { randomTail: () => Uint8Array; bank?: J2w68Bank };

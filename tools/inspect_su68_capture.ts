@@ -1,7 +1,7 @@
 import {
   assembleJ2w68Bank, decodeJ2w68Input, decodeJ2w68Output, matchesJ2w68Type1Receipt,
   j2w68BankAdvertisedFragmentBytes, j2w68BankFragmentCount, j2w68MagneticRecordBytes,
-  j2w68ProgrammingPageProfile, j2w68ProgrammingPageSelectors as programmingPageSelectors, readJ2w68MacroDescriptorCount,
+  j2w68ProgrammingPageProfile, j2w68ProgrammingPageSelectors as programmingPageSelectors, readJ2w68MacroDescriptor,
 } from './decode_j2w68.ts';
 
 export const maxCaptureBytes = 32 * 1024 * 1024;
@@ -764,7 +764,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       const offset = key * programmingRecordBytes;
       if (candidate[offset + 17] === row && candidate[offset + 18] === column) coordinateMatches++;
     }
-    const descriptorAllStepCount = readJ2w68MacroDescriptorCount(selector, candidate);
+    const descriptorAllStepCount = readJ2w68MacroDescriptor(selector, candidate)?.allStepCount ?? null;
     if (descriptorAllStepCount !== null && descriptorAllStepCount > 0 &&
         descriptorAllStepCount * macroSequenceBytesPerStep <= macroSequenceBufferBytes) {
       const records = macroDescriptorRecords(candidate, descriptorAllStepCount);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readJ2w68MacroDescriptorCount } from '../tools/decode_j2w68.ts';
+import { readJ2w68MacroDescriptor } from '../tools/decode_j2w68.ts';
 import { readJ2w68PageOnOpenHidDevice, remapJ2w68BindingOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68BacklightBrightnessOnOpenHidDevice, writeJ2w68FpsSpeedOnOpenHidDevice, writeJ2w68LightingZoneOnOpenHidDevice, writeJ2w68LightOnOpenHidDevice, writeJ2w68ModeOnOpenHidDevice, writeJ2w68TypeOnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
 import { encodeJ2w68FnRecord, encodeJ2w68LayerFrame, encodeJ2w68LightingZoneFrame, lightEffect, lightEffects, lightingZonePageSelector, lightingZones, matchesStoredLightPreset, readBacklightBrightness, readFpsSpeed, readLightingZoneStates, readLightWrite, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, layerPage, readCounterStrakeMode, readDksWrite, readProgrammingBindings } from '../tools/encode_j2w68_remap.ts';
 
@@ -24,6 +24,7 @@ class Hid extends EventTarget {
   configAdvertisedBytes = 2;
   applyLayerSelection = true;
   selectorSideEffect = null;
+  selectorPageSideEffect = null;
   get selectedPage() { return [0x02, 0x04, 0x13][this.config[2]]; }
   set selectedPage(page) { this.config[2] = [0x02, 0x04, 0x13].indexOf(page); }
   columnDrift = 0;
@@ -51,6 +52,7 @@ class Hid extends EventTarget {
       this.layerSend = logical;
       if (this.applyLayerSelection) this.config.set(logical.slice(2, 16));
       if (this.selectorSideEffect) this.config[this.selectorSideEffect[0]] = this.selectorSideEffect[1];
+      this.selectorPageSideEffect?.(this.pages.get(this.selectedPage));
       return Promise.resolve();
     }
     if (logical[0] === 0x08 && logical[1] === 0x03) {
@@ -127,26 +129,44 @@ test('reads all three Programming pages without a layer selection or write', asy
     bytes.set([count & 0xff, count >> 8], 4);
     bytes.set([4, 0], 225);
     bytes.set([1, 6], 269);
-    bytes.set([2, 0, 7, 9], 220);
+    if (selector === 0x13) bytes.set([2, 0, 7, 9], 220);
     const target = { keyIndex: 5, kind: 'target', row: 4, column: 0 };
     const expected = selector === 0x02 ? [target, { keyIndex: 6, kind: 'target', row: 1, column: 6 }]
       : selector === 0x04 ? [target] : [{ keyIndex: 5, kind: 'media', mediaType: 7, mediaIndex: 9 }];
     const page = await readJ2w68PageOnOpenHidDevice(hid, selector);
     assert.deepEqual(readProgrammingBindings(page), expected);
-    assert.equal(readJ2w68MacroDescriptorCount(page.selector, page.candidateFullBytes), count);
+    assert.equal(readJ2w68MacroDescriptor(page.selector, page.candidateFullBytes)?.allStepCount, count);
   }
   assert.equal(hid.selectedPage, 0x04);
   assert.deepEqual(hid.sends.filter(frame => frame[0] !== 4).map(frame => frame.slice(0, 3)), [[8, 0, 2], [8, 0, 4], [8, 0, 0x13]]);
   assert.equal(hid.listeners, 0);
 });
 
-test('withholds macro descriptor count for an unmeasured fragment shape', async () => {
+test('reads only mode-1 counts across the complete descriptor, without wrapping the sum', () => {
+  const bytes = new Uint8Array(4812).subarray(2, 4810);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  view.setUint16(4, 0xffff, true);
+  bytes[8] = 1;
+  view.setUint16(28, 0xffff, true);
+  bytes[72] = 2;
+  view.setUint16(92, 0xffff, true); // Different assignment mode.
+  bytes[4744] = 1; // Last record, beyond the 3,208-byte advertised projection.
+  view.setUint16(4764, 2, true);
+  assert.deepEqual(readJ2w68MacroDescriptor(0x13, bytes), {
+    allStepCount: 0xffff,
+    recordStepTotal: 0x10001,
+    records: [{ recordIndex: 0, stepCount: 0xffff }, { recordIndex: 74, stepCount: 2 }],
+  });
+  assert.equal(readJ2w68MacroDescriptor(0x13, bytes.subarray(0, 3208)), null);
+});
+
+test('withholds macro descriptor diagnostics for an unmeasured fragment shape', async () => {
   const hid = new Hid(false, 401, 9);
   hid.pages.get(0x04).set([0x02, 0x01], 4);
   const page = await readJ2w68PageOnOpenHidDevice(hid, 0x04);
   assert.deepEqual(page.bytes.slice(4, 6), Uint8Array.of(0x02, 0x01));
-  assert.equal(readJ2w68MacroDescriptorCount(page.selector, page.candidateFullBytes), null);
-  assert.equal(readJ2w68MacroDescriptorCount(0x06, new Uint8Array(4808)), null);
+  assert.equal(readJ2w68MacroDescriptor(page.selector, page.candidateFullBytes), null);
+  assert.equal(readJ2w68MacroDescriptor(0x06, new Uint8Array(4808)), null);
 });
 
 test('does not mistake stale target bytes for an advanced Programming assignment', () => {
@@ -169,7 +189,7 @@ test('does not mistake stale target bytes for an advanced Programming assignment
 });
 
 test('selects layer 3 by default and confirms the remap pair after re-reading its page', async () => {
-  const hid = new Hid(true);
+  const hid = new Hid(true, 401, 8);
   hid.selectedPage = 0x02;
   hid.page[225] = 1;
   hid.page[226] = 5;
@@ -182,7 +202,7 @@ test('selects layer 3 by default and confirms the remap pair after re-reading it
   assert.deepEqual(settingsFrames(hid).map(frame => frame[1]), [0xe1, 0x03, 0xe2]);
   assert.equal(hid.pages.get(0x02)[225], 0);
   assert.deepEqual(hid.sends.filter(frame => frame[0] !== 4).map(frame => frame.slice(0, 3)), [
-    [8, 0, 1], [8, 2, 5], [8, 0, 1], [8, 0, 0x13], [8, 0xe1, 0], [8, 3, 1], [8, 0xe2, 0], [8, 0, 0x13],
+    [8, 0, 0x13], [8, 0, 1], [8, 2, 5], [8, 0, 1], [8, 0, 0x13], [8, 0xe1, 0], [8, 3, 1], [8, 0xe2, 0], [8, 0, 0x13],
   ]);
   assert.equal(hid.listeners, 0);
 });
@@ -195,11 +215,11 @@ test('blocks a Programming selector on mismatched or incomplete DEV_INIT before 
     ['unprojected settings byte', hid => { hid.config[6] ^= 1; }],
     ['unrecognized page shape', hid => { hid.configAdvertisedBytes = 3; }],
   ]) {
-    const hid = new Hid(true);
+    const hid = new Hid(true, 401, 8);
     alter(hid);
     await assert.rejects(remapJ2w68BindingOnOpenHidDevice(hid, { keyIndex: 5, row: 3, column: 7, mode: 1 }),
       /require the complete measured active-M1 device configuration; no selector or edit was sent/, name);
-    assert.deepEqual(hid.sends.filter(frame => frame[0] !== 4).map(frame => frame.slice(0, 3)), [[8, 0, 1]], name);
+    assert.deepEqual(hid.sends.filter(frame => frame[0] !== 4).map(frame => frame.slice(0, 3)), [[8, 0, 0x13], [8, 0, 1]], name);
     assert.equal(hid.listeners, 0, name);
   }
 });
@@ -210,19 +230,19 @@ test('stops without a Programming edit or retry when selector state is unconfirm
     ['magnetic drift', hid => { hid.selectorSideEffect = [11, 2]; }],
     ['unprojected settings drift', hid => { hid.selectorSideEffect = [6, 0]; }],
   ]) {
-    const hid = new Hid(true);
+    const hid = new Hid(true, 401, 8);
     hid.selectedPage = 0x02;
     alter(hid);
     await assert.rejects(remapJ2w68BindingOnOpenHidDevice(hid, { keyIndex: 5, row: 3, column: 7, mode: 1 }),
       /Programming selection was not confirmed.*no edit or restoration was sent/, name);
     assert.deepEqual(hid.sends.filter(frame => frame[0] !== 4).map(frame => frame.slice(0, 3)),
-      [[8, 0, 1], [8, 2, 5], [8, 0, 1]], name);
+      [[8, 0, 0x13], [8, 0, 1], [8, 2, 5], [8, 0, 1]], name);
     assert.equal(hid.listeners, 0, name);
   }
 });
 
 test('reports an unconfirmed write when page content did not change', async () => {
-  const hid = new Hid(false);
+  const hid = new Hid(false, 401, 8);
   hid.page[225] = 1;
   hid.page[226] = 5;
   const result = await remapJ2w68BindingOnOpenHidDevice(hid,
@@ -235,7 +255,7 @@ test('reports an unconfirmed write when page content did not change', async () =
 });
 
 test('does not confirm a token-only remap change or send a second record', async () => {
-  const hid = new Hid(true);
+  const hid = new Hid(true, 401, 8);
   hid.rewriteToken = true;
   hid.page.set([3, 7], 225);
   const result = await remapJ2w68BindingOnOpenHidDevice(hid,
@@ -248,7 +268,7 @@ test('does not confirm a token-only remap change or send a second record', async
 });
 
 test('rejects a matching remap pair with an unrelated change without replaying any bytes', async () => {
-  const hid = new Hid(true);
+  const hid = new Hid(true, 401, 8);
   hid.rewriteToken = true;
   hid.remapSideEffect = [17, 0x7f];
   hid.page.set([1, 5], 225);
@@ -508,7 +528,7 @@ test('encodes one bare layer frame per layer and maps it to that layer page', ()
 });
 
 test('selects the layer first and verifies the write on that layer page', async () => {
-  const hid = new Hid(true);
+  const hid = new Hid(true, 401, 8);
   hid.page[225] = 1;
   hid.page[226] = 5;
   const result = await remapJ2w68BindingOnOpenHidDevice(hid,
@@ -524,7 +544,7 @@ test('selects the layer first and verifies the write on that layer page', async 
 });
 
 test('reports a column-only mismatch on the selected layer without a second write', async () => {
-  const hid = new Hid(true);
+  const hid = new Hid(true, 401, 8);
   hid.columnDrift = 1;
   const layerTwo = hid.pages.get(0x04);
   layerTwo.set([3, 5], 225);
@@ -547,10 +567,35 @@ test('rejects unmapped remap slots before sending any reports', async () => {
   assert.deepEqual(hid.sends, []);
 });
 
+test('protects stored assignments and stale macro steps from ordinary remaps', async () => {
+  for (const [selector, layer, mode, steps] of [[2, 1, 1, 4], [4, 2, 0, 4], [19, 3, 3, 0]]) {
+    const hid = new Hid(true, 401, 8);
+    const bytes = hid.pages.get(selector);
+    bytes[220] = mode;
+    bytes[232] = steps;
+    bytes.set([1, 5], 225);
+    const page = await readJ2w68PageOnOpenHidDevice(hid, selector);
+    assert.equal(readProgrammingBindings(page)[0].kind, mode === 3 ? 'fn' : 'unknown');
+    await assert.rejects(remapJ2w68BindingOnOpenHidDevice(hid,
+      { keyIndex: 5, row: 3, column: 7, mode: 1 }, undefined, { layer }), /ordinary binding without stored steps/);
+    assert.ok(hid.sends.every(frame => frame[0] === 4 || frame[0] === 8 && frame[1] === 0));
+    assert.equal(hid.listeners, 0);
+  }
+});
+
+test('stops before the assignment if layer selection changed the Programming page', async () => {
+  const hid = new Hid(true, 401, 8);
+  hid.selectorPageSideEffect = page => { page[91] ^= 1; };
+  await assert.rejects(remapJ2w68BindingOnOpenHidDevice(hid,
+    { keyIndex: 5, row: 3, column: 7, mode: 1 }, undefined, { layer: 2 }), /page changed during layer selection/);
+  assert.deepEqual(settingsFrames(hid), []);
+  assert.equal(hid.listeners, 0);
+});
+
 test('does not send a remap record when the baseline page lacks the target pair', async () => {
   const hid = new Hid(true, 20);
   await assert.rejects(remapJ2w68BindingOnOpenHidDevice(hid,
-    { keyIndex: 6, row: 3, column: 7, mode: 1 }, undefined, { layer: 1 }), /Remap page is too short/);
+    { keyIndex: 6, row: 3, column: 7, mode: 1 }, undefined, { layer: 1 }), /requires a complete Programming page/);
   assert.deepEqual(settingsFrames(hid), []);
   assert.equal(hid.listeners, 0);
 });

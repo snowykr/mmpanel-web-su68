@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { activateOwnedSu68MagneticBank, applyOwnedSu68Edit, applyOwnedSu68MagneticBatch, applyOwnedSu68M2SpaceHead, invalidateOwnedSu68FpsSpeedPage, isBoundFpsSpeedDevice, isBoundLightingDevice, isSu68SnapshotRestored, m2SpaceHeadTarget, readOwnedSu68Info, readOwnedSu68Page, readOwnedSu68PageCrcs, readOwnedSu68Session, remapOwnedSu68Binding, setOwnedSu68Dks, setOwnedSu68Light, setOwnedSu68Mode, setOwnedSu68Type, Su68BatchEditError, Su68RecoveryRequiredError, writeOwnedSu68BacklightBrightness, writeOwnedSu68FpsSpeed, writeOwnedSu68LightingZone,
+import { activateOwnedSu68MagneticBank, applyOwnedSu68Edit, applyOwnedSu68MagneticBatch, applyOwnedSu68M2SpaceHead, invalidateOwnedSu68FpsSpeedPage, isBoundFpsSpeedDevice, isBoundLightingDevice, isSu68SnapshotRestored, m2SpaceHeadTarget, readOwnedSu68Info, readOwnedSu68Layer1Macro, readOwnedSu68Page, readOwnedSu68PageCrcs, readOwnedSu68Session, remapOwnedSu68Binding, setOwnedSu68Dks, setOwnedSu68Light, setOwnedSu68Mode, setOwnedSu68Type, Su68BatchEditError, Su68RecoveryRequiredError, writeOwnedSu68BacklightBrightness, writeOwnedSu68FpsSpeed, writeOwnedSu68LightingZone,
   type LiveHid, type LivePage, type LiveSnapshot, type M2SpaceHeadTarget, type MagneticRecord, type Su68BatchChange } from './liveReadSession';
 import { lightPageSelector, lightingZonePageSelector, lightingZones, layerPage, readBacklightBrightness, readCounterStrakeMode, readFpsSpeed, readLightingZoneStates, readProgrammingBindings, type BacklightBrightness, type CounterStrakeMode, type FpsSpeed, type J2w68Layer, type LightingZone } from '../../tools/encode_j2w68_remap';
-import { readJ2w68MacroDescriptorCount } from '../../tools/decode_j2w68';
+import { j2w68ComboPageSelector, readJ2w68ComboBaseline, readJ2w68DeviceConfig, readJ2w68MacroDescriptor } from '../../tools/decode_j2w68';
 import type { J2w68Bank } from '../../tools/read_j2w68';
 
 const traceLimit = 120;
@@ -22,8 +22,11 @@ export type LivePageSummary = {
   candidateBytes: number | null;
   mode: CounterStrakeMode | 'unknown' | null;
   bindings: ReturnType<typeof readProgrammingBindings>;
-  descriptorAllStepCount: number | null;
-  deviceLayers?: { programming: number; magnetic: number };
+  macroDescriptor: ReturnType<typeof readJ2w68MacroDescriptor>;
+  macro?: Awaited<ReturnType<typeof readOwnedSu68Layer1Macro>>['macro'];
+  combo: ReturnType<typeof readJ2w68ComboBaseline>;
+  deviceConfig?: ReturnType<typeof readJ2w68DeviceConfig>;
+  wirelessAirRate?: number;
 };
 
 type BatchResult = Su68BatchChange & { applied: number; skipped: number; failure: Su68BatchEditError | null };
@@ -352,7 +355,7 @@ export function useLiveRead() {
       }
     } finally { active.current = null; }
   }
-  async function readPage(selector: number) {
+  async function readPage(selector: number, readMacro = false) {
     if (active.current) return;
     setPage(null);
     const controller = new AbortController();
@@ -363,16 +366,20 @@ export function useLiveRead() {
     const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
     try {
       if (!hid) throw new Error('Use desktop Chromium on HTTPS or localhost.');
-      const result = await readOwnedSu68Page(hid, controller.signal, selector, snapshot ?? undefined, { trace: record });
+      const options = { trace: record };
+      const { page: result, macro } = readMacro
+        ? await readOwnedSu68Layer1Macro(hid, controller.signal, snapshot ?? undefined, options)
+        : { page: await readOwnedSu68Page(hid, controller.signal, selector, snapshot ?? undefined, options), macro: undefined };
       controller.signal.throwIfAborted();
       if (mounted.current) {
         setPage({ selector: result.selector, fragments: result.fragments, bytes: result.bytes.length,
           candidateBytes: result.candidateFullBytes?.length ?? null,
           head: Array.from(result.bytes.slice(0, 32), value => value.toString(16).padStart(2, '0')).join(' '),
           mode: readCounterStrakeMode(result.selector, result.bytes), bindings: readProgrammingBindings(result),
-          descriptorAllStepCount: readJ2w68MacroDescriptorCount(result.selector, result.candidateFullBytes),
-          deviceLayers: result.selector === 0x01 && result.candidateFullBytes?.length === 14
-            ? { programming: result.candidateFullBytes[2], magnetic: result.candidateFullBytes[11] } : undefined });
+          macroDescriptor: readJ2w68MacroDescriptor(result.selector, result.candidateFullBytes), macro,
+          combo: result.selector === j2w68ComboPageSelector ? readJ2w68ComboBaseline(result.candidateFullBytes) : null,
+          deviceConfig: result.selector === 0x01 ? readJ2w68DeviceConfig(result.candidateFullBytes) : undefined,
+          wirelessAirRate: result.selector === 0x0f ? result.candidateFullBytes?.[0] : undefined });
         if (result.selector === lightingZonePageSelector) setLightingReadback({ page: result });
         if (result.selector === lightPageSelector) {
           if (recoveryRef.current) invalidateOwnedSu68FpsSpeedPage(hid);
@@ -635,5 +642,5 @@ export function useLiveRead() {
   };
   return { status, error, snapshot, batch: batchSummary, m2SpaceHead, bank, setBank, firmware, pageCrcs, page, remap, lighting, fpsSpeed, trace, recoveryBaseline: recovery?.baseline ?? null,
     restorePosition: canRestore && previous ? { row: previous.record.row, column: previous.record.column } : null,
-    onRead: read, onActivateMagneticBank: activateMagneticBank, onReadInfo: readInfo, onReadPageCrcs: readPageCrcs, onReadPage: readPage, onReadLightingZones: readLightingZones, onWriteRemap: writeRemap, onWriteLight: writeLight, onWriteFpsSpeed: writeFpsSpeed, onWriteLightingZone: writeLightingZone, onWriteBacklightBrightness: writeBacklightBrightness, onWriteDks: writeDks, onWriteMode: writeMode, onWriteType: writeType, onDisconnect: disconnect, onApply, onRestore, canRestore, onApplyMagneticBatch: applyMagneticBatch, onWriteM2SpaceHead: writeM2SpaceHead };
+    onRead: read, onActivateMagneticBank: activateMagneticBank, onReadInfo: readInfo, onReadPageCrcs: readPageCrcs, onReadPage: readPage, onReadLayer1Macro: () => readPage(0x02, true), onReadLightingZones: readLightingZones, onWriteRemap: writeRemap, onWriteLight: writeLight, onWriteFpsSpeed: writeFpsSpeed, onWriteLightingZone: writeLightingZone, onWriteBacklightBrightness: writeBacklightBrightness, onWriteDks: writeDks, onWriteMode: writeMode, onWriteType: writeType, onDisconnect: disconnect, onApply, onRestore, canRestore, onApplyMagneticBatch: applyMagneticBatch, onWriteM2SpaceHead: writeM2SpaceHead };
 }

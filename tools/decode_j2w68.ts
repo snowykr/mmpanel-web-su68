@@ -1,5 +1,8 @@
 // Pure protocol codec: this module does not open devices or send reports.
 const reportId = 0x04;
+const rows = 5;
+const columns = 15;
+const fragmentBytes = 12;
 const inputMask = Uint8Array.of(
   0x6a, 0x6d, 0x64, 0x66, 0x3f, 0x2e, 0xf0, 0x43, 0x0a, 0x41,
   0xea, 0x8f, 0x2b, 0xfc, 0xe0, 0xe7, 0xd5, 0x52, 0x7b, 0xa5,
@@ -81,16 +84,102 @@ export function encodeJ2w68PageCrcRead(opcode: J2w68PageCrcOpcode) {
   return frameJ2w68Output(Uint8Array.of(0x08, 0, opcode));
 }
 
-export const j2w68ProgrammingPageSelectors = [0x02, 0x04, 0x13] as const;
-export const j2w68ProgrammingPageProfile = { fragments: 401, advertised: 8 } as const;
+// Pinned dev_cfg_t layout. These are raw reported fields, not evidence of
+// functional effects, delay units or permission to rewrite the aggregate page.
+export function readJ2w68DeviceConfig(candidate: Uint8Array | null) {
+  if (candidate?.length !== 14) return null;
+  return {
+    programming: candidate[2],
+    windowsKeyLock: candidate[5],
+    wirelessSleep: candidate[6],
+    sleepDelay: candidate[7],
+    fastSleep: candidate[8],
+    fastSleepDelay: candidate[9],
+    magnetic: candidate[11],
+    fpsEnhance: candidate[12],
+  };
+}
 
-// HidRcvProc reads an aggregate LE16 count from logical bytes 12–13 of
-// the first reply. The caller must reconstruct the full measured page before
-// presenting it. This count is neither a sequence read nor a playback result.
-export function readJ2w68MacroDescriptorCount(selector: number, candidate: Uint8Array | null): number | null {
+export const j2w68AuxiliaryLightingPageProfiles = {
+  0x07: { fragments: 63, advertised: 6 }, // MixTop
+  0x08: { fragments: 51, advertised: 12 }, // MixEnter
+  0x09: { fragments: 9, advertised: 10 }, // MixCircle
+} as const;
+
+export const j2w68WirelessConfigPageProfile = { fragments: 1, advertised: 5 } as const;
+
+export const j2w68ComboPageSelector = 0x0d;
+export const j2w68ComboPageProfile = { fragments: 19, advertised: 4, records: 10, recordBytes: 22 } as const;
+
+// Pinned combo_key_t host layout. The empty sentinel is known; nonempty
+// coordinates and the flags' runtime effects have not been verified.
+export function readJ2w68ComboBaseline(candidate: Uint8Array | null) {
+  const { records, recordBytes } = j2w68ComboPageProfile;
+  if (candidate?.length !== records * recordBytes) return null;
+  const unrecognized: number[] = [];
+  for (let slot = 0; slot < records; slot++) {
+    const offset = slot * recordBytes;
+    if (candidate[offset] !== 1 || candidate[offset + 1] !== 0 ||
+        !candidate.subarray(offset + 2, offset + recordBytes).every(byte => byte === 0xff)) {
+      unrecognized.push(slot + 1);
+    }
+  }
+  return { records, unrecognized };
+}
+
+export const j2w68ProgrammingPageSelectors = [0x02, 0x04, 0x13] as const;
+export const j2w68ProgrammingPageProfile = { fragments: 401, advertised: 8, headerBytes: 8, recordBytes: 64 } as const;
+
+// The caller must supply the full measured page, not the advertised projection.
+// These counts follow the pinned HidRcvProc host layout; neither proves stored
+// sequence data, even when they agree.
+export function readJ2w68MacroDescriptor(selector: number, candidate: Uint8Array | null) {
+  const { fragments, advertised, headerBytes, recordBytes } = j2w68ProgrammingPageProfile;
   if (!(j2w68ProgrammingPageSelectors as readonly number[]).includes(selector) ||
-      candidate?.length !== (j2w68ProgrammingPageProfile.fragments - 1) * 12 + j2w68ProgrammingPageProfile.advertised) return null;
-  return candidate[4] | (candidate[5] << 8);
+      candidate?.length !== (fragments - 1) * fragmentBytes + advertised) return null;
+  const view = new DataView(candidate.buffer, candidate.byteOffset, candidate.byteLength);
+  const allStepCount = view.getUint16(4, true);
+  const records: Array<{ recordIndex: number; stepCount: number }> = [];
+  let recordStepTotal = 0;
+  for (let recordIndex = 0; recordIndex < rows * columns; recordIndex++) {
+    const offset = headerBytes + recordIndex * recordBytes;
+    if (view.getUint8(offset) !== 1) continue;
+    const stepCount = view.getUint16(offset + 20, true);
+    recordStepTotal += stepCount;
+    records.push({ recordIndex, stepCount });
+  }
+  return { allStepCount, recordStepTotal, records };
+}
+
+export const j2w68MacroSequenceBytesPerStep = 7;
+
+// Two full payloads matched the paired descriptor in both bad hardware reads.
+export function echoesJ2w68MacroDescriptor(sequence: Uint8Array, descriptor: Uint8Array) {
+  const length = 2 * fragmentBytes;
+  return sequence.length >= length && descriptor.length >= length &&
+    sequence.subarray(0, length).every((byte, index) => byte === descriptor[index]);
+}
+
+// Pinned HidRcvProc (0x0600623b): each eligible record consumes six field arrays.
+// Preserve raw fields; callers decide which shapes and values are verified.
+export function decodeJ2w68MacroSteps(
+  sequence: Uint8Array, { allStepCount, recordStepTotal, records }: NonNullable<ReturnType<typeof readJ2w68MacroDescriptor>>,
+) {
+  if (allStepCount !== recordStepTotal || sequence.length !== allStepCount * j2w68MacroSequenceBytesPerStep) return null;
+  const view = new DataView(sequence.buffer, sequence.byteOffset, sequence.byteLength);
+  let base = 0;
+  return records.map(({ recordIndex, stepCount }) => {
+    const steps = Array.from({ length: stepCount }, (_, i) => ({
+      interval: view.getUint16(base + 2 * i, true),
+      type: sequence[base + 2 * stepCount + i],
+      keyColumn: sequence[base + 3 * stepCount + i],
+      keyRow: sequence[base + 4 * stepCount + i],
+      mouseButton: sequence[base + 5 * stepCount + i],
+      status: sequence[base + 6 * stepCount + i],
+    }));
+    base += j2w68MacroSequenceBytesPerStep * stepCount;
+    return { recordIndex, steps };
+  });
 }
 
 // Selectors that are write, save, commit, reset, or end markers. They are never
@@ -145,11 +234,8 @@ export function encodeJ2w68Hand(randomTail: Uint8Array) {
   return { reportId, data: outputMask.map((mask, i) => mask ^ (i === 0 ? 0x04 : randomTail[i - 1])) };
 }
 
-const rows = 5;
-const columns = 15;
 export const j2w68MagneticRecordBytes = 14;
 const snapshotBytes = rows * columns * j2w68MagneticRecordBytes;
-const fragmentBytes = 12;
 export const j2w68BankFragmentCount = Math.ceil(snapshotBytes / fragmentBytes);
 // Firmware 1.5.7 advertises 8 bytes on every bank fragment. Nonfinal
 // fragments still hold 12 data bytes; the last eight include a two-byte trailer.
