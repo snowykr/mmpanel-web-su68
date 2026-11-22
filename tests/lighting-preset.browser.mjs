@@ -105,7 +105,12 @@ async function verifyLighting(page, url, scenario) {
         select.dispatchEvent(new Event('change', { bubbles: true }));
         (await button('Apply preset')).click();
       } else {
+        const warning = await poll('physical lighting note', () => [...document.querySelectorAll('p')].find(p =>
+          p.getClientRects().length > 0 && p.textContent.includes('Back Light off also darkened the underglow even though Under Light still read ON.')));
+        if (!warning.textContent.includes('not a measurement of the LEDs')) throw Error('Physical lighting note implies an LED measurement');
         (await button('Read lighting zones')).click();
+        await poll('reported zone flags', () => [...document.querySelectorAll('[role="status"]')].find(p =>
+          p.textContent.startsWith('Reported switches: ') && p.textContent.includes('Under Light ON')));
         (await button('Set backlight brightness to 216')).click();
       }
       const outcome = mock.scenario.startsWith('preset') ? 'Backlight preset 22' : 'Backlight brightness is 216';

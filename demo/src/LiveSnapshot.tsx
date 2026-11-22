@@ -244,7 +244,7 @@ const capabilityRows = [
   ['Counter-strafe', 'Off, WASD DKS and SNAP; checks known markers on the layer 3 page'],
   ['Backlight presets', 'captured frames only when stored target parameters match; confirmation requires only the index to change on page 0x06'],
   ['FPS speed', 'stock values 10000 and 10426 only; requires the exact active FPS and all-on brightness-255 preimages'],
-  ['Lighting zones', `read the 16 stock switch combinations at brightness 255 on page 0x${lightingZonePageSelector.toString(16)} and toggle one switch per write; physical LED output is unverified`],
+  ['Lighting zones', `read the 16 stock switch combinations at brightness 255 on page 0x${lightingZonePageSelector.toString(16)} and toggle one reported switch per write; physical lighting can change together`],
   ['Backlight brightness', 'raw 216 or 255 only, on exact page 0x11 readback with all four zones on'],
   ['Macros, Combo, custom SOCD, Tap Hold, OKS, polling rate, NKRO, key locks', 'no device controls in this build'],
   ['Firmware update, bootloader, factory reset, calibration start', 'excluded by the safety gates'],
@@ -688,7 +688,8 @@ export function LiveSnapshot({
                 onClick={() => onWriteLightingZone(zone, !enabled)}>{enabled ? 'Turn off' : 'Turn on'} {label}</button>{" "}
             </span>
           ))}
-          (use Read lighting zones first. Each zone write toggles one switch from a recognized stock combination at raw brightness 255. Physical LED output is unverified.)
+          (use Read lighting zones first. Each write changes one switch setting at raw brightness 255.)
+          <p>These are switch settings, not a measurement of the LEDs. On the tested SU68, turning Back Light off also darkened the underglow even though Under Light still read ON.</p>
         </div>
         <div className="muted">
           <span>Backlight brightness (raw)</span>{" "}
@@ -697,6 +698,7 @@ export function LiveSnapshot({
           (all four zones must be on; no custom values)
         </div>
         {lighting && <p className="muted" role="status">
+          {lightingZoneEntries && 'Reported switches: '}
           {lightingZoneEntries?.map(({ zone, enabled, label }) => (
             <span key={zone}>{label}{" "}
               <code className="count">{enabled ? 'ON' : 'OFF'}</code>{' · '}
@@ -705,7 +707,7 @@ export function LiveSnapshot({
           <span>{lighting.note ?? (lighting.brightness !== null
             ? `Backlight brightness: ${lighting.brightness} (raw).`
             : lighting.states === null ? 'Page 0x11 did not return a recognized stock lighting preimage; writes are disabled.' : null)}</span>
-          {lighting.brightness === 216 && ' All four zones are on. Restore brightness to 255 before changing a zone.'}
+          {lighting.brightness === 216 && ' All four switch settings read ON. Restore brightness to 255 before changing a zone.'}
         </p>}
         <div className="muted">
           <span>DKS record {advancedAssignmentKeyIndex} (layer 3)</span>{" "}
