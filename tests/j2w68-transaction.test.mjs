@@ -5,7 +5,7 @@ import { createFakeSu68 } from './fixtures/fake-su68-hid.mjs';
 import { j2w68Crc32 } from '../tools/j2w68_expect.ts';
 import {
   J2w68FirmwareError, J2w68StaleError, readJ2w68ImagesOnOpenHidDevice, runJ2w68MagBatchOnOpenHidDevice, runJ2w68SaveOnOpenHidDevice,
-  runJ2w68WriteOnOpenHidDevice,
+  runJ2w68WriteOnOpenHidDevice, runJ2w68WritesOnOpenHidDevice,
 } from '../tools/j2w68_transaction.ts';
 
 const unhex = text => Uint8Array.from(Buffer.from(text, 'hex'));
@@ -581,3 +581,85 @@ function diffOffsets(a, b) {
   for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) out.push(i);
   return out;
 }
+
+test('step runner: a magnetic write then a DEV write are both applied; only each step\'s images are compared', async () => {
+  const fake = await device();
+  const results = await runJ2w68WritesOnOpenHidDevice(fake.device, [
+    { request: { kind: 'mag', bank: 0, row: 0, col: 0, patch: { fixDownValue: 150 } }, base: unhex(bases.magBank) },
+    { request: { kind: 'dev', field: 'isWinLock', value: 1 }, base: scene => scene.images.dev },
+  ], { signal: AbortSignal.timeout(30_000), ...fast });
+  assert.deepEqual(results.map(r => [r.outcome, r.framesSent, r.problems]), [['applied', 1, []], ['applied', 1, []]]);
+  assert.deepEqual(Object.keys(results[1].before.images), ['dev'], 'the DEV step reuses only DEV_INIT from the readback');
+  assert.equal(fake.pages[0x01][5], 1);
+});
+
+test('firmware gate also covers AirRate, a Programming save, the 08 f2 save and the step runner', async () => {
+  const fake = createFakeSu68({ firmware: [1, 5, 6], pages: {
+    0x01: bases.devInit, 0x02: programming(programmingTokens['02']), 0x0f: bases.g24, 0x11: bases.lightCfg, 0x06: bases.mb,
+  } });
+  await fake.device.open();
+  await assert.rejects(write(fake, { kind: 'g24', speed: 4 }, unhex(bases.g24)), J2w68FirmwareError);
+  await assert.rejects(save(fake, { kind: 'key', layer: 0 }, { p1: programming(programmingTokens['02']) }), J2w68FirmwareError);
+  await assert.rejects(save(fake, { kind: 'driver' }, { ...driverBase(), mc: new Uint8Array(106) }), J2w68FirmwareError);
+  await assert.rejects(runJ2w68WritesOnOpenHidDevice(fake.device, [
+    { request: { kind: 'dev', field: 'keyLayer', value: 2 }, base: unhex(bases.devInit) },
+    { request: { kind: 'counter-strafe', mode: 'wasdDks' }, base: programming(programmingTokens['13']) },
+  ], { signal: AbortSignal.timeout(30_000), ...fast }), J2w68FirmwareError);
+  assert.deepEqual(fake.log.writes, []);
+});
+
+test('a KEY save waits out the measured 615 ms SAVE_END with the production default timeout', async () => {
+  const fake = await device({}, { hardwareTimings: true });
+  const page = programming(programmingTokens['02']);
+  const started = Date.now();
+  const result = await runJ2w68SaveOnOpenHidDevice(fake.device, { kind: 'key', layer: 0 }, { p1: page }, { signal: AbortSignal.timeout(30_000) });
+  assert.equal(result.outcome, 'saved');
+  assert.equal(result.saveEnd, true);
+  assert.ok(Date.now() - started >= 600);
+});
+
+// claude-t-counter-20261122t213636z (digest section 22): mode bytes of W, A, S, D
+// after each command from each consistent state, measured natively on layer 3.
+const counterStrafeMatrix = {
+  '0000': { off: '0000', wasdDks: '4444', snap: '0505' },
+  '4444': { off: '0000', wasdDks: '4444', snap: '4545' },
+  '0505': { off: '0000', wasdDks: '4444', snap: '0505' },
+  '4545': { off: '0000', wasdDks: '4444', snap: '4545' },
+};
+const wasdOffsets = [1096, 1992, 2056, 2120];
+const commandMode = { 0x0a: 'off', 0x09: 'wasdDks', 0x0b: 'snap' };
+const markersOf = page => wasdOffsets.map(o => page[o]).join('');
+function matrixDrivenWrites(logical, f) {
+  if (logical[1] !== 0x03 || !(logical[2] in commandMode)) return undefined;
+  const page = f.pages[0x13];
+  const next = counterStrafeMatrix[markersOf(page)][commandMode[logical[2]]];
+  wasdOffsets.forEach((o, i) => { page[o] = Number(next[i]); });
+  return [f.status([1, 0xc8], [8, 0xff], [12, 0xff], [14, 0xff])];
+}
+
+test('counter-strafe: all twelve measured transitions, against a keyboard driven by the measured matrix', async () => {
+  for (const [state, row] of Object.entries(counterStrafeMatrix)) {
+    for (const [mode, after] of Object.entries(row)) {
+      const page = programming(programmingTokens['13']);
+      wasdOffsets.forEach((o, i) => { page[o] = Number(state[i]); });
+      const fake = await device({ dev: devWith(2, 2), 0x13: page }, { onWrite: matrixDrivenWrites });
+      const result = await write(fake, { kind: 'counter-strafe', mode }, page);
+      const label = `${state} -> ${mode}`;
+      if (after === state) {
+        assert.equal(result.outcome, 'unchanged', label);
+        assert.deepEqual(fake.log.writes, [], label);
+      } else {
+        assert.equal(result.outcome, 'applied', label);
+        assert.equal(markersOf(result.after.images.p3), after, label);
+      }
+    }
+  }
+});
+
+test('counter-strafe: a W/A/S/D record that is not its default record (apart from mode) is refused before sending', async () => {
+  const page = programming(programmingTokens['13']);
+  page[8 + 64 * (2 * 15 + 1) + 9] = 4; // A remapped: mod.key_row 3 -> 4
+  const fake = await device({ dev: devWith(2, 2), 0x13: page });
+  await assert.rejects(write(fake, { kind: 'counter-strafe', mode: 'wasdDks' }, page), /differs from its default record/);
+  assert.deepEqual(fake.log.writes, []);
+});

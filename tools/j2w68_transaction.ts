@@ -432,9 +432,8 @@ function planJ2w68Write(request: J2w68WriteRequest): Plan {
     case 'counter-strafe': {
       const frame = encodeJ2w68CounterStrafe(request.mode); // validates the mode before any I/O
       return {
-        // The measured status arrived about two seconds after the frame.
-        family: 'key', target: 'p3', reads: ['dev', 'p3'], receipt: 'key-receipt', receiptTimeoutMs: 6500,
-        persistence: 'ram', alwaysSend: false,
+        // Hardware: the `00 c8` receipt arrives about 1 ms after the frame.
+        family: 'key', target: 'p3', reads: ['dev', 'p3'], receipt: 'key-receipt', persistence: 'ram', alwaysSend: false,
         build(scene) {
           requireActiveLayer(scene, 2);
           return { frame, ...exact(expectJ2w68CounterStrafeAfter(image(scene, 'p3'), frame)) };
@@ -628,6 +627,15 @@ async function collectStatuses(
   return { statuses, unknown, seenStop };
 }
 
+function pickScene(scene: J2w68Scene, keys: readonly J2w68ImageKey[]): J2w68Scene {
+  const picked: J2w68Scene = { images: {}, bankTokens: {}, firmware: scene.firmware };
+  for (const key of keys) {
+    if (scene.images[key]) picked.images[key] = scene.images[key];
+    if (isBankKey(key) && scene.bankTokens[key] !== undefined) picked.bankTokens[key] = scene.bankTokens[key];
+  }
+  return picked;
+}
+
 function assertBase(scene: J2w68Scene, base: Uint8Array | undefined, key: J2w68ImageKey) {
   if (!(base instanceof Uint8Array)) throw new RangeError(`A shown ${key} image is required as the base.`);
   if (!sameBytes(image(scene, key), base)) throw new J2w68StaleError(`The keyboard's ${key} image no longer matches the image shown.`);
@@ -643,7 +651,8 @@ export async function runJ2w68Write(
   const fresh = options.fresh;
   if (fresh && plan.reads.every(key => fresh.images[key])) {
     if (fresh.firmware !== J2W68_VERIFIED_FIRMWARE) throw new J2w68FirmwareError(fresh.firmware);
-    before = fresh;
+    // Only the images this write reads are its preimage; the readback is compared with exactly those.
+    before = pickScene(fresh, plan.reads);
   } else {
     before = await preRead(channel, plan.reads, { signal, trace });
   }
@@ -824,8 +833,8 @@ export function runJ2w68SaveOnOpenHidDevice(
 }
 
 // Verified writes in order on one handle; each is its own transaction with its
-// own base. The readback of one is the fresh preimage of the next when it covers
-// the next one's images. Stops at the first result that is not 'applied' or
+// own base. The readback of one step (only that step's images) is the fresh
+// preimage of the next when it covers every image the next step reads. Stops at the first result that is not 'applied' or
 // 'unchanged'. Results are pushed into `results` as they complete, so a caller
 // keeps them even if the session fails afterwards.
 export async function runJ2w68WritesOnOpenHidDevice(
@@ -838,8 +847,7 @@ export async function runJ2w68WritesOnOpenHidDevice(
       const result = await runJ2w68Write(channel, request, typeof base === 'function' ? base(fresh) : base, { ...options, fresh });
       results.push(result);
       if (result.outcome !== 'applied' && result.outcome !== 'unchanged') break;
-      const scene = result.after ?? result.before;
-      fresh = fresh ? { ...scene, images: { ...fresh.images, ...scene.images }, bankTokens: { ...fresh.bankTokens, ...scene.bankTokens } } : scene;
+      fresh = result.after ?? result.before;
     }
     return results;
   });

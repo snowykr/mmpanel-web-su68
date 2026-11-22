@@ -230,11 +230,25 @@ export function expectJ2w68ProgrammingAfter(
   };
 }
 
-// Counter-strafe on page 0x13 (layer 3 active). WASD DKS and Off set key_t.mode
-// of W (1,2), A (2,1), S (2,2) and D (2,3) to 4 or 0; SNAP sets A and D to 5.
-// Measured only from consistent preimages: W = S in {0, 4} and A = D in {W, 5}.
+// Counter-strafe on page 0x13 (layer 3 active). All twelve transitions between
+// the four consistent states were measured (claude-t-counter-20261122t213636z):
+// OFF writes key_t.mode 0 to W (1,2), A (2,1), S (2,2) and D (2,3), WASD_ON
+// writes 4 to all four, SNAP_ON writes 5 to A and D only, and no other byte of
+// the page changes. The W/A/S/D records were otherwise at their default records,
+// so that is required here too.
 const counterStrafeKeys = { w: [1, 2], a: [2, 1], s: [2, 2], d: [2, 3] } as const;
 const modeAt = (row: number, col: number) => j2w68KeyRecordOffset(row, col) + J2W68_KEY_FIELD.mode;
+
+// True when the W/A/S/D records equal their default records apart from the mode
+// byte (macro words ignored), the only case the counter-strafe matrix covers.
+export function isJ2w68CounterStrafeBaseDefault(page: Uint8Array) {
+  requireImage(page, J2W68_IMAGE_BYTES.PROGRAMMING, 'Programming page');
+  return Object.values(counterStrafeKeys).every(([row, col]) => {
+    const record = recordWithoutWords(page, j2w68KeyRecordOffset(row, col));
+    record[J2W68_KEY_FIELD.mode] = 0;
+    return sameBytes(record, j2w68FactoryKeyRecord(row, col));
+  });
+}
 
 export function readJ2w68CounterStrafe(page: Uint8Array): 'off' | 'wasdDks' | 'snap' | 'mixed' | null {
   requireImage(page, J2W68_IMAGE_BYTES.PROGRAMMING, 'Programming page');
@@ -248,7 +262,10 @@ export function readJ2w68CounterStrafe(page: Uint8Array): 'off' | 'wasdDks' | 's
 
 export function expectJ2w68CounterStrafeAfter(page: Uint8Array, frame: J2w68Frame) {
   const logical = logicalOf(frame, J2W68_MASTER_CMD.KEY, 'KEY');
-  if (readJ2w68CounterStrafe(page) === null) throw new RangeError('The counter-strafe markers of this page were not measured');
+  if (readJ2w68CounterStrafe(page) === null) throw new RangeError('The counter-strafe markers of this page are not in a measured state');
+  if (!isJ2w68CounterStrafeBaseDefault(page)) {
+    throw new RangeError('The W, A, S or D record differs from its default record apart from the mode byte');
+  }
   const values: Record<number, [number, readonly (readonly [number, number])[]]> = {
     [J2W68_PROG_CMD.WASD_DKS_SNAP_SET_OFF]: [0, Object.values(counterStrafeKeys)],
     [J2W68_PROG_CMD.WASD_DKS_SET_ON]: [J2W68_KEY_MODE.DKS, Object.values(counterStrafeKeys)],
