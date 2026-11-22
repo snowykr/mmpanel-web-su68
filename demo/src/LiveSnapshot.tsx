@@ -638,9 +638,8 @@ export function LiveSnapshot({
             ? `Combo: all ${page.combo.records} slots match the empty stock state.`
             : `Combo slots ${page.combo.unrecognized.join(', ')} differ from the empty stock state. Their assignments are unverified.`}
           {' '}No settings were written.</p>}
-        {page?.mode != null && <p className="muted">Counter-strafe marker from the last page read:{" "}
-          <code className="count">{page.mode === 'off' ? 'off' : page.mode === 'snap' ? 'SNAP' : page.mode === 'wasdDks' ? 'WASD DKS' : 'unknown'}</code>{" "}
-          (page[{1328}]).</p>}
+        {page?.mode != null && <p className="muted">Counter-strafe markers from complete page 0x13:{" "}
+          <code className="count">{page.mode === 'off' ? 'off' : page.mode === 'snap' ? 'A/D SNAP' : page.mode === 'wasdDks' ? 'WASD DKS' : 'unknown'}</code>.</p>}
         {firmware && <p className="muted">Device firmware: <code className="count">{firmware}</code> (read-only query).</p>}
         <div className="muted">
           <span>Remap record</span>{" "}

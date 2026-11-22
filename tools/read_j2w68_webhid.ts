@@ -570,7 +570,7 @@ export async function writeJ2w68ModeOnOpenHidDevice(
   const result = readModeWrite(before, after.candidateFullBytes, mode);
   return {
     applied: result.applied, mode, changed: result.changed, expected: result.expected,
-    state: readCounterStrakeMode(after.selector, after.bytes), page: after.bytes,
+    state: readCounterStrakeMode(after.selector, after.candidateFullBytes), page: after.bytes,
   };
 }
 

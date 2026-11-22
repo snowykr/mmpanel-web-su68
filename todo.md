@@ -74,6 +74,7 @@ Status: **done** = implemented and verified on this sample for the stated scope;
 - [x] **Show the stored Normal color separately from EQ configuration.** A complete `0x06` read exposes the active preset, Normal RGB and raw custom flag, and six EQ configuration bytes without implying gain readback. The [5.4.1.0 archive](docs/PROTOCOL.md#four-named-lighting-zones) replayed in Studio at 1280 × 720; an incomplete follow-up cleared the display rather than retaining stale values.
 
 - [x] **Show raw macro toggles without widening the read.** The verified four-step Layer 1 read now displays raw roll, combo and delay fields from the complete descriptor. [Captured images](docs/PROTOCOL.md#saved-test-macro-descriptor-echo-on-reload) replayed successfully at 1280 × 720 with no settings writes.
+- [x] **Read all four layer-3 counter-strafe markers.** Studio no longer reports a mode from projected A alone. The [archive-backed Chromium check](docs/PROTOCOL.md#the-counter-strafe-modes-are-bare-selector-frames) displayed A/D SNAP for the captured page and unknown when only the unprojected D marker disagreed.
 
 ### Hardware acceptance gaps
 

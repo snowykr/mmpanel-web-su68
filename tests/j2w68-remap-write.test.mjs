@@ -503,18 +503,19 @@ test('rejects a matching SNAP marker pair with unrelated unprojected drift', asy
   assert.deepEqual(settingsFrames(hid).map(frame => frame[2]), [0x0b]);
 });
 
-test('reads the counter-strafe marker only from layer 3', () => {
-  const body = new Uint8Array(1400);
-  body[1328] = 0x05;
-  assert.equal(readCounterStrakeMode(0x13, body), 'snap');
-  body[1328] = 0x04;
-  assert.equal(readCounterStrakeMode(0x13, body), 'wasdDks');
-  body[1328] = 0x00;
+test('identifies counter-strafe only from consistent markers in a complete layer-3 image', () => {
+  const body = new Uint8Array(4808);
   assert.equal(readCounterStrakeMode(0x13, body), 'off');
-  body[1328] = 0x07;
-  assert.equal(readCounterStrakeMode(0x13, body), 'unknown');
-  assert.equal(readCounterStrakeMode(0x02, body), null, 'the second copy does not carry the mode');
-  assert.equal(readCounterStrakeMode(0x13, new Uint8Array(1328)), null, 'a short page cannot report a mode');
+  body[1992] = body[2120] = 5;
+  assert.equal(readCounterStrakeMode(0x13, body), 'snap');
+  body[1096] = body[2056] = 4;
+  assert.equal(readCounterStrakeMode(0x13, body), 'snap', 'A/D SNAP may leave W/S markers');
+  body[1992] = body[2120] = 4;
+  assert.equal(readCounterStrakeMode(0x13, body), 'wasdDks');
+  body[2120] = 0;
+  assert.equal(readCounterStrakeMode(0x13, body), 'unknown', 'the projected A marker alone cannot confirm D');
+  assert.equal(readCounterStrakeMode(0x02, body), null, 'a layer-1 marker does not identify the mode');
+  assert.equal(readCounterStrakeMode(0x13, new Uint8Array(3208)), null, 'the advertised projection is not a full page');
 });
 
 test('encodes an FN record as a type-3 command with its constant flag', () => {

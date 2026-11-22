@@ -385,7 +385,7 @@ export function useLiveRead() {
         setPage({ selector: result.selector, fragments: result.fragments, bytes: result.bytes.length,
           candidateBytes: result.candidateFullBytes?.length ?? null,
           head: Array.from(result.bytes.slice(0, 32), value => value.toString(16).padStart(2, '0')).join(' '),
-          mode: readCounterStrakeMode(result.selector, result.bytes), bindings: readProgrammingBindings(result),
+          mode: readCounterStrakeMode(result.selector, full), bindings: readProgrammingBindings(result),
           macroDescriptor: readJ2w68MacroDescriptor(result.selector, result.candidateFullBytes), macro,
           combo: result.selector === j2w68ComboPageSelector ? readJ2w68ComboBaseline(result.candidateFullBytes) : null,
           deviceConfig: result.selector === 0x01 ? readJ2w68DeviceConfig(result.candidateFullBytes) : undefined,

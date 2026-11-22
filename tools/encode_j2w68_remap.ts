@@ -175,18 +175,13 @@ export function readModeWrite(before: Uint8Array, after: Uint8Array, mode: Count
   return { applied, changed, expected };
 }
 
-// Decode the marker only on the page used by the layer-3 mode verifier.
-// Offset 1328 on layer 1 also changed during a macro write.
 export const modePageSelector = 0x13;
-export const modeOffset = 1328;
 
-export function readCounterStrakeMode(selector: number, body: Uint8Array): CounterStrakeMode | 'unknown' | null {
-  if (selector !== modePageSelector || body.length <= modeOffset) return null;
-  const value = body[modeOffset];
-  if (value === modeOffValue) return 'off';
-  if (value === wasdDksValue) return 'wasdDks';
-  if (value === snapOnValue) return 'snap';
-  return 'unknown';
+export function readCounterStrakeMode(selector: number, body: Uint8Array | null): CounterStrakeMode | 'unknown' | null {
+  if (selector !== modePageSelector || body?.length !== modePageBytes) return null;
+  if (!isCounterStrafePreimage(body)) return 'unknown';
+  const value = body[snapModeOffsets[0]];
+  return value === snapOnValue ? 'snap' : value === wasdDksValue ? 'wasdDks' : 'off';
 }
 
 export function encodeJ2w68DksSession(record: ReturnType<typeof frameJ2w68Output>) {
