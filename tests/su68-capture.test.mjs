@@ -817,6 +817,36 @@ test('checks late HAND failures and IRP overlaps against the original write brac
   }
 });
 
+test('retains measured magnetic cache token writes separately from banking, reads, and unknown formats', () => {
+  const m1 = Buffer.from('08c900f416c5da00000000000000000000000000', 'hex');
+  const m2Startup = Buffer.from('08ca0174de803b00000000000000000000000000', 'hex');
+  const m2 = Buffer.from('08ca00afff07ba00000000000000000000000000', 'hex');
+  const complete = (status = 0) => packet({ endpoint: 3, status });
+  const capture = inspectSu68Capture(pcap([
+    ...identity(), outFrame(m1), complete(), outFrame(m2Startup), complete(0xc0000011), outFrame(m2), complete(),
+    outFrame([8, 0xcb, 0, 1, 2, 3, 4]), complete(), outFrame([8, 0xca, 2, 1, 2, 3, 4]), complete(),
+    outFrame(Buffer.from(m1).fill(1, 19)), complete(),
+    packet({ endpoint: 3, address: 3, complete: false, data: report(m1, txMask) }),
+    packet({ data: report(m1, rxMask) }), pageRequest(0xc9),
+  ]));
+  assert.deepEqual(capture.magneticCacheTokenWrites, [
+    { frame: 3, command: 0xc9, tag: 0, tokenHex: 'f416c5da', logicalHex: m1.toString('hex'), outputCompletion: { frame: 4, status: 0 } },
+    { frame: 5, command: 0xca, tag: 1, tokenHex: '74de803b', logicalHex: m2Startup.toString('hex'), outputCompletion: { frame: 6, status: 0xc0000011 } },
+    { frame: 7, command: 0xca, tag: 0, tokenHex: 'afff07ba', logicalHex: m2.toString('hex'), outputCompletion: { frame: 8, status: 0 } },
+  ]);
+  assert.deepEqual(capture.magneticWrites, []);
+  assert.deepEqual(capture.magneticReadbacks, []);
+});
+
+test('keeps magnetic token submissions but not a completion with an overlapping IRP', () => {
+  const cap = inspectSu68Capture(pcap([
+    ...identity(), outFrame([8, 0xc9, 0, 1, 2, 3, 4]), outFrame([8, 0xca, 1, 5, 6, 7, 8]),
+    packet({ endpoint: 3 }), packet({ endpoint: 3 }),
+  ]));
+  assert.deepEqual(cap.magneticCacheTokenWrites.map(({ frame, tokenHex, outputCompletion }) => [frame, tokenHex, outputCompletion]),
+    [[3, '01020304', null], [4, '05060708', null]]);
+});
+
 test('retains full DEV_INIT pages and raw settings submissions without asserting device effects', () => {
   const before = Buffer.from('050000010100010a013700000100', 'hex');
   const after = Buffer.from(before);

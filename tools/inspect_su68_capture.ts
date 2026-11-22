@@ -189,6 +189,14 @@ interface MagneticWriteObservation extends OutputSubmission {
   };
 }
 
+interface MagneticCacheTokenWrite extends OutputSubmission {
+  frame: number;
+  command: 0xc9 | 0xca;
+  tag: number;
+  tokenHex: string;
+  logicalHex: string;
+}
+
 interface LightingWriteObservation extends OutputSubmission {
   frame: number;
   command: 0x05 | 0x11;
@@ -498,6 +506,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
   }> = [];
   const exchanges: BankExchange[] = [];
   const magneticWrites: MagneticWriteObservation[] = [];
+  const magneticCacheTokenWrites: MagneticCacheTokenWrite[] = [];
   const pendingOutputs = new Map<bigint, PendingOutput>();
   const uncertainOutputFrames = new Set<number>();
   const submissionFrame = (output: PendingOutput) =>
@@ -687,6 +696,18 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       }
       if (logical[1] === 0x0d && direction === 'out') {
         comboWrites.push({ frame: p.frame, logicalHex: hex(logical) });
+      }
+      // Measured host cache-token forms, not the INIT token reads or a
+      // demonstrated persistence operation. M3 has only static support.
+      if (direction === 'out' && ((entry.command === 0xc9 && logical[2] === 0) ||
+          (entry.command === 0xca && (logical[2] === 0 || logical[2] === 1))) &&
+          logical.subarray(7).every(byte => byte === 0)) {
+        const write: MagneticCacheTokenWrite = {
+          frame: p.frame, command: entry.command, tag: logical[2], tokenHex: hex(logical.subarray(3, 7)),
+          logicalHex: hex(logical), outputCompletion: null,
+        };
+        magneticCacheTokenWrites.push(write);
+        if (uniqueOutput) pendingOutputs.set(p.irp, write);
       }
       if (logical[1] === 0x31) {
         entry.name = 'MAG_CFG';
@@ -993,5 +1014,5 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     }
     return { ...request, precedingDescriptor, fragments, status, candidateFullHex, hostLayoutCandidate };
   });
-  return { device, reports, alternateHidInterrupts, banks, magneticWrites, magneticReadbacks, deviceConfigPages, wirelessConfigPages, settingsWrites, programmingPages, programmingWrites, lightingPages, lightingWrites, lightingReadbacks, auxiliaryLightingPages, comboPages, comboWrites, macroSequencePages, macros, ignored };
+  return { device, reports, alternateHidInterrupts, banks, magneticWrites, magneticCacheTokenWrites, magneticReadbacks, deviceConfigPages, wirelessConfigPages, settingsWrites, programmingPages, programmingWrites, lightingPages, lightingWrites, lightingReadbacks, auxiliaryLightingPages, comboPages, comboWrites, macroSequencePages, macros, ignored };
 }
