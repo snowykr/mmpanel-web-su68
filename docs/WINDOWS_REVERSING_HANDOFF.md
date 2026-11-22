@@ -35,6 +35,8 @@ In OMP, `/mcp` shows the server and tool inventory. The OMP session can also rea
 
 The subsequent [live read-only USBPcap run](PROTOCOL.md#current-read-only-su68-baseline) left MMPanel closed and verified all four native requests and replies on the physical SU68. The current fixture has no layer-1 macro, ten empty Combo slots, and all 75 M3 records RT-off. Do not assume the older saved macro still exists. The installed 5.4.1.0 ROM files match the pinned 4.64 package byte-for-byte, but this is not a guard against automatic update. A stock 5.4.1.0 USB trace still requires the startup safety decision; the independent read-only result does not substitute for it.
 
+After the operator explicitly approved stock startup, a [5.4.1.0 stock USBPcap run](PROTOCOL.md#stock-5410-startup-on-the-wired-su68) verified the real J2W68 navigation path and byte-for-byte agreement with the 4.64 startup frames. A separate [tray-exit capture](PROTOCOL.md#stock-exit-reports-and-persistence-limits) matched the USB report to Frida's `WriteFile` and `NtWriteFile` observations. The panel is closed after the test. No settings edit, IAP transition or reconnect occurred, and no persistence inference follows.
+
 ## Where to restart the analysis
 
 1. Confirm the 5.4.1.0 digest and retain the same file for each comparison. Start with REA's managed artifact, members, and native-boundary inspection, and dnSpyEx for CIL and resources. Record incomplete or malformed metadata rather than treating it as an absent code path.

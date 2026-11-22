@@ -1,5 +1,7 @@
 # SU68 Configurator — Feature Parity Todo
 
+**Active goal (G001):** Complete SU68 stock protocol and WebHID parity for the pinned Windows client and wired sample. For each open item, establish verified support with attributable traffic, complete readback and exact restoration, or document a measured scope limit. Keep the existing exclusions; a verified subset does not complete the goal. Use this matrix and [open questions](docs/UNKNOWNS.md) as the acceptance checklist.
+
 Reference: [Venom web driver](https://venom.how/) audited on 2026-11-21 in desktop Chromium via Ego Browser (demo mode, `VENOM87HE RGB 6.25U`). Venom supplies the feature categories, not protocol or hardware evidence. This matrix covers the observed SU68 (`2233:0061`, firmware 1.5.7) and its `MI_02`/J2W68 settings collection. Protocol claims come from MMPanel analysis or SU68 traffic, as noted below; a declaration or a UI control alone does not prove device behavior.
 
 Status: **done** = implemented and verified on this sample for the stated scope; **partial** = a verified subset is implemented; **protocol only** = observed on hardware but not exposed as a Studio write; **re** = device behavior or protocol still needs investigation; **host** = implemented locally without device traffic; **out** = not pursued under the existing safety scope or without evidence that this firmware exposes the data.
@@ -45,6 +47,8 @@ Status: **done** = implemented and verified on this sample for the stated scope;
 - [x] Capture and replay the stock per-key `Key Range` save and the layer-1 macro write/clear. These are protocol milestones, not Studio write features.
 
 - [x] Reconfirm the [current live SU68 baseline](docs/PROTOCOL.md#current-read-only-su68-baseline) through an independent console USB capture: empty layer-1 macro and Combo state, exact archived M3 bank. No settings or sequence reports were sent; the historical occupied macro is no longer available for a repeat test.
+
+- [x] Verify [stock 5.4.1.0 startup](docs/PROTOCOL.md#stock-5410-startup-on-the-wired-su68) on the wired sample and correlate the [tray-exit report](docs/PROTOCOL.md#stock-exit-reports-and-persistence-limits) with Frida. Startup frames match 4.64 in this test. Tray exit emits one `08 e2 ff`, not `08 f2`; persistence remains open.
 
 ### Open work and blockers
 
