@@ -638,7 +638,20 @@ Stock MMPanel 4.64 on SU68 1.5.7 names these zero-based offsets in the `08 11` p
 | `zones-stock-matrix.pcap` | `5be2d76598a55ce8` | Frames 703–763 (stride 4) traverse all 16 binary switch combinations one switch at a time and end at all-on. Replies 775/779 independently confirmed the restored 18-byte baseline. |
 | `zones-studio-matrix.pcap` | `3b5152332b98915e` | Windows Chrome at 1280 × 720 sent the same 16 payloads as bare writes at frames 27–357 (stride 22), with exact reads immediately before and after each write and no other settings reports. Independent native replies 371/375 matched all 18 baseline bytes. |
 
-**Read lighting zones** binds the page to the selected HID device. Studio permits all 16 measured combinations of the four `00`/`01` bytes; all other bytes must match the captured baseline. It rereads and compares the bound preimage before a write, sends one bare report changing one switch, and compares all 18 bytes afterwards. Unexpected readback invalidates the bound page; no retry is sent. The hardware trial visited every combination; the codec tests cover every directed single-switch edge. Physical LED output and power-loss retention are not verified.
+**Read lighting zones** binds the page to the selected HID device. Studio permits all 16 measured combinations of the four `00`/`01` bytes; all other bytes must match the captured baseline. It rereads and compares the bound preimage before a write, sends one bare report changing one switch, and compares all 18 bytes afterwards. Unexpected readback invalidates the bound page; no retry is sent. The hardware trial visited every combination; the codec tests cover every directed single-switch edge. That matrix trial verified bytes, not physical LED output or power-loss retention.
+
+#### Physical Under Light observation
+
+On `snowin`, with MMPanel closed and SU68 firmware 1.5.7 at USBPcap bus/address `2/2`, a separate read-only preflight captured complete M1/M2/M3, `DEV_INIT`, and both lighting pages (`strict-enter-physical-preflight-20261122-152416.pcap`, SHA-256 `b1221d63e5e1c1a593ec7604335720f2919c12718e3250cd894814d51c69a283`). The hardware fixture was first considered for Enter Light, but the operator selected Under Light before any write.
+
+The Windows Ego Browser WebHID helper (not the Studio buttons) used one owned handle. `strict-under-physical-roundtrip-20261122-152538.pcap` (SHA-256 `3514db481b3d4fbcd8abbd5509ee7ad3c5d5f6311f801c02b2eacbcfda1c9714`) records just two settings reports:
+
+| Under Light | OUT / USB completion | Complete `0x11` request, before → after | Complete `0x06` request, before → after |
+| --- | --- | --- | --- |
+| On → off | 109 / 110 | 99 → 111, only byte 9 `01 → 00` | 11 → 121, all 218 bytes unchanged |
+| Off → on | 297 / 298 | 287 → 299, byte 9 `00 → 01` | 199 → 309, all 218 bytes unchanged |
+
+The original `0x11` body, `ffffffff000101010001400100010a070850`, was restored exactly. Both completions had status zero and the handle closed. The submissions were 6.549 seconds apart. The operator watched the keyboard and reported seeing the underglow go out and come back on. This is a direct visual observation on one wired sample at brightness 255 and the measured FPS preset; no light level was measured. It does not establish the physical output of Back, Enter or Single Light, other modes, or retention across power loss.
 
 ### Global Back Light brightness
 
