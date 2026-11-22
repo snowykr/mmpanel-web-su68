@@ -47,6 +47,8 @@ The live Windows hub reports `UsbHighSpeed`, and the [keyboard endpoint descript
 
 The original macro capture replays in Studio with four steps and raw roll/combo/delay `0/1/30`; the live table is still empty. The [5.4.1.0 Combo file command trace](MMPanel_STATIC_ANALYSIS.md#j2w68c-import-is-not-a-read-only-probe) distinguishes host-only export from import that can enter the USB send queue. Do not use import to try to reveal the hidden Combo editor. The local 134-capture audit found no occupied Combo page or Combo write.
 
+The [fresh native fixture](PROTOCOL.md#current-read-only-su68-baseline) confirms that all three Programming pages still match the restored scene, both lighting pages match custom Normal/64, and neither a macro nor a Combo assignment is present. Use the full images, not the native helper's short projections, as the baseline for further comparisons.
+
 ## Where to restart the analysis
 
 1. Confirm the 5.4.1.0 digest and retain the same file for each comparison. Start with REA's managed artifact, members, and native-boundary inspection, and dnSpyEx for CIL and resources. Record incomplete or malformed metadata rather than treating it as an absent code path.
