@@ -1182,6 +1182,28 @@ test('keeps macro step counts ordered and does not infer a write from wrappers a
   }
 });
 
+test('lists alternate HID transport independently without decoding its payload', () => {
+  const data = report([8, 0, 1], rxMask, 5);
+  const result = inspectSu68Capture(pcap([
+    packet({ endpoint: 0x84, data }), ...identity(),
+    packet({ endpoint: 0x04, address: 9, complete: false, data }),
+    packet({ endpoint: 0x04, transfer: 2, data }),
+    packet({ endpoint: 0x84, status: 0xc0000011 }),
+    packet({ endpoint: 0x84, complete: false }),
+    packet({ endpoint: 0x84, data }),
+    packet({ endpoint: 0x04, complete: false, data }),
+  ]));
+  assert.deepEqual(result.alternateHidInterrupts, [
+    { frame: 6, endpoint: 0x84, completion: true, status: 0xc0000011, truncated: false, capturedBytes: 0, firstByte: null },
+    { frame: 7, endpoint: 0x84, completion: false, status: 0, truncated: false, capturedBytes: 0, firstByte: null },
+    { frame: 8, endpoint: 0x84, completion: true, status: 0, truncated: false, capturedBytes: 21, firstByte: 5 },
+    { frame: 9, endpoint: 0x04, completion: false, status: 0, truncated: false, capturedBytes: 21, firstByte: 5 },
+  ]);
+  assert.deepEqual(result.reports, []);
+  assert.deepEqual(result.deviceConfigPages, []);
+  assert.deepEqual(result.ignored, []);
+});
+
 test('rejects false, ambiguous, and truncated attribution', () => {
   assert.throws(() => inspectSu68Capture(pcap(identity().slice(1))), /unambiguous/);
   assert.throws(() => inspectSu68Capture(pcap([...identity(), ...identity(0x2233, 0x62)])), /unambiguous/);

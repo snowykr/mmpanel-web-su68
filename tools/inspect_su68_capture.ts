@@ -367,6 +367,10 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     macroRecord?: MacroRecordFacts; macroStep?: MacroStepFacts;
   }> = [];
   const ignored: Array<{ frame: number; reason: string }> = [];
+  const alternateHidInterrupts: Array<{
+    frame: number; endpoint: 0x04 | 0x84; completion: boolean; status: number;
+    truncated: boolean; capturedBytes: number; firstByte: number | null;
+  }> = [];
   const exchanges: BankExchange[] = [];
   const magneticWrites: MagneticWriteObservation[] = [];
   // One outstanding submission may carry a read exchange or write receipt.
@@ -450,7 +454,15 @@ export function inspectSu68Capture(bytes: Uint8Array) {
 
   for (const p of packets(bytes)) {
     if (p.frame <= device.frame || p.bus !== device.bus || p.address !== device.address) continue;
-    if (p.transfer !== 1 || (p.endpoint !== 0x83 && p.endpoint !== 0x03)) continue;
+    if (p.transfer !== 1) continue;
+    if (p.endpoint === 0x04 || p.endpoint === 0x84) {
+      // Preserve only transport metadata. MI_03 has no verified settings or
+      // telemetry protocol; it cannot supply MI_02 data or delimit its exchanges.
+      alternateHidInterrupts.push({ frame: p.frame, endpoint: p.endpoint, completion: p.completion,
+        status: p.status, truncated: p.truncated, capturedBytes: p.payload.length, firstByte: p.payload[0] ?? null });
+      continue;
+    }
+    if (p.endpoint !== 0x83 && p.endpoint !== 0x03) continue;
     const direction = p.endpoint === 0x83 ? 'in' : 'out';
     if (direction === 'out' && p.completion) {
       const output = pendingOutputs.get(p.irp);
@@ -804,5 +816,5 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       ? decodeMacroHostLayout(candidateFullHex, precedingDescriptor.allStepCount, records) : null;
     return { ...request, precedingDescriptor, fragments, status, candidateFullHex, hostLayoutCandidate };
   });
-  return { device, reports, banks, magneticWrites, deviceConfigPages, settingsWrites, programmingPages, programmingWrites, lightingPages, lightingWrites, comboPages, comboWrites, macroSequencePages, macros, ignored };
+  return { device, reports, alternateHidInterrupts, banks, magneticWrites, deviceConfigPages, settingsWrites, programmingPages, programmingWrites, lightingPages, lightingWrites, comboPages, comboWrites, macroSequencePages, macros, ignored };
 }

@@ -77,6 +77,8 @@ A separate offline scan checked both vendor endpoint pairs after each matched no
 
 This extends the absence of observed `MI_03` data to these specific stock settings, lighting, layer-navigation and Studio read/write intervals. None is a monitor-mode or `MI_03` command test. The interface remains unidentified, and no report was sent to it.
 
+A wider offline audit of 143 SHA-256-distinct captures found 129 with an unambiguous normal-mode descriptor. Exactly one had any interrupt record on the alternate endpoints after that descriptor: `e10-root2-alternate-hid.pcap` (SHA-256 `79f8b67282f36449e82acfbc23a028545d16d7515c16121951f8e86623fb1c4f`). Its `0x84` completions at frames 3019/3025 have status `0xc0000011`/`0xc0010000` and zero payload; submissions at 3093/3094 are zero-length. The interface-3 control setups in the same trace are `SET_IDLE` and `GET_DESCRIPTOR`, not HID Report data transfers. No attributable `0x04` interrupt records, nonempty `0x84` completions, or interface-3 `GET_REPORT`/`SET_REPORT` setup packets were found. The strict capture inspector reports this metadata as `alternateHidInterrupts`, without decoding a report payload. These are capture observations only. An empty endpoint list does not prove the host opened the interface or enabled polling.
+
 ## Browser observations
 
 On 2026-11-20, the user selected `SU68` in the WebHID chooser in Ego Browser (Chromium 156, as reported by its user agent) on macOS. The localhost probe received three `HIDDevice` objects with VID/PID `2233:0061`; `navigator.hid.getDevices()` independently confirmed their metadata after the grant.
