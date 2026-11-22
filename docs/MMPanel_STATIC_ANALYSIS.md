@@ -167,6 +167,8 @@ The archived extra input before a macro sequence is not treated as an INIT fragm
 
 The [stock 5.4.1.0 startup capture](PROTOCOL.md#stock-5410-startup-on-the-wired-su68) includes a complete `0x06` read (319 → 393, 19 indexed replies). Its EQ configuration `[2..8)` is `02 05 f4 01 01 00`; those six bytes are not the seven outgoing gain fields. The same receive method loads `EQ_GAIN.bin` at `IL_1b2f`–`IL_1b4e` and assigns the host `eq_gain` object's values to the UI (`IL_546c`–`IL_5478`, `IL_7f1d`–`IL_7f29`, `IL_af81`–`IL_af9b`, `IL_b1ac`–`IL_b1c6`). A complete stock lighting read and a populated gain control therefore do not establish independent gain readback. This bounds the observed route; it does not rule out an unobserved firmware mode or request.
 
+The 5.4.1.0 field scan confirms two separate layouts: packed `mb_eq` (`0x020012a9`) is exactly `Byte mode`, `Byte back_mode`, `UInt16 back_speed`, `UInt16 spec_style`; the separate managed `eq_gain_t` (`0x020012bf`) holds arrays. In `HidRcvProc`, the stores to `mb_main_gain` and `mb_spec_gain` at `IL_2fd3` and `IL_bf63` are fresh host allocations of length 2 and shape `[2, EQ_GAIN_CNT]`, not copies from the receive buffer. Their other loads read null state or transfer cache values **out of** those arrays to the connection's host model. The other direct field sites are the EQ view accessors and host serialization/deserialization helpers. Across 142 SHA-256-distinct, descriptor-attributed local captures, all 187 complete `0x06` responses have the same six-byte EQ configuration. None of those local files has a logical OUT starting `08 05 01`. This archive cannot exercise an independent gain response or prove firmware never stores gains.
+
 ## Recovered method bodies
 
 ```sh
