@@ -38,6 +38,10 @@ STRING_RESOURCE = "k0LlYIpVMGchjMtn38.x8pUPA4xRL1GrWSLVT"
 STRING_RESOURCE_SHA256 = "6d045211d9ef92ec3481ef1a27092a6d6a2c36758ce0cc8f18d48ee412244f36"
 STRING_DECODED_SHA256 = "d1f70fb337b8d5f82d002fcc8fee17e60cfb9ffcab01433c5b40907b7d81d485"
 STRING_KEY = bytes.fromhex("83e6318568bb8f897069a00a2539155f7acd2bbba52e38e8ab036f2da8a200dd")
+STRING_541_RESOURCE = "Uj16t6hoSfv1Z7c8iw.nnaOXysdVSmX8AXWiJ"
+STRING_541_RESOURCE_SHA256 = "4d350f942c0b0f944b792461c5eecd057d7582901a9b534e8690fc52eb54cba2"
+STRING_541_DECODED_SHA256 = "f563a5c2eeb34dead46072a12dbc2a2721f13491356194b16cd6bdea24a8d73e"
+STRING_541_KEY = bytes.fromhex("8959c8ed7dbbf62672169335a82dae2b865124db8db668c656fe70e4e85d97cf")
 LAYOUT_RESOURCE = "Px2OVFDWU0BIyVrWeQ.IFsT9brwaxQd8jeeAA"
 LAYOUT_RESOURCE_SHA256 = "0b55f5bc7bbd66c8be90efc31de14d9b0088b30ed1c8eefb7b3baea0c820e864"
 LAYOUT_DECODED_SHA256 = "65d345ae59a483e9e9a286e86ad1e3a6f1ddf6166b9577181d19246c1d112cfe"
@@ -46,6 +50,8 @@ LAYOUT_KEY = bytes.fromhex("dab151d9e2adf9b368c5794e450c53d9a0786f0e3bed77946f78
 LAYOUT_ASSEMBLY_BYTES = 10_463_232
 # Offsets used by PRODUCT_ID_LIST row 130 and SU68 labels in method 0x06000528.
 SU68_STRING_OFFSETS = (3268, 5400, 3374, 3388, 9466, 84772)
+# PRODUCT_ID_LIST row 43 and the J2W68 EQ, magnetic, and Programming caches.
+SU68_541_STRING_OFFSETS = (3432, 4224, 3538, 3552, 25092, 25194, 25226, 25776, 25258, 25282, 25730)
 U32 = 0xFFFFFFFF
 TARGET_MASK = 0x3FFFFFFF
 NATIVE_NAMES = {"CreateFile", "ReadFile", "WriteFile", "GetPrivateProfileString",
@@ -223,22 +229,36 @@ def parse_string_table(data):
     return strings
 
 
-def inspect_string_resource(pe):
-    raw = next(r.data for r in pe.net.resources if str(r.name) == STRING_RESOURCE)
-    if hashlib.sha256(raw).hexdigest() != STRING_RESOURCE_SHA256:
+STRING_PROFILES = {
+    ASSEMBLY_SHA256: (STRING_RESOURCE, STRING_RESOURCE_SHA256, STRING_DECODED_SHA256,
+                      decode_words, STRING_KEY, SU68_STRING_OFFSETS),
+    ASSEMBLY_541_SHA256: (STRING_541_RESOURCE, STRING_541_RESOURCE_SHA256, STRING_541_DECODED_SHA256,
+                          decode_541_words, STRING_541_KEY, SU68_541_STRING_OFFSETS),
+}
+
+
+def load_string_table(pe, assembly_digest):
+    resource, raw_digest, decoded_digest, decode, key, _ = STRING_PROFILES[assembly_digest]
+    raw = next(r.data for r in pe.net.resources if str(r.name) == resource)
+    if hashlib.sha256(raw).hexdigest() != raw_digest:
         raise ValueError("unexpected protected string resource")
-    decoded = decode_words(raw, struct.unpack("<8I", STRING_KEY))
-    if hashlib.sha256(decoded).hexdigest() != STRING_DECODED_SHA256:
+    decoded = decode(raw, struct.unpack("<8I", key))
+    if hashlib.sha256(decoded).hexdigest() != decoded_digest:
         raise ValueError("decoded string resource does not match the expected digest")
-    strings = parse_string_table(decoded)
+    return len(raw), parse_string_table(decoded)
+
+
+def inspect_string_resource(pe, assembly_digest):
+    resource, raw_digest, decoded_digest, _, _, offsets = STRING_PROFILES[assembly_digest]
+    resource_bytes, strings = load_string_table(pe, assembly_digest)
     return {
-        "assembly_sha256": ASSEMBLY_SHA256,
-        "resource": STRING_RESOURCE,
-        "resource_bytes": len(raw),
-        "resource_sha256": STRING_RESOURCE_SHA256,
-        "decoded_sha256": STRING_DECODED_SHA256,
+        "assembly_sha256": assembly_digest,
+        "resource": resource,
+        "resource_bytes": resource_bytes,
+        "resource_sha256": raw_digest,
+        "decoded_sha256": decoded_digest,
         "string_records": len(strings),
-        "anchors": [{"offset": offset, "value": strings[offset]} for offset in SU68_STRING_OFFSETS],
+        "anchors": [{"offset": offset, "value": strings[offset]} for offset in offsets],
     }
 
 
@@ -327,14 +347,14 @@ def inspect(path, *, body_resource=False, string_resource=False, layout_resource
     if assembly_digest not in (ASSEMBLY_SHA256, ASSEMBLY_541_SHA256):
         raise ValueError("expected the pinned MMPanel.exe from 4.64 or 5.4.1.0")
     if assembly_digest == ASSEMBLY_541_SHA256 and (
-        string_resource or layout_resource or j2w68_rom_dir is not None
+        layout_resource or j2w68_rom_dir is not None
     ):
-        raise ValueError("string, layout and ROM inspection is verified only for MMPanel 4.64")
+        raise ValueError("layout and ROM inspection is verified only for MMPanel 4.64")
     pe = dnfile.dnPE(data=data)
     if body_resource:
         return inspect_body_resource(pe, assembly_digest)
     if string_resource:
-        return inspect_string_resource(pe)
+        return inspect_string_resource(pe, assembly_digest)
     if layout_resource:
         return inspect_layout_resource(pe)
     if j2w68_rom_dir is not None:

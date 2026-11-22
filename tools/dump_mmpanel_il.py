@@ -71,28 +71,13 @@ def resolve(pe, value, owners=None):
 
 
 RESOLVABLE = {'call', 'callvirt', 'newobj', 'ldftn', 'ldsfld', 'ldfld', 'stfld', 'ldtoken'}
-# The protected build loads literals with `ldc.i4 <offset>` followed by a call
-# to this getter, which returns the UTF-16 string stored at that table offset.
+# 5.4.1.0 loads a specific delegate field and calls its forwarding stub.
+STRING_541_LOAD = (('ldsfld', 0x0400a5fd), ('call', 0x0600a395))
 STRING_GETTER = 0x06007535
 STRING_LOOKAHEAD = 4
 
 
-def load_strings(path):
-    if path is None or not path.exists():
-        return {}
-    data = path.read_bytes()
-    strings = {}
-    offset = 0
-    while offset + 4 <= len(data):
-        size, = struct.unpack_from('<I', data, offset)
-        if size % 2 or offset + 4 + size > len(data):
-            raise ValueError(f'invalid protected string record at {offset}')
-        strings[offset] = data[offset + 4:offset + 4 + size].decode('utf-16le')
-        offset += 4 + size
-    return strings
-
-
-def disassemble(pe, raw, strings=None, owners=None, show_tokens=False):
+def disassemble(pe, raw, strings=None, owners=None, show_tokens=False, *, string_541=False):
     strings = strings or {}
     header = struct.pack('<HHII', 0x3003, 8, len(raw), 0)
     body = read_method_body_from_bytes(header + bytes(raw))
@@ -106,8 +91,15 @@ def disassemble(pe, raw, strings=None, owners=None, show_tokens=False):
             if name:
                 note = f'  ; 0x{value:08x} {name}' if show_tokens else f'  ; {name}'
         elif op == 'ldc.i4' and value in strings:
-            ahead = instructions[position + 1:position + 1 + STRING_LOOKAHEAD]
-            if any(getattr(i.operand, 'value', None) == STRING_GETTER for i in ahead):
+            if string_541:
+                following = tuple((i.opcode.name, getattr(i.operand, 'value', None))
+                                  for i in instructions[position + 1:position + 3])
+                matches = following == STRING_541_LOAD
+            else:
+                ahead = instructions[position + 1:position + 1 + STRING_LOOKAHEAD]
+                matches = any(i.opcode.name == 'call' and getattr(i.operand, 'value', None) == STRING_GETTER
+                              for i in ahead)
+            if matches:
                 note = f'  ; str={strings[value]!r}'
         if ins.opcode.operand_type in (OperandType.InlineBrTarget, OperandType.ShortInlineBrTarget):
             value = f'IL_{value - body.header_size:04x}'
@@ -121,15 +113,12 @@ def main():
     parser.add_argument('assembly', type=Path)
     parser.add_argument('mode', choices=('name', 'il'))
     parser.add_argument('target')
-    parser.add_argument('--strings', type=Path, help='decoded 4.64 protected string table')
     parser.add_argument('--tokens', action='store_true', help='print operand tokens next to resolved names')
     args = parser.parse_args()
     data = args.assembly.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
     if digest not in im.BODY_PROFILES:
         parser.error('expected the pinned MMPanel.exe from 4.64 or 5.4.1.0')
-    if args.strings and digest != im.ASSEMBLY_SHA256:
-        parser.error('--strings is supported only for MMPanel 4.64')
     pe = dnfile.dnPE(data=data)
     _, _, bodies = im.load_body_table(pe, digest)
     indices = im.match_body_methods(pe, bodies)
@@ -152,11 +141,8 @@ def main():
     print(f'== 0x{token:08x} {row.Name} bytes={len(raw) if raw else 0}')
     if raw:
         owners = method_owners(pe)
-        strings = {}
-        if digest == im.ASSEMBLY_SHA256:
-            path = args.strings or TOOLS.parent / 'artifacts' / 'mmpanel' / 'model-strings.bin'
-            strings = load_strings(path)
-        for line in disassemble(pe, raw, strings, owners, args.tokens):
+        _, strings = im.load_string_table(pe, digest)
+        for line in disassemble(pe, raw, strings, owners, args.tokens, string_541=digest == im.ASSEMBLY_541_SHA256):
             print(line)
 
 
