@@ -37,12 +37,15 @@ The token **read** selectors and the token **write** commands use different numb
 | `08 02` DEV | `DEV_INDEX`: `DEV_MODE=2`, `TRANS_MODE=3`, `KEY_LAYER=4`, `PFM_MODE=5`, `CBK_ACTIVED=6`, `WIN_LOCK=7`, `WIRELESS_SLEEP=8`, `SLEEP_DELAY=9`, `FAST_SLEEP=10`, `FAST_SLEEP_DELAY=11`, `IS_FN_ALT_SWAP=12`, `MAG_CFG_LAYER=13`, `DYN_SCAN=14` (the UI's FPS Enhance) | Frame byte `i` is `DEV_INIT[i − 2]`; [one-field writes](#device-settings-writes) verified for bytes 4, 6–13; byte 14 reboots the keyboard |
 | `08 11` LIGHT_CFG | `LIGHT_CFG_INDEX`: `BAOHE_R/G/B=2/3/4`, `SW_BRIGHT=5`, `DYN_BRIGHT=6`, `BUTTOM_ACTIVED=7`, `TOP_ACTIVED=8`, `ENTER_ACTIVED=9`, `ENTER_UNIFY=10`, `CIRCLE_ACTIVED=11`, `CIRCLE_BRIGHT=12`, `CIRCLE_SYNC_ACTIVED=13`, `PLATE_SYNC_ACTIVED=14`, `MONITOR_ACTIVED=15`, `MT_BREATH_SPEED=16`, `MT_GRADIENT_SPEED=17`, `ME_ARGB_SPEED=18`, `ME_SPREAD_SPEED=19` | Frame byte `i` is page `0x11[i − 2]`; [all 18 verified](#complete-light_cfg-and-per-preset-mb-fields) |
 | `08 05` MB | `MB_INDEX`: `MODE=2`, `DIR=3`, `SPEED1=4` (LE16), `SPEED2=6` (LE16), `IS_CUSTOM_RGB=8`, `R/G/B=9/10/11`. EQ form: `EQ_MODE=8`, `EQ_BUTTOM_MODE=9`, `EQ_MAIN_GAIN=10`, `EQ_SPEC_GAIN=11` onward (six bytes) | Activates the preset and stores a [preset-dependent field subset](#complete-light_cfg-and-per-preset-mb-fields); EQ gains have no readback |
-| `08 03` KEY | `KEY_PROG_INDEX`: `KEY_CMD_TYPE=2`, `KEY_MEM=3`, `KEY_ALL_STEP=4` (LE16), `KEY_ROW=6`, `KEY_COL=7`, `KEY_MODE=8`, `KEY_TYPE=9`, `DES_ROW=10`, `DES_COL=11`, `DES_MOUSE_BUTTON=10`, `DES_MOUSE_X=11`, `DES_MOUSE_Y=13`, `DES_MOUSE_WHEEL=15`, `MODE=16`, `KEY_HOT_INTERVAL=17`, `KEY_DKS_INTERVAL=17`, `KEY_DKS_INTERVAL_TO_ALL=19`; macro header `KEY_STEP=9` (LE16), `KEY_IS_ROLL=11`, `KEY_IS_COMBO_MODE=12`, `KEY_ROLL_DELAY=13` (LE16); media `MEIDA_BYTE=9`, `MEIDA_DATA=10`, `MEIDA_UP_CLEAR=11`; FN `LAYER_NUM=9` | [Source by `KEY_ROW`/`KEY_COL`, `KEY_MEM` ignored](#programming-record-addressing-and-complete-page-readback) |
+| `08 03` KEY | `KEY_PROG_INDEX`: `KEY_CMD_TYPE=2`, `KEY_MEM=3`, `KEY_ALL_STEP=4` (LE16), `KEY_ROW=6`, `KEY_COL=7`, `KEY_MODE=8`, `KEY_TYPE=9`, `DES_ROW=10`, `DES_COL=11`, `DES_MOUSE_BUTTON=10`, `DES_MOUSE_X=11`, `DES_MOUSE_Y=13`, `DES_MOUSE_WHEEL=15`, `MODE=16`, `KEY_HOT_INTERVAL=17`, `KEY_DKS_INTERVAL=17`, `KEY_DKS_INTERVAL_TO_ALL=19`; macro header `KEY_STEP=9` (LE16), `KEY_IS_ROLL=11`, `KEY_IS_COMBO_MODE=12`, `KEY_ROLL_DELAY=13` (LE16); media `MEIDA_BYTE=9`, `MEIDA_DATA=10`, `MEIDA_UP_CLEAR=11`; FN `LAYER_NUM=9` | [Source by `KEY_ROW`/`KEY_COL`, `KEY_MEM` ignored](#programming-record-addressing-and-complete-page-readback); FN `layer_num` and media `index`/`data` [read back](#fn-media-and-hook-sub-commands) |
 | `08 03` `PROG_CMD` (byte 2) | `PROG_SINGE_SET=1`, `PROG_SINGE_RESET=2`, `PROG_ALL_SET=3`, `PROG_ALL_RESET=4`, `PROG_ALL_DATA_START=5`, `PROG_ALL_DATA_GET=6`, `APPLY_TO_ALL=7`, `WASD_DKS_SET_ON=9`, `WASD_DKS_SNAP_SET_OFF=10`, `SNAP_TAB_SET_ON=11` | 1, 2, 9, 10 and 11 measured; 3–7 never sent |
 | `key_mode_t` | `MOD=0`, `PROG=1` (macro), `MEDIA=2`, `FN=3`, `DKS=4`, `SNAP=5` | Matches the measured record mode bytes |
 | `08 04` KEY_SEQ | `SEQ_INDEX`: `SEQ_CMD=2`, `ALL_PACK_CNT=3`, `CUR_PACK_NUM=5`, `LAST_PACK_STEP=7`, `KEY_COL=8`, `KEY_ROW=9`, `ALL_STEP=10`, `STEP_INTERVAL=12`, `STEP_TYPE=16`, `STEP_COL=17`, `STEP_ROW=18`, `STEP_MOUSE=17`, `STEP_STATUS=19` | Matches the [captured step frames](#macro-transfer-framing-and-layer-1-readback) |
 | `08 31` MAG_CFG | `MAG_CFG_INDEX`: `MAG_CFG_CMD_TYPE=2`, `MAG_CFG_KEY_LAYER=3`, `MAG_CFG_KEY_ROW=4`, `MAG_CFG_KEY_COL=5`, `RT_ON=6`, `RT_HEAD_VALUE=7`, `RT_DOWN_VALUE=9`, `RT_UP_VALUE=11`, `FIX_DOWN_VALUE=13`, `FIX_UP_VALUE=15`, `FIX_DEAD_VALUE=17` (all values LE16) | [Byte 3 selects the target bank](#magnetic-bank-selection-byte-m3-writes-and-rt-off-restoration) |
-| `08 <*_CRC>` | `CRC_INDEX`: `CRC_LAYER=2`, `CRC_VALUE=3` (four bytes) | [Saves the page](#persistence-and-save-commands) |
+| `08 <*_CRC>` | `CRC_INDEX`: `CRC_LAYER=2`, `CRC_VALUE=3` (four bytes) | The command id selects the table [saved](#persistence-and-save-commands); `CRC_LAYER` selects the token slot (0, 1, 2) that receives the value |
+| `08 08` MT | `SendMTData`: `<cmd> <col> <row> <actived or ff> <mode> <a> <r> <g> <b>` at bytes 2–10 (cmd 1 = single, 7 = all-data start) | [Single write verified](#auxiliary-lighting-writes); table is column-major |
+| `08 09` ME | `SendMEData`: `<cmd> 00 00 <col> <row> <locked> <mode> <follow> <custom> <r> <g> <b>` at bytes 2–13 | [Cmd 1 verified](#auxiliary-lighting-writes); column-major; receipt `00 c5 …` |
+| `08 0b` MC | `08 0b 00 <mode> <speed1 LE16> <speed2 LE16> <custom> <r> <g> <b>` | [Verified for three modes](#auxiliary-lighting-writes) |
 | `08 0d` CBK | `CBK_CFG_INDEX`: `CBK_CMD=2`, `CBK_NUM=3`, `CBK_KEY_ACTIVED=4`, `CBK_DATA=5`; `CBK_CMD`: `CBK_TRIG_SET=1`, `CBK_CMD_SET=2`, `CBK_RESET=3`, `CBK_IMPORT_START=4`, `CBK_IMPORT_GET=5`, `CBK_IMPORT_TRIG_SET=6`, `CBK_IMPORT_CMD_SET=7`, `CBK_CLEAR=8` | 1–3 [verified on slot 0](#first-occupied-combo-readback) |
 | `08 0f` G24 | `G24_INDEX`: `G24_SPEED=2` | [Round trip verified](#wireless-airrate-round-trip) |
 | `08 0c` KEY_LAYER | `KEY_LAYER_CONFIG_INDEX`: `KEY_LAYER=2`, `KEY_LAYER1_ACTIVE=3`, `LAYER_KEY_ROW=4`, `LAYER_KEY_COL=5` | Never sent |
@@ -68,18 +71,44 @@ All are declared `sequential` with one-byte fields unless noted. Offsets are rel
 
 The `full_key_prog_t` layout maps every historical projected Programming offset onto a field. With the 12-to-8 projection rule `full = 12 × floor(p / 8) + (p mod 8)`, projected `[220]`, `[222,223]`, `[225,226]` and `[262]` for key `(0,5)` are full `[328]` (`mode`), `[330,331]` (`media.index`, `media.data`), `[337,338]` (`mod.key_row`, `mod.key_col`) and `[390]` (`dks.interval`). `layer.layer_num` (`[332]`), `mod.mode` (`[345]`) and `dks.key_row`/`dks.key_col` (`[381,382]`) fall in bytes the projection omits. The apparent per-slot offsets of key 6 (projected `[264]`, `[269,270]`, `[273]` → full `[396]`, `[401,402]`, `[409]`) are the same fields 64 bytes later.
 
-Factory-style default records on the measured pages are: `mode 0`, `media {1, 0}`, `layer_num 0xff`, `mod {type 0, key_row r + 1, key_col c, …, mode 0}`, `prog {step 0, is_roll 0, is_combo 1, roll_delay 30, words 0}` and `dks {type 0, key_row r + 1, key_col c, …, interval 20}`. Rows inside `mod_key_t` and `dks_key_t` are one-based and columns zero-based. W, A, S and D are the exception in the DKS target: their default `dks` pair is the opposite key (W ↔ S, A ↔ D), as in record `(1,2)` = `dks (3,2)` in [the starting baseline](#native-hardware-series-2026-11-22).
+Default records on the measured pages (the state found at the start of the 2026-11-22 series, not the result of a factory reset) are: `mode 0`, `media {1, 0}`, `layer_num 0xff`, `mod {type 0, key_row r + 1, key_col c, …, mode 0}`, `prog {step 0, is_roll 0, is_combo 1, roll_delay 30, words 0}` and `dks {type 0, key_row r + 1, key_col c, …, interval 20}`. Rows inside `mod_key_t` and `dks_key_t` are one-based and columns zero-based. The default `dks` pair is the key itself except for W ↔ S, A ↔ D, Up ↔ Down and Left ↔ Right, which point at the opposite key, as in record `(1,2)` = `dks (3,2)` in [the starting baseline](#native-hardware-series-2026-11-22). The `dks` pair is what a DKS frame carries in `DES_ROW`/`DES_COL`: the key the DKS action emits, called the "trigger" in earlier sections.
 
 ### Device status frames
 
-Device-to-host status frames have logical byte 0 `00`. Their fields are not decoded; the shapes and the conditions under which they were seen are recorded here because Studio matches some of them exactly.
+Device-to-host status frames have logical byte 0 `00`. Their fields are not decoded; the shapes and the conditions under which they were seen are recorded here because Studio matches some of them exactly. Receipt byte 1 matched the active layer or bank in every observed case, including writes to an inactive bank, and `SAVE_END` bytes 5 and 7 behave as sticky values (for example `c8` after the `c2` and `c1` saves in `claude-j-macro2-…`). None of these bytes identifies the target of the command or marks unsaved changes; treat them as opaque.
 
 | Shape | Observed after | Notes |
 | --- | --- | --- |
 | `00 <c9+bank> 00 …` with `ff` at byte 12, with `ff` at bytes 6/10/12, or with `ff` at byte 12 and tail `08 01 00 19 00` | `08 31 01` type-1 writes | Byte 1 is `c9`, `ca` or `cb` for the **active** magnetic bank, also when byte 3 targeted another bank. `00 cb` was first seen in the 2026-11-22 series. The three tails are the [shapes Studio accepts](#physical-key-mapping-and-rapid-trigger-effect). |
 | `00 <c1/c2/c8> 00 <00/c9/ca> …` with `ff` at bytes 8/12/14, or at byte 14 only | `08 03 01`/`08 03 02` records and the counter-strafe selectors | Byte 1 follows the active Programming layer (`KEY_M1/M2/M3_CRC`), independently of `KEY_MEM`. The condition for byte 3 is not isolated. |
-| `00 c1 00 … ff 00 3d 08 00 00` (`ff` at byte 14) | Final `08 04` pack of a four-step macro | One frame per macro, not per step |
-| `00 fe 00 00 00 <00/c1/c2/c8> 00 <00/c9> 00 … ff 00` (`ff` at byte 18) | `*_CRC`, `08 f2`, `08 0d`, `08 0f`; also unsolicited before `08 00 03` replies | `SAVE_END` (`0xfe`). Byte 5 and byte 7 took the values shown; their meaning is not isolated. |
+| `00 <c1/c2/c8> 00 … ff 00 <tail>` (`ff` at byte 14) | Final `08 04` pack of a macro | One frame per macro, not per step; the tail was `3d 08 00 00` once and zero in the later macros |
+| `00 c5 <xx> 14 01 ff 01 ff ff 01 18 18 18 18 18 18 18 18 01 00` | `08 09` MixEnter writes | Byte 2 varied (`64`, `4c`, `5f`) |
+| `00 fe 00 00 00 <00/c1/c2/c8> 00 <00/c9> 00 … ff 00` (`ff` at byte 18) | `*_CRC`, `08 f2`, `08 0d`, `08 0f`; also unsolicited before sequence replies | `SAVE_END` (`0xfe`). Bytes 5 and 7 are sticky values, not flags. |
+
+### Stock outbound frame inventory
+
+A static store-by-store listing of every send-queue byte store in the recovered bodies of all 1,389 J2W68 view-model methods ([static inventory](MMPanel_STATIC_ANALYSIS.md#stock-outbound-frame-inventory)) bounds what stock MMPanel can send to this keyboard. The `MASTER_CMD` values those methods build are exactly:
+
+| Byte 1 | Built by stock J2W68 code |
+| --- | --- |
+| `00` | INIT reads |
+| `02` | DEV |
+| `03` | KEY: Mod/Fn/Media/DKS/Prog single set, single reset, the WASD/SNAP selectors, sub 5 import start |
+| `04` | KEY_SEQ |
+| `05` | MB, one worker per preset including EQ and Associate |
+| `08` | MT single (sub 1); sub 7 all-data start |
+| `09` | ME subs 1, 2, 5 and the general sender |
+| `0b` | MC, one worker per mode |
+| `0d` | CBK trigger, command, reset (3), import (4), clear (8) |
+| `0f` | G24 |
+| `11` | LIGHT_CFG |
+| `30`, `33` | MAG_CAL, MAG_MODEL (excluded) |
+| `31` | MAG_CFG: Fixed and Rapid senders, reset (2) |
+| `cc`, `dd`, `de` | FACTORY_RESET, IAP_MODE, LAG_TEST (excluded) |
+| `f2` | DRIVER_ED |
+| `<*_CRC>` | Generic builder `08 <cmd> <layer> <LE32>` |
+
+No J2W68 view model builds `KEY_LAYER` (`0c`), `MA`, `MB_EQ`, `ME_SEQ`, `BK`, the monitor and touch-bar commands, `ASSOCIATE_CMD`, `BAT`, `DRIVER_OP`, `FN_OP`/`FN_ED` or `PLAY_*`; `HOOK_OP`/`HOOK_ED` come from the shared `USBLib.UsbDevice`. The stock feature set for the SU68 is therefore bounded by these frames; a dictionary entry outside the list is not evidence of a reachable SU68 feature. This is static coverage of the recovered bodies, not proof that each branch is reachable in the UI.
 
 ## Native hardware series 2026-11-22
 
@@ -104,8 +133,17 @@ On `snowin`, with MMPanel closed, a native Windows harness (private, `artifacts/
 | `claude-baseline2-20261122t192736z` | `add50680d1aeaaa8` | Snapshot after the macro trial |
 | `claude-g-combo-20261122t192759z` | `16d3894c097e3ee5` | [Combo slot 0 set and reset](#first-occupied-combo-readback) |
 | `claude-h-misc-20261122t192832z` | `244ce6e78a451d20` | [AirRate round trip](#wireless-airrate-round-trip) and [one `MI_03` query](USB_HID_INVENTORY.md#verified-interface-traffic-on-the-wire) |
+| `claude-j-macro2-20261122t193749z` | `1700f97b5cb4a9de` | [Macros on three layers](#macro-generality-on-three-layers), saves, reboot, resets |
+| `claude-k-auxlight-20261122t194020z` | `01ba7413ae2f4aba` | [MixCircle, MixTop and MixEnter writes](#auxiliary-lighting-writes) |
+| `claude-baseline3-20261122t194138z` | `26d97d8f2a65be98` | Current reference snapshot |
+| `claude-l-persist3-phase1-20261122t194150z`, `…-phase2-…194211z`, `…-none-…194229z`, `…-none-…194249z` | `69679e45dc3d7d08`, `c15c7c81e7abd23f`, `890b4e300aa58069`, `c0a76186480329be` | [Saving MC, MT, ME and Combo](#save-command-summary) |
+| `claude-m-subcommands-20261122t194424z` | `e91a8161c5a821a9` | [Magnetic single reset, FN, media, `HOOK_OP`/`HOOK_ED`](#fn-media-and-hook-sub-commands) |
+| `claude-n-evidence-20261122t195244z` | `7f0df0d732ad3d8a` | One-field `08 02` writes repeated with complete logs; zero-step sequence reads; pages `0x18`/`0x00` and EQ |
+| `claude-o-persist4-stage-20261122t195357z`, `…-restore-…195651z`, `…195707z`, `…195729z` | `23d2ff428ae19a8e`, `e551c9960767498b`, `60a113339e364d28`, `f7cd2bc2982d06f8` | [Token slots, new tokens, self-saving CBK/G24, no deferred save](#token-slots-and-new-tokens) |
+| `claude-q-virtual-probe-20261122t200019z`, `…200052z` | `38b6632f717d6882`, `532677007a9b0d1c` | [Threshold-only actuation probe](#physical-key-mapping-and-rapid-trigger-effect) |
+| `claude-r-restart-stage-…`/`claude-r-restart-check-…` (14 directories, 20:01–20:06Z) | see [host-side restart](#host-side-restart-experiments) | DEV, HOOK and magnetic saves across a host-side device restart |
 
-The starting baseline was active M1, Programming 1, custom Normal at raw brightness 64 (`0x11` = `ffffff40000101010000400000010a070850`), all three magnetic banks byte-identical (every record `(0,50,30,30,180,30,0)`) with the same reported token, no macro, and ten empty Combo slots. Its `DEV_INIT` was `050000010100010a013700000100`. Its `G24_INIT` started with `01` (`01 09 cd 20 ab`), not the `04` of the [earlier stock image](#auxiliary-lighting-pages); no capture in this series attributes that earlier change. The final snapshot `claude-baseline2-…` differs from the starting baseline only in the 24 bytes `0x02[356..380)` described in the [macro life cycle](#macro-write-save-readback-and-clear-life-cycle).
+The starting baseline was active M1, Programming 1, custom Normal at raw brightness 64 (`0x11` = `ffffff40000101010000400000010a070850`), all three magnetic banks byte-identical (every record `(0,50,30,30,180,30,0)`) with the same reported token, no macro, and ten empty Combo slots. Its `DEV_INIT` was `050000010100010a013700000100`. Its `G24_INIT` started with `01` (`01 09 cd 20 ab`), not the `04` of the [earlier stock image](#auxiliary-lighting-pages); no capture in this series attributes that earlier change. "Factory" in the harness logs means this state as found; it was not produced by `FACTORY_RESET`. Its calibration page `0x18` (450 bytes, 75 × `mag_cal_val_t`) held `00 00 fc 08 c4 09` in every record (model 0, min 2300, max 2500), and page `0x00` returned `08 00 00 01`. The current reference is `claude-baseline3-…`: the starting baseline plus the six stale RAM-address words (see [macro life cycle](#macro-write-save-readback-and-clear-life-cycle)) in five records, layer-1 `(0,5)`, `(0,6)`, `(2,1)`, layer-2 `(0,5)` and layer-3 `(0,5)`. Every later step was checked against it.
 
 ## Persistence and save commands
 
@@ -135,22 +173,42 @@ The [macro trial](#macro-write-save-readback-and-clear-life-cycle) adds `08 c1 0
 
 | Command | Saves | Evidence |
 | --- | --- | --- |
-| `08 c1 00 <token>` `KEY_M1_CRC` | Page `0x02` | Macro save and reset each survived a reboot |
-| `08 c2 01 <token>` `KEY_M2_CRC` | Page `0x04` | Remap and its single reset each survived a reboot |
-| `08 c8 <layer> <token>` `KEY_M3_CRC` | Page `0x13` (by name; not reboot-tested here) | The stock layer-3 saves carried it; the stock-saved DKS trigger [survived a power cycle](#a-dks-record-on-the-same-page-family); `08 c8 02 <value>` [rewrote the page token](#write-frames-proven-on-hardware) |
-| `08 c9 00 <token>` `MAG_CFG_M1_CRC` | M1 bank | Offline timeline above; not reboot-tested here |
-| `08 ca 00 <token>` `MAG_CFG_M2_CRC` | M2 bank | M2 edit and its restoration each survived a reboot |
-| `08 cb`, `08 c5` | M3 bank, MixEnter (by name only) | Not sent |
-| `08 f2` `DRIVER_ED` | `LIGHT_CFG` (`0x11`) and MB (`0x06`) | Edit and restoration each survived a reboot. It did **not** save a pending M1 type-1 edit or Programming-1 remap. |
-| `08 e2 ff` (`HOOK_ED` with tag `ff`) | Nothing observed | No reply; pending lighting reverted |
-| `08 02` with a changed `fps_enhance` | `DEV_INIT`, then reboots | `DEV_INIT[12]` kept |
-| `08 0d` CBK, `08 0f` G24 | Probably their own page | Each answered by `00 fe 00 … ff 00` at 168–180 ms without a separate save command. Neither was reboot-tested. |
+| `08 c1 00 <token>` `KEY_M1_CRC` | Page `0x02` | Macro saves and resets survived reboots (`claude-f-macro-…`, `claude-j-macro2-…`) |
+| `08 c2 01 <token>` `KEY_M2_CRC` | Page `0x04` | Remap, macro and their single resets survived reboots |
+| `08 c8 02 <token>` `KEY_M3_CRC` | Page `0x13` | Layer-3 macro and its reset survived reboots (`claude-j-macro2-…`); the stock-saved DKS assignment [survived a power cycle](#a-dks-record-on-the-same-page-family) |
+| `08 c9 00 <token>` `MAG_CFG_M1_CRC` | M1 bank | M1 edit and its restoration survived host-side restarts (`claude-r-restart-…`); offline timeline above |
+| `08 ca 01 <token>` `MAG_CFG_M2_CRC` | M2 bank | M2 edit and its restoration survived reboots (sent as `ca 00` in `claude-d-…`, which wrote the token into M1's slot) |
+| `08 cb 02 <token>` `MAG_CFG_M3_CRC` | M3 bank | M3 edit and its restoration survived host-side restarts |
+| `08 c5 00 <token>` `ME_CRC` | MixEnter (`0x08`) | ME edit and its restoration survived reboots (`claude-l-persist3-…`, `SAVE_END` after 338–340 ms); an ME edit followed only by `08 f2` reverted |
+| `08 f2` `DRIVER_ED` | `LIGHT_CFG` (`0x11`), MB (`0x06`), MT (`0x07`), MC (`0x09`) and `DEV_INIT` | Each edit and its restoration survived a reboot or host-side restart (`SAVE_END` after 197–391 ms). It did **not** save a pending M1 type-1 edit, Programming-1 remap or MixEnter edit. |
+| `08 e2 ff` (`HOOK_ED` with tag `ff`) | Nothing | No reply; pending lighting reverted |
+| `08 e1` / `08 e2` (`HOOK_OP`/`HOOK_ED`, byte 2 zero) | Nothing | No reply and no change in any image; a wrapped remap reverted on restart |
+| `08 02` with a changed `fps_enhance` | `DEV_INIT`, then reboots | `DEV_INIT[12]` kept. Any other plain `08 02` write is not saved. |
+| `08 0d` CBK, `08 0f` G24 | Their own page (self-saving) | Each answered by `00 fe 00 … ff 00` after 168–181 ms; a Combo slot and `G24_SET 4` survived a reboot without any other save, and their restorations did as well (`claude-o-persist4-…`, `claude-l-persist3-…`) |
 
-The token bytes (`CRC_VALUE`) are chosen by the host. The `*_CRC` frame carries them in the same order as the page header and the token read reply, and the firmware stores them with the page. Stock MMPanel computes the magnetic tokens over its own cache files ([reproduced byte for byte](MMPanel_STATIC_ANALYSIS.md#j2w68-magnetic-cache-tokens)) and compares the read token with its cache at startup. The device does not compute or check them against the page content: the experiments above re-sent the existing tokens and the saves succeeded. Re-sending a different token was not tested in this series. `CRC_LAYER` (byte 2) was `00` for `ca` and `c1` and `01` for `c2`, as in the stock captures; its role is not isolated.
+### Token slots and new tokens
 
-Not yet isolated: whether a plain `08 02` write of a non-rebooting field persists without another command. The reboot trigger is itself a `08 02` write that saves DEV, so this needs a real cable disconnect or power removal.
+The token bytes (`CRC_VALUE`) are chosen by the host and stored as sent: the `*_CRC` frame carries them in the same order as the page header and the token read reply. Stock MMPanel computes the magnetic tokens over its own cache files ([reproduced byte for byte](MMPanel_STATIC_ANALYSIS.md#j2w68-magnetic-cache-tokens)) and compares the read token with its cache at startup. The device does not compute or check them against the page content.
 
-**Consequences.** The Studio write paths documented here send no `*_CRC` or `08 f2` report. Its magnetic, lighting, counter-strafe and selector edits are therefore RAM-only: they are expected to revert after a reboot, and the M1 case [reverted after a USB reconnect](#completed-m1-write-did-not-survive-usb-reconnection). Its Programming record writes add `08 e1`/`08 e2` bookends with byte 2 zero; that `08 e2` form was not tested in the reboot series. The earlier independent DKS write [reported to survive an unplug](#the-dks-record-verified-end-to-end) used those bookends and no `08 c8`; this conflicts with the reverted Programming-1 remap above and remains unresolved. The stock exit sequence `08 c1 00 … / 08 c8 02 … / 08 f2 / 08 e2 ff` and the `08 f2` navigation unload fit the model: the `*_CRC` reports and `08 f2` save, and `08 e2 ff` does not.
+**`CRC_LAYER` (byte 2) selects the token slot, by index 0–2, independently of the command id; the command id selects which table is written to flash.** In `claude-o-persist4-stage-…`, `08 ca 00 11 22 33 44` with M1 active changed M1's reported token (in RAM) to `11 22 33 44`, left M2's token alone and did not save M1: after the reboot M1's token and its unsaved edit were back. In `claude-o-persist4-restore-…195651z`, `08 ca 01 55 66 77 88` changed M2's token and the new token survived the reboot; `08 ca 01 f0 71 80 2f` restored it, also across a reboot (`…195707z`, `…195729z`). A token different from the stored one is therefore accepted and persisted, so a client can deliberately invalidate the vendor app's host cache by saving with a new token.
+
+This explains two archived observations: the earlier `08 ca 00` after an M2 edit (stock, and `claude-d-persist1-…`) saved M2 while writing its token into M1's slot, and the [page `0x02` token change after a layer-3 save](#layer-3-remap-readback-on-page-0x13) came from stock `08 c8 00 …`, which saves layer 3 but writes the layer-1 slot. A save should use the matching pair: `c1 00`, `c2 01`, `c8 02`, `c9 00`, `ca 01`, `cb 02`, the forms stock uses in its startup sync.
+
+### Host-side restart experiments
+
+Because the `fps_enhance` reboot itself saves DEV, the later runs also used a host-side restart of the SU68 composite device instance (`pnputil /restart-device`; no frame is sent to the keyboard). Each `claude-r-restart-stage-…` capture staged changes and each following `claude-r-restart-check-…` capture read the complete state after the restart:
+
+| Stage (SHA-256 prefix) | Staged | Check after the restart (SHA-256 prefix) |
+| --- | --- | --- |
+| `…stage-20261122t200130z` (`3c57a5715277a0a1`) | Unsaved `0x11[3]` `40 → 41` and a plain `08 02` with `is_win_lock` 1 | `…check-…200148z` (`11d6910e60310071`): both back; equal to `claude-baseline3-…` |
+| `…stage-dev-f2-…200230z` (`6ff2fd4d1276bc62`) | `is_win_lock` 1, then `08 f2` (`SAVE_END` after 197 ms) | `…check-…200247z` (`9d721f7fbe90108a`): `DEV_INIT[5] = 01` kept; the original frame plus `08 f2` restored it, confirmed after another restart (`…200306z`, `0001a553f6facbaf`) |
+| `…stage-hook-…200317z` (`e0d8da3741135ffa`) | `08 e1`, Programming-1 remap A → B, `08 e2` (no `*_CRC`) | `…check-…200337z` (`068e0760691c29ca`): reverted |
+| `…stage-hook-end-…200406z` (`37de76d0dfbb24f0`) | Bare remap, then `08 e2` | `…check-…200426z` (`5ff4da6d079609a9`): reverted |
+| `…stage-mag-…200513z` (`5e6b66b73a26fba9`) | M1 Space `fix_down` 190 + `08 c9 00 <token>` (174 ms); M3 Space (inactive) `fix_down` 190 + `08 cb 02 <token>` (169 ms) | `…check-…200531z` (`0de3cc061c3662f5`): both kept; restored the same way, confirmed after another restart (`…200550z`, `890e852eb2718e54`) |
+
+So any USB re-enumeration loses unsaved settings; **plain `08 02` writes are not persistent and `08 f2` saves DEV**; the `08 e1`/`08 e2` wrapper saves nothing. In `claude-o-persist4-stage-…` an unsaved `LIGHT_CFG` change, an unsaved M1 type-1 edit and an unsaved Programming-1 remap carrying `KEY_MEM = 1` were left untouched for 120 s and all reverted on reboot: there is no deferred save, and `KEY_MEM` is not a commit flag. The same run set a Combo slot and `G24_SET 4` with no `08 f2`; both survived the reboot, and `CBK_RESET` and `G24_SET 1` restored them, also across a reboot.
+
+**Consequences.** An edit is stored only by its table's save command; a reboot, a host-side restart or a USB reconnect discards anything unsaved. The Studio write paths as documented in this file (before any save feature) send no `*_CRC` or `08 f2` report, so their edits are not stored; the M1 case [reverted after a USB reconnect](#completed-m1-write-did-not-survive-usb-reconnection). The `08 e1`/`08 e2` bookends of the Studio Programming writes save nothing. The earlier report that an `e1`/`e2`-wrapped DKS write [survived an unplug](#the-dks-record-verified-end-to-end) was not reproduced by the controlled runs above and is superseded. The stock exit sequence `08 c1 00 … / 08 c8 02 … / 08 f2 / 08 e2 ff` and the `08 f2` navigation unload fit the model: the `*_CRC` reports and `08 f2` save, and `08 e2 ff` does not.
 
 ## Observed version query
 
@@ -479,7 +537,7 @@ The first version of this table read `d[4]` as a one-based key number and the tr
 
 Writing interval `0x32` changed `page[262]` from `0x14` to `0x32`; writing `0x14` changed it back. Clearing uses `08 03 02` plus 17 payload bytes, with only `d[4]` set to the key index. In this test it changed `page[220]` back to `0x00` and left the interval intact. All three writes succeeded without the stock client's `08 c8` frame.
 
-The behaviour matches the fields exactly. With key 5 assigned trigger `Z` the device injected `z` 0.4 ms after every release of `5` and held it for 18.7–21.1 ms, which tracks the interval; after assigning trigger `X` from this client the injection became `x` for 18.1–19.0 ms; after the clear, releasing `5` injected nothing at all. The assignment also survived an unplug and reconnect, so it is stored in device flash. *This retention result conflicts with the later [reboot experiments](#reboot-experiments), in which a Programming record write without a `*_CRC` save reverted. That trial's bookends were `08 e1`/`08 e2` with byte 2 zero, which the reboot series did not test, and no capture covers the interval between write and reconnect. The discrepancy is unresolved.*
+The behaviour matches the fields exactly. With key 5 assigned trigger `Z` the device injected `z` 0.4 ms after every release of `5` and held it for 18.7–21.1 ms, which tracks the interval; after assigning trigger `X` from this client the injection became `x` for 18.1–19.0 ms; after the clear, releasing `5` injected nothing at all. The assignment also survived an unplug and reconnect, so it is stored in device flash. *Superseded: this retention result was not reproduced. In controlled [host-side restart runs](#host-side-restart-experiments) a Programming-1 remap wrapped in `08 e1`/`08 e2`, and a bare remap followed by `08 e2`, both reverted, and `08 e1`/`08 e2` alone changed no image. Only the `KEY_M*_CRC` save stores a Programming page. No capture covers the interval between this historical write and the reconnect, so an unrecorded save (for example by the stock panel) cannot be excluded.*
 
 The one hard limit is readback. Every answerable selector was swept — `0x00`, `0x01`, `0x02`, `0x04`, `0x06`, `0x07`, `0x08`, `0x09`, `0x0d`, `0x0f`, `0x11`, `0x13`, `0x18` and the bank pages `0x19`/`0x1a`/`0x1b` of 704 bytes each; selectors with no page echo the previous page header instead — and the only bytes a DKS save moves anywhere are `page[220]` and `page[262]` on page `0x13`. No trigger field was identified in the sampled bytes. The client cannot currently display, back up, or restore the trigger; clearing an assignment is not restoration. The sweep used the advertised bytes only, not the [full fragment payload prefix](#fragment-projections-and-candidate-record-layout). The stock panel avoids this by keeping the assignment in its own cache file. The complete page does contain the trigger (`dks.key_row`/`dks.key_col`, full `[381,382]` for key 5), and a native single reset restored the whole page including that pair; see [record addressing](#programming-record-addressing-and-complete-page-readback). Studio's DKS readback still checks only the projected fields.
 
