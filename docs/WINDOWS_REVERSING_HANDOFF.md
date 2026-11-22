@@ -37,6 +37,8 @@ The subsequent [live read-only USBPcap run](PROTOCOL.md#current-read-only-su68-b
 
 After the operator explicitly approved stock startup, a [5.4.1.0 stock USBPcap run](PROTOCOL.md#stock-5410-startup-on-the-wired-su68) verified the real J2W68 navigation path and byte-for-byte agreement with the 4.64 startup frames. A separate [tray-exit capture](PROTOCOL.md#stock-exit-reports-and-persistence-limits) matched the USB report to Frida's `WriteFile` and `NtWriteFile` observations. The panel is closed after the test. No settings edit, IAP transition or reconnect occurred, and no persistence inference follows.
 
+With MMPanel closed, an operator-assisted [A/S/D overlap capture](PROTOCOL.md#the-counter-strafe-modes-are-bare-selector-frames) established the actual `MI_01` key report order and absence of vendor interrupt traffic on the current Programming-1 fixture. No settings were changed; this is the physical baseline, not yet a comparison of selected layer-3 modes.
+
 ## Where to restart the analysis
 
 1. Confirm the 5.4.1.0 digest and retain the same file for each comparison. Start with REA's managed artifact, members, and native-boundary inspection, and dnSpyEx for CIL and resources. Record incomplete or malformed metadata rather than treating it as an absent code path.

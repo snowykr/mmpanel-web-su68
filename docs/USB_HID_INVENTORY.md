@@ -68,6 +68,8 @@ modes, host requests, or revisions. The keyboard collection was absent from
 the recorded WebHID chooser result below; the bitmap was observed by USBPcap,
 not by this WebHID client.
 
+The [later SU68-only A/S/D and overlap trial](PROTOCOL.md#the-counter-strafe-modes-are-bare-selector-frames) contained 14 successful `0x82` input reports and no interrupt traffic at all on either vendor endpoint pair. This narrows the passive wired observation; it still does not establish what Report `0x05` does.
+
 A separate offline scan checked both vendor endpoint pairs after each matched normal-mode device descriptor in six attributed USBPcap captures. It counted complete, data-bearing interrupt OUT submissions and IN completions at the SU68 bus/address; zero-length completions and control transfers are excluded.
 
 | Capture | `MI_02` OUT / IN (`0x03` / `0x83`) | `MI_03` OUT / IN (`0x04` / `0x84`) |

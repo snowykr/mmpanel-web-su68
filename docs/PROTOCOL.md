@@ -813,6 +813,8 @@ On `0x13`, `[1328]` is a readback indicator for these frames: `0x00` off, `0x04`
 
 Verified from this client in the served Studio page against the real device: `Counter-strafe mode is now WASD DKS (page changed at 732, 1328, 1372)`, then `now SNAP (page changed at 1328)`, then `now off (page changed at 732, 1328, 1372)`, leaving page `0x13` byte-identical to its pre-test content.
 
+On `snowin`, with MMPanel closed and no settings writes, the operator made isolated physical A, S and D presses, then overlapped A → D and D → A with the second key released first. `stock-541-physical-read-20261122T172814840Z/trace.pcap` (SHA-256 `7f99b015ef7ea73a96778cff91d209fcd4104b8c9aebd41503deafed347714a`) contains a matched `2233:0061` descriptor and exactly 14 successful `MI_01` input reports. Frames 7–17 gave isolated A, S, D states, each followed by release. Frames 19/21/23/25 gave `A → A+D → A → released`; 27/29/31/33 gave `D → A+D → D → released`. No other keys or settings traffic appeared. These establish normal overlapping output on the unchanged Programming-1 fixture, not the behavior of the three selected Programming-3 modes. They do not independently verify S or D's magnetic matrix coordinates.
+
 The stock mode controls send their frame immediately, with no save step. The panel's segment indicator can remain on DKS after another mode is selected, so prefer the verified `0x13` readback over the UI indication.
 
 ### Combo page baseline
