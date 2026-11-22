@@ -27,6 +27,7 @@ export type LivePageSummary = {
   combo: ReturnType<typeof readJ2w68ComboBaseline>;
   deviceConfig?: ReturnType<typeof readJ2w68DeviceConfig>;
   wirelessAirRate?: number;
+  lightingPreset?: { activeIndex: number; normalCustom: number; normalRgb: string; eqConfig: string };
 };
 
 type BatchResult = Su68BatchChange & { applied: number; skipped: number; failure: Su68BatchEditError | null };
@@ -375,6 +376,12 @@ export function useLiveRead() {
         : { page: await readOwnedSu68Page(hid, controller.signal, selector, snapshot ?? undefined, options), macro: undefined };
       controller.signal.throwIfAborted();
       if (mounted.current) {
+        const full = result.candidateFullBytes;
+        // Read the retained MB_INIT bytes, not the short advertised projection.
+        const lightingPreset = result.selector === lightPageSelector && full?.length === 218 ? {
+          activeIndex: full[0], normalCustom: full[10], normalRgb: hex(full.subarray(11, 14)),
+          eqConfig: hex(full.subarray(2, 8)),
+        } : undefined;
         setPage({ selector: result.selector, fragments: result.fragments, bytes: result.bytes.length,
           candidateBytes: result.candidateFullBytes?.length ?? null,
           head: Array.from(result.bytes.slice(0, 32), value => value.toString(16).padStart(2, '0')).join(' '),
@@ -382,7 +389,7 @@ export function useLiveRead() {
           macroDescriptor: readJ2w68MacroDescriptor(result.selector, result.candidateFullBytes), macro,
           combo: result.selector === j2w68ComboPageSelector ? readJ2w68ComboBaseline(result.candidateFullBytes) : null,
           deviceConfig: result.selector === 0x01 ? readJ2w68DeviceConfig(result.candidateFullBytes) : undefined,
-          wirelessAirRate: result.selector === 0x0f ? result.candidateFullBytes?.[0] : undefined });
+          wirelessAirRate: result.selector === 0x0f ? result.candidateFullBytes?.[0] : undefined, lightingPreset });
         if (result.selector === lightingZonePageSelector) setLightingReadback({ page: result });
         if (result.selector === lightPageSelector) {
           if (recoveryRef.current) invalidateOwnedSu68FpsSpeedPage(hid);

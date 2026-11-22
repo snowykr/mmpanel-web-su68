@@ -622,6 +622,11 @@ export function LiveSnapshot({
         {snapshot?.bank === 2 && <LiveM2SpaceHead {...{ status, snapshot, recoveryBaseline, m2SpaceHead, onWriteM2SpaceHead }} />}
         {page && <p className="muted">Last page read, 0x{page.selector.toString(16)}: {page.fragments} fragments, {page.bytes} advertised bytes{page.candidateBytes !== null ? `, ${page.candidateBytes} candidate bytes` : ''}, first advertised bytes{" "}
           <code className="count">{page.head}</code>.</p>}
+        {page?.lightingPreset && <p className="muted" role="status">
+          Active backlight preset: {lightEffects.find(effect => effect.index === page.lightingPreset?.activeIndex)?.label ?? 'Unknown'} ({page.lightingPreset.activeIndex}).
+          {' '}Stored Normal preset: raw custom flag {page.lightingPreset.normalCustom}, RGB <code>{page.lightingPreset.normalRgb}</code>.
+          {' '}EQ configuration bytes: <code>{page.lightingPreset.eqConfig}</code> (not device gain readback).
+        </p>}
         {page?.selector === 0x01 && <DeviceSettingsReadback config={page.deviceConfig ?? null} />}
         {page?.selector === 0x0f && <p className="muted" role="status">{page.wirelessAirRate === undefined
           ? 'Wireless AirRate unknown: the page did not match the measured fragment shape.'
