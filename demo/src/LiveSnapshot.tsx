@@ -38,7 +38,8 @@ type LiveSnapshotProps = {
   pageCrcs: readonly { opcode: number; crc: number }[] | null;
   page: LivePageSummary | null;
   remap: string | null;
-  lighting: { states: Record<LightingZone, boolean> | null; brightness: BacklightBrightness | null; brightnessTarget: BacklightBrightness | null; note?: string } | null;
+  lighting: { states: Record<LightingZone, boolean> | null; brightness: number | null;
+    zoneWritable: boolean; brightnessTarget: BacklightBrightness | null; note?: string } | null;
   fpsSpeed: { speed: FpsSpeed; target: FpsSpeed; note?: string } | null;
   trace: readonly string[];
   onActivateMagneticBank: (bank: 1 | 2 | 3) => void;
@@ -682,7 +683,7 @@ export function LiveSnapshot({
         {fpsSpeed && <p className="muted" role="status">{fpsSpeed.note ?? `FPS speed: ${fpsSpeed.speed} (raw).`}</p>}
         <div className="muted">
           <span>Lighting zones (not a backlight preset)</span>{" "}
-          {lightingZoneEntries && lightingZoneEntries.map(({ zone, enabled, label }) => (
+          {lighting?.zoneWritable && lightingZoneEntries?.map(({ zone, enabled, label }) => (
             <span key={zone}>
               <button className="quiet" type="button" disabled={writingBlocked}
                 onClick={() => onWriteLightingZone(zone, !enabled)}>{enabled ? 'Turn off' : 'Turn on'} {label}</button>{" "}
@@ -705,9 +706,10 @@ export function LiveSnapshot({
             </span>
           ))}
           <span>{lighting.note ?? (lighting.brightness !== null
-            ? `Backlight brightness: ${lighting.brightness} (raw).`
-            : lighting.states === null ? 'Page 0x11 did not return a recognized stock lighting preimage; writes are disabled.' : null)}</span>
-          {lighting.brightness === 216 && ' All four switch settings read ON. Restore brightness to 255 before changing a zone.'}
+            ? `Backlight brightness: ${lighting.brightness} (raw).` : 'Page 0x11 did not return a complete lighting page.')}</span>
+          {lighting.brightness !== null && lighting.states === null && ' Switch values are unrecognized.'}
+          {!lighting.zoneWritable && brightnessTarget === null && ' Zone and brightness writes are disabled for this readback.'}
+          {brightnessTarget === 255 && ' All four switch settings read ON. Restore brightness to 255 before changing a zone.'}
         </p>}
         <div className="muted">
           <span>DKS record {advancedAssignmentKeyIndex} (layer 3)</span>{" "}

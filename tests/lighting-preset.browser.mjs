@@ -14,6 +14,10 @@ export async function verifyBacklightBrightness(page, url) {
   return { clean, drift };
 }
 
+export function verifyReadOnlyLighting(page, url) {
+  return verifyLighting(page, url, 'lighting-readonly');
+}
+
 async function verifyLighting(page, url, scenario) {
   const origin = new URL(url).origin;
   assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
@@ -25,7 +29,8 @@ async function verifyLighting(page, url, scenario) {
     const preset = new Uint8Array(218);
     preset[0] = scenario === 'preset-mismatch' ? 4 : 22;
     preset.set([0xba, 0x28], 204); // edited FPS speed 10426
-    const zones = hex('ffffffff000101010001400100010a070850');
+    const zones = hex(scenario === 'lighting-readonly'
+      ? 'ffffff40000101010000400000010a070850' : 'ffffffff000101010001400100010a070850');
     const sends = [];
     const replies = [];
     const reports = [{ reportId: 4, items: [{ reportSize: 8, reportCount: 20 }] }];
@@ -110,23 +115,27 @@ async function verifyLighting(page, url, scenario) {
         if (!warning.textContent.includes('not a measurement of the LEDs')) throw Error('Physical lighting note implies an LED measurement');
         (await button('Read lighting zones')).click();
         await poll('reported zone flags', () => [...document.querySelectorAll('[role="status"]')].find(p =>
-          p.textContent.startsWith('Reported switches: ') && p.textContent.includes('Under Light ON')));
-        (await button('Set backlight brightness to 216')).click();
+          p.textContent.startsWith('Reported switches: ') &&
+          p.textContent.includes(mock.scenario === 'lighting-readonly' ? 'Under Light OFF' : 'Under Light ON')));
+        if (mock.scenario !== 'lighting-readonly') (await button('Set backlight brightness to 216')).click();
       }
-      const outcome = mock.scenario.startsWith('preset') ? 'Backlight preset 22' : 'Backlight brightness is 216';
+      const outcome = mock.scenario.startsWith('preset') ? 'Backlight preset 22' :
+        mock.scenario === 'lighting-readonly' ? 'Backlight brightness: 64 (raw).' : 'Backlight brightness is 216';
       const message = await poll('lighting result', () => [...document.querySelectorAll('[role="status"], [role="alert"]')]
         .find(el => el.getAttribute('role') === 'alert' || el.textContent.includes(outcome))?.textContent);
       return {
         viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth, message,
         sends: mock.sends, replies: mock.replies, speed: mock.preset[204] | (mock.preset[205] << 8), opened: mock.device.opened,
         reverse: [...document.querySelectorAll('button')].some(el => !el.disabled && el.textContent.trim() === 'Set backlight brightness to 255'),
+        zoneWriteControls: [...document.querySelectorAll('button')].filter(el =>
+          !el.disabled && /^(Turn (on|off) .* Light|Set backlight brightness to \d+)$/.test(el.textContent.trim())).length,
       };
     });
     assert.deepEqual(result.viewport, [1280, 720]);
     assert.ok(result.width <= 1280);
     assert.equal(result.speed, 10426);
     assert.equal(result.opened, false);
-    const requests = scenario.startsWith('preset') ? [6, 17] : [17, 17, 6, 17, 6];
+    const requests = scenario.startsWith('preset') ? [6, 17] : scenario === 'lighting-readonly' ? [17] : [17, 17, 6, 17, 6];
     const settings = result.sends.filter(([, command]) => command !== 0);
     assert.deepEqual(result.sends.filter(([, command]) => command === 0),
       requests.map(selector => [8, 0, selector, ...Array(17).fill(0)]));
@@ -135,6 +144,10 @@ async function verifyLighting(page, url, scenario) {
       assert.equal(result.message, scenario === 'preset'
         ? 'Backlight preset 22 is already active; no settings were written.'
         : 'The stored parameters for FPS differ from the captured preset. No settings were written.');
+      assert.deepEqual(settings, []);
+    } else if (scenario === 'lighting-readonly') {
+      assert.match(result.message, /Back Light ON.*Under Light OFF.*Enter Light ON.*Single Light ON.*brightness: 64 \(raw\).*writes are disabled/);
+      assert.equal(result.zoneWriteControls, 0);
       assert.deepEqual(settings, []);
     } else {
       const drift = scenario === 'brightness-drift';

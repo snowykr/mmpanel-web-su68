@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { activateOwnedSu68MagneticBank, applyOwnedSu68Edit, applyOwnedSu68MagneticBatch, applyOwnedSu68M2SpaceHead, invalidateOwnedSu68FpsSpeedPage, isBoundFpsSpeedDevice, isBoundLightingDevice, isSu68SnapshotRestored, m2SpaceHeadTarget, readOwnedSu68Info, readOwnedSu68Layer1Macro, readOwnedSu68Page, readOwnedSu68PageCrcs, readOwnedSu68Session, remapOwnedSu68Binding, setOwnedSu68Dks, setOwnedSu68Light, setOwnedSu68Mode, setOwnedSu68Type, Su68BatchEditError, Su68RecoveryRequiredError, writeOwnedSu68BacklightBrightness, writeOwnedSu68FpsSpeed, writeOwnedSu68LightingZone,
   type LiveHid, type LivePage, type LiveSnapshot, type M2SpaceHeadTarget, type MagneticRecord, type Su68BatchChange } from './liveReadSession';
-import { lightPageSelector, lightingZonePageSelector, lightingZones, layerPage, readBacklightBrightness, readCounterStrakeMode, readFpsSpeed, readLightingZoneStates, readProgrammingBindings, type BacklightBrightness, type CounterStrakeMode, type FpsSpeed, type J2w68Layer, type LightingZone } from '../../tools/encode_j2w68_remap';
+import { lightPageSelector, lightingZonePageSelector, lightingZones, layerPage, readBacklightBrightness, readCounterStrakeMode, readFpsSpeed, readProgrammingBindings, readReportedLightingPage, type BacklightBrightness, type CounterStrakeMode, type FpsSpeed, type J2w68Layer, type LightingZone } from '../../tools/encode_j2w68_remap';
 import { j2w68ComboPageSelector, readJ2w68ComboBaseline, readJ2w68DeviceConfig, readJ2w68MacroDescriptor } from '../../tools/decode_j2w68';
 import type { J2w68Bank } from '../../tools/read_j2w68';
 
@@ -43,10 +43,13 @@ export function useLiveRead() {
   const [remap, setRemap] = useState<string | null>(null);
   const [lightingReadback, setLightingReadback] = useState<{ page: LivePage; note?: string } | null>(null);
   const lightingBytes = lightingReadback?.page.candidateFullBytes ?? null;
-  const lightingStates = readLightingZoneStates(lightingBytes);
   const brightness = readBacklightBrightness(lightingBytes);
   const brightnessTarget: BacklightBrightness | null = brightness === null ? null : brightness === 255 ? 216 : 255;
-  const lighting = lightingReadback && { states: lightingStates, brightness, brightnessTarget, note: lightingReadback.note };
+  const reportedLighting = readReportedLightingPage(lightingBytes);
+  const lighting = lightingReadback && {
+    states: reportedLighting?.states ?? null, brightness: reportedLighting?.brightness ?? null,
+    zoneWritable: reportedLighting?.zoneWritable ?? false, brightnessTarget, note: lightingReadback.note,
+  };
   const [fpsSpeedReadback, setFpsSpeedReadback] = useState<{ page: LivePage; note?: string } | null>(null);
   const currentFpsSpeed = readFpsSpeed(fpsSpeedReadback?.page.candidateFullBytes ?? null);
   const fpsSpeed: { speed: FpsSpeed; target: FpsSpeed; note?: string } | null = currentFpsSpeed === null ? null : {
@@ -611,7 +614,7 @@ export function useLiveRead() {
     } finally { active.current = null; }
   }
   function writeLightingZone(zone: LightingZone, enabled: boolean) {
-    if (lightingStates === null || lightingStates[zone] === enabled) return;
+    if (!reportedLighting?.zoneWritable || reportedLighting.states?.[zone] === enabled) return;
     return writeLighting(async (hid, signal, page) => {
       const result = await writeOwnedSu68LightingZone(hid, signal, zone, enabled, page, { trace: record });
       const label = lightingZones[zone].label;

@@ -463,22 +463,33 @@ const lightingBaseline = [
 
 const lightingZoneOffsets: readonly number[] = Object.values(lightingZones).map(({ offset }) => offset);
 
-export function readLightingZoneStates(candidateFullBytes: Uint8Array | null): Record<LightingZone, boolean> | null {
-  if (candidateFullBytes === null || candidateFullBytes.byteLength !== lightingBaseline.length) return null;
-  for (let index = 0; index < lightingBaseline.length; index++) {
-    const value = candidateFullBytes[index];
-    if (lightingZoneOffsets.includes(index)) {
-      if (value !== 0x00 && value !== 0x01) return null;
-    } else if (value !== lightingBaseline[index]) {
-      return null;
-    }
-  }
+function decodeLightingZoneStates(bytes: Uint8Array): Record<LightingZone, boolean> | null {
+  if (lightingZoneOffsets.some(offset => bytes[offset] > 1)) return null;
   return {
-    back: candidateFullBytes[lightingZones.back.offset] === 0x01,
-    under: candidateFullBytes[lightingZones.under.offset] === 0x01,
-    enter: candidateFullBytes[lightingZones.enter.offset] === 0x01,
-    single: candidateFullBytes[lightingZones.single.offset] === 0x01,
+    back: bytes[lightingZones.back.offset] === 1,
+    under: bytes[lightingZones.under.offset] === 1,
+    enter: bytes[lightingZones.enter.offset] === 1,
+    single: bytes[lightingZones.single.offset] === 1,
   };
+}
+
+function matchesLightingZonePreimage(bytes: Uint8Array) {
+  for (let i = 0; i < bytes.length; i++) {
+    if (bytes[i] !== lightingBaseline[i] && !lightingZoneOffsets.includes(i)) return false;
+  }
+  return true;
+}
+
+// A complete page can report raw settings even when no measured write applies.
+export function readReportedLightingPage(bytes: Uint8Array | null) {
+  if (bytes?.length !== lightingBaseline.length) return null;
+  const states = decodeLightingZoneStates(bytes);
+  return { brightness: bytes[backlightBrightnessOffset], states, zoneWritable: states !== null && matchesLightingZonePreimage(bytes) };
+}
+
+export function readLightingZoneStates(bytes: Uint8Array | null): Record<LightingZone, boolean> | null {
+  if (bytes?.length !== lightingBaseline.length || !matchesLightingZonePreimage(bytes)) return null;
+  return decodeLightingZoneStates(bytes);
 }
 
 // The stock Back Light brightness slider was measured only with all four
