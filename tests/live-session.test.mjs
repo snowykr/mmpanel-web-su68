@@ -4,7 +4,7 @@ import { bases, programmingTokens } from './fixtures/j2w68-hardware.mjs';
 import { createFakeSu68 } from './fixtures/fake-su68-hid.mjs';
 import {
   activateOwnedSu68MagneticBank, applyOwnedSu68Edit, applyOwnedSu68MagneticBatch, mergeLiveScene, readOwnedSu68Scene,
-  readOwnedSu68Session, saveOwnedSu68, sceneFromSnapshot, Su68BatchEditError, writeOwnedSu68,
+  readOwnedSu68Session, saveOwnedSu68, sceneFromSnapshot, Su68BatchEditError, writeOwnedSu68, writeOwnedSu68Steps,
 } from '../demo/src/liveReadSession.ts';
 
 const unhex = text => Uint8Array.from(Buffer.from(text, 'hex'));
@@ -108,4 +108,46 @@ test('scene reads merge, and a disconnect during a write fails the session witho
   assert.deepEqual(Object.keys(scene.images).sort(), ['dev', 'light', 'm1', 'mb']);
   await assert.rejects(writeOwnedSu68(hid, signal(), { kind: 'light', field: 'swBright', value: 0x41 }, scene.images.light, scene));
   assert.equal(fake.log.writes.length, 1);
+});
+
+test('an aborted write send fences the device until the native send settles, then I/O works again', async () => {
+  const { fake, hid } = rig({ sendDelayMs: logical => (logical[1] === 0x02 ? 300 : 0) });
+  const snapshot = await readOwnedSu68Session(hid, signal(), undefined, { bank: 1 });
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(new Error('cancelled')), 60);
+  await assert.rejects(writeOwnedSu68(hid, controller.signal, { kind: 'dev', field: 'isWinLock', value: 1 },
+    snapshot.configuration, snapshot), /still settling/);
+  assert.equal(fake.log.writes.length, 1);
+  await assert.rejects(readOwnedSu68Session(hid, signal(), snapshot, { bank: 1 }), /still in flight/);
+  assert.equal(fake.log.writes.length, 1, 'no second frame');
+  await new Promise(resolve => setTimeout(resolve, 400));
+  const reread = await readOwnedSu68Session(hid, signal(), snapshot, { bank: 1 });
+  assert.equal(reread.configuration[5], 1, 'the frame landed; only a re-read shows it');
+  assert.equal(fake.device.opened, false);
+});
+
+test('counter-strafe from layer 1: a verified layer-3 selection, then the mode frame, on one handle', async () => {
+  const { fake, hid } = rig();
+  const scene = await readOwnedSu68Scene(hid, signal(), ['dev', 'p3']);
+  const { results, failure } = await writeOwnedSu68Steps(hid, signal(), [
+    { request: { kind: 'dev', field: 'keyLayer', value: 2 }, base: scene.images.dev },
+    { request: { kind: 'counter-strafe', mode: 'wasdDks' }, base: scene.images.p3 },
+  ], scene);
+  assert.equal(failure, undefined);
+  assert.deepEqual(results.map(r => r.outcome), ['applied', 'applied']);
+  assert.deepEqual(fake.log.writes, ['0802050002010100010a01370000010000000000', '0803090000000000000000000000000000000000']);
+  for (const [row, col] of [[1, 2], [2, 1], [2, 2], [2, 3]]) assert.equal(results[1].after.images.p3[8 + 64 * (row * 15 + col)], 4);
+
+  // A stale page 0x13 stops before the mode frame; the selection already applied is reported.
+  const { fake: fake2, hid: hid2 } = rig();
+  const scene2 = await readOwnedSu68Scene(hid2, signal(), ['dev', 'p3']);
+  const stale = Uint8Array.from(scene2.images.p3);
+  stale[100] ^= 1;
+  const second = await writeOwnedSu68Steps(hid2, signal(), [
+    { request: { kind: 'dev', field: 'keyLayer', value: 2 }, base: scene2.images.dev },
+    { request: { kind: 'counter-strafe', mode: 'snap' }, base: stale },
+  ], scene2);
+  assert.deepEqual(second.results.map(r => r.outcome), ['applied']);
+  assert.match(String(second.failure), /no longer matches/);
+  assert.equal(fake2.log.writes.length, 1);
 });

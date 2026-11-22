@@ -35,7 +35,6 @@ type LiveSnapshotProps = {
   firmware: string | null;
   pageCrcs: readonly { opcode: number; crc: number }[] | null;
   page: LivePageSummary | null;
-  remap: string | null;
   trace: readonly string[];
   onActivateMagneticBank: (bank: 1 | 2 | 3) => void;
   onReadInfo: () => void;
@@ -50,12 +49,12 @@ type LiveSnapshotProps = {
   canRestore: boolean;
   // Verified-write panels; absent when the component is mounted without a live device.
   scene?: LiveWritesProps['scene'];
-  writeNote?: LiveWritesProps['writeNote'];
+  writeNote?: { text: string; tone: 'status' | 'alert' } | null;
   onReadScene?: LiveWritesProps['onReadScene'];
   onWrite?: LiveWritesProps['onWrite'];
   onSave?: LiveWritesProps['onSave'];
-  onSaveBank?: LiveWritesProps['onSaveBank'];
-  onWriteMode?: LiveWritesProps['onWriteMode'];
+  unsaved?: LiveWritesProps['unsaved'];
+  onWriteCounterStrafe?: LiveWritesProps['onWriteCounterStrafe'];
 };
 
 function downloadSnapshot(snapshot: Snapshot, filename = `su68-m${snapshot.bank}-snapshot.json`) {
@@ -130,14 +129,14 @@ function OpenedProfile({ profile, snapshot, reading }: { profile: StoredProfile;
     `[${offset}] ${saved.toString(16).padStart(2, '0')} → ${current.toString(16).padStart(2, '0')}`).join('; ');
   return (
     <section aria-label="Opened snapshot">
-      <p><strong>{profile.name}</strong> · M{bank} · Cache token 0x{crc.toString(16).padStart(8, '0')} · active layer {activeMagneticLayer}</p>
+      <p><strong>{profile.name}</strong> · M{bank} · Cache token 0x{crc.toString(16).padStart(8, '0')} · active bank {activeMagneticLayer <= 2 ? `M${activeMagneticLayer + 1}` : `unknown (${activeMagneticLayer})`}</p>
       <button className="quiet" type="button" onClick={() => downloadJson(profile, `su68-m${bank}-profile.json`)}>Export opened profile JSON</button>
       {reading ? <p className="muted">Reading the live snapshot…</p> : !comparison ?
         <p className="muted">Read an M{bank} snapshot above to compare the same bank.</p> : <>
           <p className="muted" role="status">{comparison.records.length === 0 && comparison.trailer.length === 0
             ? 'All bank bytes match the current M' + bank + ' snapshot.'
             : `${comparison.records.length} changed record(s); ${comparison.trailer.length} changed trailing byte(s).`}{' '}
-            {comparison.crcChanged && 'The reported cache token differs. '}{comparison.activeLayerChanged && 'The reported active layer differs.'}
+            {comparison.crcChanged && 'The reported cache token differs. '}{comparison.activeLayerChanged && 'The reported active magnetic bank differs.'}
           </p>
           {comparison.records.length > 0 && <div className="key-scroll"><table>
             <caption>Changed record bytes: saved → current (hex values, decimal offsets)</caption>
@@ -506,9 +505,9 @@ function DeviceSettingsReadback({ config }: { config: NonNullable<LivePageSummar
 }
 
 export function LiveSnapshot({
-  status, error, snapshot, batch, restorePosition, bank, setBank, firmware, pageCrcs, page, remap, trace,
+  status, error, snapshot, batch, restorePosition, bank, setBank, firmware, pageCrcs, page, trace,
   onRead, onActivateMagneticBank, onReadInfo, onReadPageCrcs, onReadPage, onReadLayer1Macro, onDisconnect, onApply,
-  onApplyMagneticBatch, onRestore, canRestore, scene = null, writeNote = null, onReadScene, onWrite, onSave, onSaveBank, onWriteMode,
+  onApplyMagneticBatch, onRestore, canRestore, scene = null, writeNote = null, unsaved = [], onReadScene, onWrite, onSave, onWriteCounterStrafe,
 }: LiveSnapshotProps) {
   const titleId = useId();
   const [selected, setSelected] = useState(positionId(su68Matrix[0]));
@@ -523,8 +522,8 @@ export function LiveSnapshot({
     error: '',
   }[status];
   const errorText = error || (status === 'error' ? 'The device operation failed.' : '');
-  const writes = onReadScene && onWrite && onSave && onSaveBank && onWriteMode
-    ? { onReadScene, onWrite, onSave, onSaveBank, onWriteMode } : null;
+  const writes = onReadScene && onWrite && onSave && onWriteCounterStrafe
+    ? { onReadScene, onWrite, onSave, onWriteCounterStrafe } : null;
 
   return (
     <section className="surface" aria-labelledby={titleId}>
@@ -605,8 +604,7 @@ export function LiveSnapshot({
         </details>
         <LiveKeyEditor {...{ status, snapshot, restorePosition, onApply, onRestore, canRestore, selected, setSelected }} />
         <LiveMagneticBatch {...{ status, snapshot, batch, onApplyMagneticBatch }} />
-        {writes && <LiveWrites busy={status === 'reading'} scene={scene} snapshotBank={snapshot?.bank ?? null}
-          writeNote={writeNote} remap={remap} {...writes} />}
+        {writes && <LiveWrites busy={status === 'reading'} scene={scene} unsaved={unsaved} {...writes} />}
         <LiveProfiles snapshot={snapshot} reading={status === 'reading'} />
         <LiveCapabilities />
         {trace.length > 0 && (
@@ -622,7 +620,7 @@ export function LiveSnapshot({
           <details open>
             <summary>Raw M{snapshot.bank} matrix ({snapshot.records.length} records)</summary>
             <div className="detail-body">
-              <p className="muted">Cache token: <code className="count">0x{snapshot.crc.toString(16).padStart(8, '0')}</code> (does not verify bank contents). Active magnetic layer: {snapshot.activeMagneticLayer}. All values are raw; rows and columns are matrix coordinates, not physical key labels.</p>
+              <p className="muted">Cache token: <code className="count">0x{snapshot.crc.toString(16).padStart(8, '0')}</code> (does not verify bank contents). Active magnetic bank: {snapshot.activeMagneticLayer <= 2 ? `M${snapshot.activeMagneticLayer + 1}` : `unknown (${snapshot.activeMagneticLayer})`}. All values are raw; rows and columns are matrix coordinates, not physical key labels.</p>
               <div className="key-scroll" role="region" aria-label="Scrollable matrix table" tabIndex={0}>
                 <table>
                   <caption>M{snapshot.bank} raw matrix records</caption>

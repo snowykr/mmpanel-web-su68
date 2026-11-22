@@ -1,9 +1,8 @@
-import { readJ2w68Layer1MacroOnOpenHidDevice, readJ2w68M1OnOpenHidDevice, readJ2w68PageCrcOnOpenHidDevice, readJ2w68PageOnOpenHidDevice, readJ2w68VersionOnOpenHidDevice, writeJ2w68ModeOnOpenHidDevice } from '../../tools/read_j2w68_webhid.ts';
-import type { CounterStrakeMode } from '../../tools/encode_j2w68_remap.ts';
+import { readJ2w68Layer1MacroOnOpenHidDevice, readJ2w68M1OnOpenHidDevice, readJ2w68PageCrcOnOpenHidDevice, readJ2w68PageOnOpenHidDevice, readJ2w68VersionOnOpenHidDevice } from '../../tools/read_j2w68_webhid.ts';
 import { decodeJ2w68BankBytes, j2w68BankBytes, j2w68MagneticRecordBytes, j2w68PageCrcOpcodes } from '../../tools/decode_j2w68.ts';
 import type { J2w68Bank, J2w68Trace } from '../../tools/read_j2w68.ts';
 import {
-  J2W68_BANK_KEYS, j2w68BankKey, readJ2w68ImagesOnOpenHidDevice, runJ2w68SaveOnOpenHidDevice, runJ2w68WriteOnOpenHidDevice, type J2w68ImageKey, type J2w68Images, type J2w68MagFields,
+  J2W68_BANK_KEYS, j2w68BankKey, readJ2w68ImagesOnOpenHidDevice, runJ2w68SaveOnOpenHidDevice, runJ2w68WriteOnOpenHidDevice, runJ2w68WritesOnOpenHidDevice, type J2w68ImageKey, type J2w68Images, type J2w68MagFields,
   type J2w68SaveRequest, type J2w68SaveResult, type J2w68Scene, type J2w68WriteRequest, type J2w68WriteResult,
 } from '../../tools/j2w68_transaction.ts';
 import { requestSu68Device, type HidChooser, type HidDeviceMetadata } from './hidIdentity.ts';
@@ -490,15 +489,25 @@ export async function readOwnedSu68Page(
   return bind(page, device);
 }
 
-// Counter-strafe: selects layer 3 with a verified one-field DEV write built
-// from the fresh DEV_INIT, sends one mode frame and verifies page 0x13.
-export async function setOwnedSu68Mode(
-  hid: LiveHid, signal: AbortSignal, mode: CounterStrakeMode, bound?: object,
+// Verified writes in order on one handle, each its own transaction with its own
+// shown base (for example the layer-3 selection and then a counter-strafe frame).
+// Stops at the first result that is not applied or unchanged. Results that
+// completed are returned even when the session fails afterwards.
+export async function writeOwnedSu68Steps(
+  hid: LiveHid, signal: AbortSignal, steps: readonly { request: J2w68WriteRequest; base: Uint8Array }[], bound: object,
   { trace }: { trace?: J2w68Trace } = {},
-) {
+): Promise<{ results: J2w68WriteResult[]; failure?: unknown }> {
   signal.throwIfAborted();
-  const device = await deviceFor(hid, signal, bound);
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
-  return withOwnedSu68Device(hid, deadline, device, (opened, session) =>
-    writeJ2w68ModeOnOpenHidDevice(opened, mode, session, { trace }));
+  const device = boundDevice(bound);
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(90_000 * Math.max(1, steps.length))]);
+  const results: J2w68WriteResult[] = [];
+  try {
+    await withOwnedSu68Device(hid, deadline, device, (opened, session) =>
+      runJ2w68WritesOnOpenHidDevice(opened, steps, { signal: session, trace }, results));
+  } catch (failure) {
+    for (const result of results) { bind(result.before, device); if (result.after) bind(result.after, device); }
+    return { results, failure };
+  }
+  for (const result of results) { bind(result.before, device); if (result.after) bind(result.after, device); }
+  return { results };
 }

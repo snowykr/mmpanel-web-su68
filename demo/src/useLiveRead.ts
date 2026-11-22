@@ -1,17 +1,21 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  activateOwnedSu68MagneticBank, applyOwnedSu68Edit, applyOwnedSu68MagneticBatch, forgetLiveImages, isBoundLiveDevice, isSameLiveDevice,
-  mergeLiveScene, readOwnedSu68Info, readOwnedSu68Layer1Macro, readOwnedSu68Page, readOwnedSu68PageCrcs,
-  readOwnedSu68Scene, readOwnedSu68Session, saveOwnedSu68, sceneFromSnapshot, setOwnedSu68Mode, snapshotFromScene,
-  Su68BatchEditError, writeOwnedSu68,
-  type J2w68ImageKey, type J2w68Images, type J2w68SaveRequest, type J2w68WriteRequest, type LiveHid, type LiveScene,
-  type LiveSnapshot, type MagneticRecord, type Su68BatchChange,
+  activateOwnedSu68MagneticBank, applyOwnedSu68Edit, applyOwnedSu68MagneticBatch, readOwnedSu68Info,
+  readOwnedSu68Layer1Macro, readOwnedSu68Page, readOwnedSu68PageCrcs, readOwnedSu68Scene, readOwnedSu68Session,
+  saveOwnedSu68, Su68BatchEditError, writeOwnedSu68, writeOwnedSu68Steps,
+  type J2w68ImageKey, type J2w68SaveRequest, type J2w68WriteRequest, type LiveHid, type MagneticRecord, type Su68BatchChange,
 } from './liveReadSession';
-import { lightPageSelector, readCounterStrakeMode, readProgrammingBindings, type CounterStrakeMode } from '../../tools/encode_j2w68_remap';
+import {
+  adoptScene, adoptSnapshot, afterFailure, afterMagneticEdit, afterSave, afterWrite, emptyLiveState,
+  hidDisconnected, markUnsaved, ramOnlyNote, saveBase, sessionDisconnected, writeBase, type LiveNote, type LiveState,
+} from './liveState';
+import { lightPageSelector, readCounterStrakeMode, readProgrammingBindings } from '../../tools/encode_j2w68_remap';
 import { j2w68ComboPageSelector, readJ2w68ComboBaseline, readJ2w68DeviceConfig, readJ2w68MacroDescriptor } from '../../tools/decode_j2w68';
-import { J2W68_DRIVER_SAVE_KEYS, J2w68StaleError, j2w68BankKey, j2w68ProgrammingKey, j2w68WriteTarget } from '../../tools/j2w68_transaction';
+import { j2w68BankKey, j2w68WriteTarget } from '../../tools/j2w68_transaction';
+import type { J2w68CounterStrafeMode } from '../../tools/j2w68_frames';
 import type { J2w68Bank } from '../../tools/read_j2w68';
 
+export { ramOnlyNote };
 const traceLimit = 120;
 function hex(wire: Uint8Array) {
   return Array.from(wire, value => value.toString(16).padStart(2, '0')).join(' ');
@@ -21,15 +25,13 @@ export function su68BatchValueMax(field: Su68BatchChange['field']) {
   return field === 'rtFlag' ? 1 : 65535;
 }
 
-export const ramOnlyNote = 'Applied (RAM only): lost on reconnect or power cycle until it is saved to the keyboard.';
-
 export type LivePageSummary = {
   selector: number;
   fragments: number;
   head: string;
   bytes: number;
   candidateBytes: number | null;
-  mode: CounterStrakeMode | 'unknown' | null;
+  mode: ReturnType<typeof readCounterStrakeMode>;
   bindings: ReturnType<typeof readProgrammingBindings>;
   macroDescriptor: ReturnType<typeof readJ2w68MacroDescriptor>;
   macro?: Awaited<ReturnType<typeof readOwnedSu68Layer1Macro>>['macro'];
@@ -41,38 +43,33 @@ export type LivePageSummary = {
 
 type BatchResult = Su68BatchChange & { applied: number; skipped: number; failure: Su68BatchEditError | null };
 export type LiveBatchSummary = BatchResult & { readback: ReturnType<Su68BatchEditError['compareReadback']> };
-export type LiveWriteNote = { text: string; tone: 'status' | 'alert' };
+export type LiveWriteNote = LiveNote;
 
 function message(failure: unknown) {
   return failure instanceof Error ? failure.message : String(failure);
 }
 
-// A failure that proves no settings frame was sent: a stale base, or a request
-// refused by validation before any device access.
-function isPreSendFailure(failure: unknown) {
-  return failure instanceof J2w68StaleError || failure instanceof RangeError;
-}
+const counterStrafeLabels: Record<J2w68CounterStrafeMode, string> = { off: 'Counter-strafe off', wasdDks: 'Counter-strafe WASD DKS', snap: 'Counter-strafe SNAP' };
 
 export function useLiveRead() {
   const [status, setStatus] = useState<'idle' | 'reading' | 'ready' | 'error'>('idle');
   const [error, setError] = useState<string | null>(null);
-  const [snapshot, setSnapshotState] = useState<LiveSnapshot | null>(null);
-  const [scene, setScene] = useState<LiveScene | null>(null);
+  const [live, setLiveState] = useState<LiveState>(emptyLiveState);
   const [bank, setBank] = useState<J2w68Bank>(1);
   const [firmware, setFirmware] = useState<string | null>(null);
   const [pageCrcs, setPageCrcs] = useState<readonly { opcode: number; crc: number }[] | null>(null);
   const [page, setPage] = useState<LivePageSummary | null>(null);
-  const [remap, setRemap] = useState<string | null>(null);
   const [writeNote, setWriteNote] = useState<LiveWriteNote | null>(null);
   const [trace, setTrace] = useState<readonly string[]>([]);
-  const [previous, setPrevious] = useState<{ record: MagneticRecord; snapshot: LiveSnapshot } | null>(null);
   const [batch, setBatch] = useState<BatchResult | null>(null);
-  const snapshotRef = useRef<LiveSnapshot | null>(null);
+  const liveRef = useRef<LiveState>(emptyLiveState);
   const active = useRef<AbortController | null>(null);
   const mounted = useRef(true);
-  function setSnapshot(value: LiveSnapshot | null) {
-    snapshotRef.current = value;
-    setSnapshotState(value);
+  // Every transition goes through the pure module; the ref lets a task read the
+  // state it started from without waiting for a render.
+  function setLive(update: (state: LiveState) => LiveState) {
+    liveRef.current = update(liveRef.current);
+    setLiveState(liveRef.current);
   }
   function record(direction: 'tx' | 'rx', wire: Uint8Array) {
     const line = `${direction === 'tx' ? '→' : '←'} ${hex(wire)}`;
@@ -88,13 +85,18 @@ export function useLiveRead() {
   useEffect(() => {
     const hid = (navigator as Navigator & { hid?: LiveHid }).hid;
     if (!hid) return;
-    // Images of a disconnected device can no longer serve as a write base.
-    const onDisconnect = (event: Event) => setScene(current => isBoundLiveDevice(current, event) ? null : current);
+    // A disconnect discards the keyboard's RAM edits: drop the images, the
+    // snapshot, the restore handle and the unsaved list of that device.
+    const onDisconnect = (event: Event) => {
+      const before = liveRef.current;
+      setLive(state => hidDisconnected(state, event));
+      if (liveRef.current !== before) setWriteNote({ tone: 'alert', text: 'The keyboard disconnected. Unsaved RAM edits on it are gone; read it again.' });
+    };
     hid.addEventListener('disconnect', onDisconnect);
     return () => hid.removeEventListener('disconnect', onDisconnect);
   }, []);
 
-  const bound = () => snapshotRef.current ?? scene ?? undefined;
+  const bound = () => liveRef.current.snapshot ?? liveRef.current.scene ?? undefined;
 
   // One device task at a time. `done` runs only for a mounted, unaborted task.
   async function task<T>(work: (hid: LiveHid, signal: AbortSignal) => Promise<T>, done: (value: T) => void,
@@ -111,13 +113,13 @@ export function useLiveRead() {
       controller.signal.throwIfAborted();
       if (mounted.current) {
         done(value);
-        setStatus(snapshotRef.current ? 'ready' : 'idle');
+        setStatus(liveRef.current.snapshot ? 'ready' : 'idle');
       }
     } catch (failure) {
       if (mounted.current) {
         const replaced = failed?.(failure);
         setError(replaced ?? message(failure));
-        setStatus(snapshotRef.current ? 'ready' : 'error');
+        setStatus(liveRef.current.snapshot ? 'ready' : 'error');
       }
     } finally {
       active.current = null;
@@ -126,14 +128,11 @@ export function useLiveRead() {
 
   function disconnect() {
     active.current?.abort(new DOMException('Session disconnected', 'AbortError'));
-    setSnapshot(null);
-    setScene(null);
-    setPrevious(null);
+    setLive(sessionDisconnected);
     setBatch(current => current?.failure ? current : null);
     setFirmware(null);
     setPageCrcs(null);
     setPage(null);
-    setRemap(null);
     setWriteNote(null);
     setTrace([]);
     if (!active.current) {
@@ -142,205 +141,179 @@ export function useLiveRead() {
     }
   }
 
-  function adoptScene(next: LiveScene) {
-    setScene(current => mergeLiveScene(current, next));
-    const current = snapshotRef.current;
-    if (current) {
-      // Fresh images (including a DEV_INIT-only readback) replace the snapshot's own.
-      const updated = snapshotFromScene(mergeLiveScene(sceneFromSnapshot(current), next), current.bank);
-      const same = (a?: Uint8Array, b?: Uint8Array) => a === b || (!!a && !!b && a.length === b.length && a.every((v, i) => v === b[i]));
-      const unchanged = updated && updated.crc === current.crc && same(updated.rawBank, current.rawBank) &&
-        same(updated.configuration, current.configuration);
-      if (updated && !unchanged && isSameLiveDevice(updated, current)) setSnapshot(updated);
-    }
-  }
-
-  // An unconfirmed or interrupted transaction may have changed these images:
-  // they can no longer serve as a write base until they are read again.
-  function forget(keys: readonly J2w68ImageKey[]) {
-    setScene(current => forgetLiveImages(current, keys));
-    const current = snapshotRef.current;
-    if (current && keys.includes(j2w68BankKey(current.bank - 1))) {
-      setSnapshot(null);
-      setPrevious(null);
-    }
-  }
-
   function read() {
     return task(
       (hid, signal) => readOwnedSu68Session(hid, signal, bound(), { bank, trace: record }),
-      result => {
-        setSnapshot(result);
-        setScene(current => mergeLiveScene(current, sceneFromSnapshot(result)));
-        setPrevious(null);
-      },
-      () => { setSnapshot(null); },
+      result => setLive(state => adoptSnapshot(state, result)),
+      () => { setLive(state => ({ ...state, snapshot: null, previous: null })); },
     );
   }
 
   function readScene(keys: readonly J2w68ImageKey[]) {
-    return task((hid, signal) => readOwnedSu68Scene(hid, signal, keys, bound(), { trace: record }), adoptScene);
+    return task((hid, signal) => readOwnedSu68Scene(hid, signal, keys, bound(), { trace: record }),
+      scene => setLive(state => adoptScene(state, scene)));
   }
 
   // Generic verified write; `label` names the change for the status line.
   function write(request: J2w68WriteRequest, label: string) {
-    let target: { target: J2w68ImageKey; reads: readonly J2w68ImageKey[] };
+    let target: ReturnType<typeof j2w68WriteTarget>;
     try { target = j2w68WriteTarget(request); } catch (failure) { setError(message(failure)); return; }
     const owner = bound();
-    const base = request.kind === 'mag' ? snapshotRef.current?.rawBank : scene?.images[target.target];
+    const base = writeBase(liveRef.current, request, target.target);
     if (!owner || !base) { setError(`Read the keyboard before this write (${label}). No settings frame was sent.`); return; }
     setWriteNote(null);
     return task(
       (hid, signal) => writeOwnedSu68(hid, signal, request, base, owner, { trace: record }),
       result => {
-        if (result.outcome === 'unchanged') {
-          setWriteNote({ tone: 'status', text: `${label}: the keyboard already holds this value; no settings frame was sent.` });
-          return;
-        }
-        if (result.outcome === 'unconfirmed') {
-          forget(target.reads);
-          setWriteNote({ tone: 'alert', text: `${label} was not confirmed. ${result.problems.join(' ')} The keyboard may have changed: read it again before another write. Nothing was retried or restored.` });
-          return;
-        }
-        if (result.after) adoptScene(result.after);
-        if (result.outcome === 'sent-unverifiable') {
-          setWriteNote({ tone: 'alert', text: `${label}: sent once, but no readable field can confirm it. The readback is unchanged as expected; EQ gains cannot be read back or restored. ${ramOnlyNote}` });
-          return;
-        }
-        setWriteNote({ tone: 'status', text: result.persistence === 'self-saved'
-          ? `${label}: applied and verified. G24_SET is self-saving: the keyboard saved it itself.`
-          : result.persistence === 'unknown'
-            ? `${label}: applied and verified, but the keyboard did not report its self-save; persistence is unknown.`
-            : `${label}: verified by complete readback. ${ramOnlyNote}` });
+        let note: LiveNote | undefined;
+        setLive(state => { const next = afterWrite(state, request, result, label, target.reads); note = next.note; return next.state; });
+        setWriteNote(note ?? null);
       },
       failure => {
-        if (!isPreSendFailure(failure)) {
-          forget(target.reads);
-          return `${label} did not complete: ${message(failure)} If a frame was sent the keyboard may have changed: read it again. Nothing was retried or restored.`;
-        }
+        let error: string | undefined;
+        setLive(state => { const next = afterFailure(state, failure, label, target.reads); error = next.error; return next.state; });
+        return error;
+      },
+    );
+  }
+
+  // Counter-strafe: select layer 3 (if needed) with the shown DEV_INIT as base,
+  // then the mode frame with the shown page 0x13 as base, on one handle.
+  function writeCounterStrafe(mode: J2w68CounterStrafeMode) {
+    const owner = bound();
+    const images = liveRef.current.scene?.images;
+    if (!owner || !images?.dev || !images.p3) { setError('Read Programming layers before a counter-strafe change. No settings frame was sent.'); return; }
+    const steps: { request: J2w68WriteRequest; base: Uint8Array; label: string }[] = [];
+    if (images.dev[2] !== 2) steps.push({ request: { kind: 'dev', field: 'keyLayer', value: 2 }, base: images.dev, label: 'Select Programming layer 3' });
+    steps.push({ request: { kind: 'counter-strafe', mode }, base: images.p3, label: counterStrafeLabels[mode] });
+    const reads = (['dev', 'p3'] as const);
+    setWriteNote(null);
+    return task(
+      (hid, signal) => writeOwnedSu68Steps(hid, signal, steps, owner, { trace: record }),
+      ({ results, failure }) => {
+        let note: LiveNote | undefined;
+        setLive(state => {
+          let next = state;
+          results.forEach((result, i) => {
+            const outcome = afterWrite(next, steps[i].request, result, steps[i].label, j2w68WriteTarget(steps[i].request).reads);
+            next = outcome.state;
+            note = outcome.note;
+          });
+          if (failure !== undefined || results.length < steps.length && results.at(-1)?.outcome !== 'unconfirmed') {
+            const outcome = afterFailure(next, failure ?? new Error('The sequence stopped early.'), counterStrafeLabels[mode], reads);
+            next = outcome.state;
+            note = { tone: 'alert', text: outcome.error };
+          }
+          return next;
+        });
+        setWriteNote(note ?? null);
       },
     );
   }
 
   function save(request: J2w68SaveRequest, label: string) {
     const owner = bound();
-    const images = scene?.images ?? {};
-    let base: J2w68Images;
-    let keys: readonly J2w68ImageKey[];
-    if (request.kind === 'key') { const key = j2w68ProgrammingKey(request.layer); base = { [key]: images[key] }; keys = ['dev', key]; }
-    else if (request.kind === 'mag') {
-      const key = j2w68BankKey(request.bank);
-      base = { [key]: snapshotRef.current?.bank === request.bank + 1 ? snapshotRef.current.rawBank : images[key] };
-      keys = ['dev', 'm1', 'm2', 'm3'];
-    } else if (request.kind === 'mix-enter') { base = { me: images.me }; keys = ['me']; }
-    else { base = Object.fromEntries(J2W68_DRIVER_SAVE_KEYS.filter(key => images[key]).map(key => [key, images[key]])); keys = J2W68_DRIVER_SAVE_KEYS; }
-    if (!owner || Object.values(base).every(value => value === undefined)) {
-      setError(`Read the keyboard before saving (${label}). Nothing was sent.`);
+    const { base, missing } = saveBase(liveRef.current, request);
+    if (!owner || missing.length) {
+      setError(`Read ${missing.join(', ') || 'the keyboard'} before saving (${label}). Nothing was sent.`);
       return;
     }
+    const reads: J2w68ImageKey[] = request.kind === 'key' ? ['dev', `p${request.layer + 1}` as J2w68ImageKey]
+      : request.kind === 'mag' ? ['dev', 'm1', 'm2', 'm3'] : request.kind === 'mix-enter' ? ['me'] : ['dev', 'light', 'mb', 'mc', 'mt'];
     setWriteNote(null);
     return task(
       (hid, signal) => saveOwnedSu68(hid, signal, request, base, owner, { trace: record }),
       result => {
-        if (result.outcome === 'unconfirmed') {
-          forget(keys);
-          setWriteNote({ tone: 'alert', text: `${label}: the save was sent once but its readback was not confirmed. ${result.problems.join(' ')} Read the keyboard again. The save was not resent.` });
-          return;
-        }
-        if (result.after) adoptScene(result.after);
-        const token = result.token === null ? '' : ` New token 0x${result.token.toString(16).padStart(8, '0')}.`;
-        setWriteNote(result.outcome === 'saved'
-          ? { tone: 'status', text: `${label}: saved to keyboard (SAVE_END received, readback unchanged).${token}` }
-          : { tone: 'alert', text: `${label}: the keyboard did not answer with SAVE_END in time, so persistence is unknown. The save was not resent; the readback was otherwise as expected.${token}` });
+        let note: LiveNote | undefined;
+        setLive(state => { const next = afterSave(state, request, result, label, reads); note = next.note; return next.state; });
+        setWriteNote(note ?? null);
       },
       failure => {
-        if (!isPreSendFailure(failure)) {
-          forget(keys);
-          return `${label} did not complete: ${message(failure)} Read the keyboard again; the save was not resent.`;
-        }
+        let error: string | undefined;
+        setLive(state => { const next = afterFailure(state, failure, label, reads); error = next.error; return next.state; });
+        return error;
       },
     );
   }
 
-  function saveBank() {
-    const current = snapshotRef.current;
-    if (!current) return;
-    return save({ kind: 'mag', bank: (current.bank - 1) as 0 | 1 | 2 }, `Save M${current.bank}`);
-  }
-
   function apply(updated: MagneticRecord, restoring: boolean) {
-    const baseline = snapshotRef.current;
+    const baseline = liveRef.current.snapshot;
     if (!baseline) return;
     setWriteNote(null);
+    const where = `M${baseline.bank} row ${updated.row}, column ${updated.column}`;
+    const reads: J2w68ImageKey[] = ['dev', 'm1', 'm2', 'm3'];
     return task(
       (hid, signal) => applyOwnedSu68Edit(hid, baseline, updated, signal, { trace: record }),
-      ({ result, snapshot: next, original }) => {
-        const where = `M${baseline.bank} row ${updated.row}, column ${updated.column}`;
-        if (result.outcome === 'unconfirmed' || !next) {
-          forget(['dev', 'm1', 'm2', 'm3']);
-          setWriteNote({ tone: 'alert', text: `The ${where} edit was not confirmed. ${result.problems.join(' ')} Read the bank again before another write. Nothing was retried or restored.` });
-          return;
-        }
-        if (result.after) adoptScene(result.after);
-        setSnapshot(next);
-        setPrevious(restoring ? null : { record: original, snapshot: next });
-        setWriteNote({ tone: 'status', text: `${where}: verified against all three banks and DEV_INIT. ${ramOnlyNote}` });
+      outcome => {
+        let note: LiveNote | undefined;
+        setLive(state => { const next = afterMagneticEdit(state, outcome, baseline.bank, where, restoring); note = next.note; return next.state; });
+        setWriteNote(note ?? null);
       },
       failure => {
-        if (!isPreSendFailure(failure)) {
-          forget(['dev', 'm1', 'm2', 'm3']);
-          return `The magnetic edit did not complete: ${message(failure)} Read the bank again; nothing was retried or restored.`;
-        }
+        let error: string | undefined;
+        setLive(state => { const next = afterFailure(state, failure, `The ${where} edit`, reads); error = next.error; return next.state; });
+        return error;
       },
     );
   }
 
   function applyMagneticBatch(positions: readonly { row: number; column: number }[], change: Su68BatchChange) {
-    const baseline = snapshotRef.current;
+    const baseline = liveRef.current.snapshot;
     if (!baseline) return;
     const { field, value } = change;
     if (!Number.isInteger(value) || value < 0 || value > su68BatchValueMax(field)) return;
     setBatch(null);
-    setPrevious(null);
+    setLive(state => ({ ...state, previous: null }));
     setWriteNote(null);
+    const family = j2w68BankKey(baseline.bank - 1);
+    const label = `Batch ${field} ${value} on M${baseline.bank}`;
     return task(
       (hid, signal) => applyOwnedSu68MagneticBatch(hid, baseline, positions, change, signal, { trace: record }),
       result => {
-        setSnapshot(result.snapshot);
-        setScene(current => mergeLiveScene(current, sceneFromSnapshot(result.snapshot)));
+        setLive(state => {
+          const next = adoptSnapshot(state, result.snapshot);
+          return result.applied.length ? { ...next, unsaved: markUnsaved(next.unsaved, family, `${label} (${result.applied.length} record(s))`) } : next;
+        });
         setBatch({ ...change, applied: result.applied.length, skipped: result.skipped, failure: null });
         if (result.applied.length) setWriteNote({ tone: 'status', text: `Batch on M${baseline.bank}: ${result.applied.length} record(s) verified. ${ramOnlyNote}` });
       },
       failure => {
-        if (failure instanceof Su68BatchEditError) setBatch({ ...change, applied: failure.applied.length, skipped: failure.skipped, failure });
-        if (!isPreSendFailure(failure)) forget(['dev', 'm1', 'm2', 'm3']);
+        if (failure instanceof Su68BatchEditError) {
+          setBatch({ ...change, applied: failure.applied.length, skipped: failure.skipped, failure });
+          if (failure.applied.length) {
+            setLive(state => ({ ...state, unsaved: markUnsaved(state.unsaved, family, `${label} (${failure.applied.length} record(s), then stopped)`) }));
+          }
+        }
+        setLive(state => afterFailure(state, failure, label, ['dev', 'm1', 'm2', 'm3']).state);
       },
     );
   }
 
   function activateMagneticBank(target: J2w68Bank) {
-    const baseline = snapshotRef.current;
+    const baseline = liveRef.current.snapshot;
     if (!baseline) return;
-    setPrevious(null);
     setWriteNote(null);
+    const request: J2w68WriteRequest = { kind: 'dev', field: 'magCfgLayer', value: target - 1 };
+    const label = `Activate M${target}`;
+    const reads: J2w68ImageKey[] = ['dev', 'm1', 'm2', 'm3'];
     return task(
       (hid, signal) => activateOwnedSu68MagneticBank(hid, baseline, target, signal, { trace: record }),
       ({ result, snapshot: next }) => {
-        if (result.outcome === 'unconfirmed' || !next) {
-          forget(['dev', 'm1', 'm2', 'm3']);
-          setWriteNote({ tone: 'alert', text: `Could not confirm M${target} activation. ${result.problems.join(' ')} Read a fresh snapshot; nothing was retried or restored.` });
-          return;
-        }
-        if (result.after) setScene(current => mergeLiveScene(current, result.after!));
-        setSnapshot(next);
-        setBank(target);
-        setWriteNote({ tone: 'status', text: `M${target} is active (only DEV_INIT byte 11 changed; all three banks unchanged). ${ramOnlyNote}` });
+        let note: LiveNote | undefined;
+        setLive(state => {
+          const outcome = afterWrite(state, request, result, label, reads);
+          note = outcome.note;
+          return next && result.outcome !== 'unconfirmed' ? { ...outcome.state, snapshot: next, previous: null } : outcome.state;
+        });
+        if (next && result.outcome !== 'unconfirmed') setBank(target);
+        setWriteNote(result.outcome === 'applied'
+          ? { tone: 'status', text: `M${target} is active (only DEV_INIT byte 11 changed; all three banks unchanged). ${ramOnlyNote}` }
+          : note ?? null);
       },
       failure => {
-        if (!isPreSendFailure(failure)) {
-          forget(['dev', 'm1', 'm2', 'm3']);
-          return `Could not confirm M${target} activation: ${message(failure)} Read a fresh snapshot; nothing was retried or restored.`;
-        }
+        let error: string | undefined;
+        setLive(state => { const next = afterFailure(state, failure, label, reads); error = next.error; return next.state; });
+        return error;
       },
     );
   }
@@ -375,33 +348,20 @@ export function useLiveRead() {
         wirelessAirRate: result.selector === 0x0f ? result.candidateFullBytes?.[0] : undefined, lightingPreset });
     });
   }
-  function writeMode(mode: CounterStrakeMode) {
-    setRemap(null);
-    return task(
-      (hid, signal) => setOwnedSu68Mode(hid, signal, mode, bound(), { trace: record }),
-      result => {
-        // The selector may have changed DEV_INIT and the mode changed page 0x13.
-        forget(['dev', 'p3']);
-        const label = mode === 'off' ? 'off' : mode === 'snap' ? 'SNAP' : 'WASD DKS';
-        setRemap(result.applied
-          ? `Complete layer 3 page 0x13 readback confirmed ${label} counter-strafe. ${ramOnlyNote}`
-          : 'Complete layer 3 page 0x13 did not confirm the requested counter-strafe change. The keyboard may have changed; nothing was restored.');
-      },
-      failure => { forget(['dev', 'p3']); return message(failure); },
-    );
-  }
   function onApply(row: number, column: number, patch: Omit<MagneticRecord, 'row' | 'column'>) {
     void apply({ ...patch, row, column }, false);
   }
+  const { snapshot, scene, previous, unsaved } = live;
   const canRestore = previous !== null && snapshot !== null && previous.snapshot === snapshot;
   function onRestore() { if (previous && canRestore) void apply(previous.record, true); }
   const batchSummary: LiveBatchSummary | null = batch && { ...batch,
     readback: status !== 'reading' && snapshot && batch.failure ? batch.failure.compareReadback(snapshot) : null,
   };
-  return { status, error, snapshot, scene, writeNote, batch: batchSummary, bank, setBank, firmware, pageCrcs, page, remap, trace,
+  return { status, error, snapshot, scene, unsaved, writeNote, batch: batchSummary, bank, setBank, firmware, pageCrcs, page, trace,
     restorePosition: canRestore && previous ? { row: previous.record.row, column: previous.record.column } : null,
     onRead: read, onActivateMagneticBank: activateMagneticBank, onReadInfo: readInfo, onReadPageCrcs: readPageCrcs,
     onReadPage: readPage, onReadLayer1Macro: () => readPage(0x02, true), onReadScene: readScene, onWrite: write,
-    onSave: save, onSaveBank: saveBank, onWriteMode: writeMode, onDisconnect: disconnect, onApply, onRestore, canRestore,
+    onSave: save, onWriteCounterStrafe: writeCounterStrafe, onDisconnect: disconnect, onApply, onRestore, canRestore,
     onApplyMagneticBatch: applyMagneticBatch };
 }
+

@@ -1,0 +1,214 @@
+// Pure Studio session state: which complete images can serve as a write or
+// save base, which verified writes are still RAM-only, and the status line for
+// each outcome. No device access, no React; useLiveRead.ts drives it.
+import {
+  forgetLiveImages, isBoundLiveDevice, isSameLiveDevice, mergeLiveScene, sceneFromSnapshot, snapshotFromScene,
+  type J2w68ImageKey, type J2w68Images, type J2w68SaveRequest, type J2w68SaveResult, type J2w68WriteRequest,
+  type J2w68WriteResult, type LiveScene, type LiveSnapshot, type MagneticRecord,
+} from './liveReadSession.ts';
+import { J2W68_DRIVER_SAVE_KEYS, J2w68FirmwareError, J2w68StaleError, j2w68BankKey, j2w68ProgrammingKey } from '../../tools/j2w68_transaction.ts';
+
+export const ramOnlyNote = 'Applied (RAM only): lost on reconnect or power cycle until it is saved to the keyboard.';
+
+// One entry per table a save command persists.
+export type UnsavedFamily = 'm1' | 'm2' | 'm3' | 'p1' | 'p2' | 'p3' | 'driver' | 'me';
+export type UnsavedEntry = { family: UnsavedFamily; changes: readonly string[] };
+export const unsavedFamilyLabels: Record<UnsavedFamily, string> = {
+  m1: 'Magnetic bank M1', m2: 'Magnetic bank M2', m3: 'Magnetic bank M3',
+  p1: 'Programming layer 1', p2: 'Programming layer 2', p3: 'Programming layer 3',
+  driver: 'Device settings and lighting (08 f2)', me: 'MixEnter',
+};
+
+export type LiveNote = { text: string; tone: 'status' | 'alert' };
+
+export type LiveState = {
+  snapshot: LiveSnapshot | null;
+  scene: LiveScene | null;
+  previous: { record: MagneticRecord; snapshot: LiveSnapshot } | null;
+  unsaved: readonly UnsavedEntry[];
+};
+
+export const emptyLiveState: LiveState = { snapshot: null, scene: null, previous: null, unsaved: [] };
+
+// The table a verified write leaves unsaved; AirRate saves itself.
+export function unsavedFamilyOf(request: J2w68WriteRequest): UnsavedFamily | null {
+  switch (request.kind) {
+    case 'mag': return j2w68BankKey(request.bank);
+    case 'key-remap': case 'key-reset': case 'key-dks': case 'key-fn': case 'key-media': return j2w68ProgrammingKey(request.layer);
+    case 'counter-strafe': return 'p3';
+    case 'dev': case 'light': case 'mb': case 'mb-eq': case 'mc': return 'driver';
+    case 'g24': return null;
+  }
+}
+
+export function savedFamilyOf(request: J2w68SaveRequest): UnsavedFamily {
+  switch (request.kind) {
+    case 'key': return j2w68ProgrammingKey(request.layer);
+    case 'mag': return j2w68BankKey(request.bank);
+    case 'mix-enter': return 'me';
+    case 'driver': return 'driver';
+  }
+}
+
+export function markUnsaved(list: readonly UnsavedEntry[], family: UnsavedFamily | null, change: string): readonly UnsavedEntry[] {
+  if (!family) return list;
+  const existing = list.find(entry => entry.family === family);
+  if (!existing) return [...list, { family, changes: [change] }];
+  return list.map(entry => entry === existing ? { family, changes: [...entry.changes, change] } : entry);
+}
+
+export function clearUnsaved(list: readonly UnsavedEntry[], family: UnsavedFamily) {
+  return list.filter(entry => entry.family !== family);
+}
+
+// Newer images of the same device replace older ones; the bank snapshot follows
+// its bank (and its DEV_INIT) when the readback covers it.
+export function adoptScene(state: LiveState, next: LiveScene): LiveState {
+  const scene = mergeLiveScene(state.scene, next);
+  let snapshot = state.snapshot;
+  if (snapshot) {
+    const updated = snapshotFromScene(mergeLiveScene(sceneFromSnapshot(snapshot), next), snapshot.bank);
+    const same = (a?: Uint8Array, b?: Uint8Array) => a === b || (!!a && !!b && a.length === b.length && a.every((v, i) => v === b[i]));
+    const unchanged = updated && updated.crc === snapshot.crc && same(updated.rawBank, snapshot.rawBank) &&
+      same(updated.configuration, snapshot.configuration);
+    if (updated && !unchanged && isSameLiveDevice(updated, snapshot)) snapshot = updated;
+  }
+  return { ...state, scene, snapshot };
+}
+
+export function adoptSnapshot(state: LiveState, snapshot: LiveSnapshot): LiveState {
+  // A snapshot of another device starts over, including the unsaved list.
+  const sameDevice = !state.scene || isSameLiveDevice(state.scene, snapshot);
+  return {
+    snapshot, previous: null,
+    scene: mergeLiveScene(sameDevice ? state.scene : null, sceneFromSnapshot(snapshot)),
+    unsaved: sameDevice ? state.unsaved : [],
+  };
+}
+
+// An unconfirmed or interrupted transaction may have changed these images:
+// they can no longer serve as a base until they are read again.
+export function forget(state: LiveState, keys: readonly J2w68ImageKey[]): LiveState {
+  const snapshotLost = state.snapshot !== null && keys.includes(j2w68BankKey(state.snapshot.bank - 1));
+  return {
+    ...state,
+    scene: forgetLiveImages(state.scene, keys),
+    snapshot: snapshotLost ? null : state.snapshot,
+    previous: snapshotLost ? null : state.previous,
+  };
+}
+
+// The keyboard re-enumerated or was unplugged: its RAM edits are gone.
+export function hidDisconnected(state: LiveState, event: Event): LiveState {
+  return isBoundLiveDevice(state.scene, event) || isBoundLiveDevice(state.snapshot, event) ? emptyLiveState : state;
+}
+
+// The UI's own Disconnect: images go, but the keyboard still holds its RAM edits.
+export function sessionDisconnected(state: LiveState): LiveState {
+  return { ...emptyLiveState, unsaved: state.unsaved };
+}
+
+// The shown image a write is verified against.
+export function writeBase(state: LiveState, request: J2w68WriteRequest, target: J2w68ImageKey) {
+  if (request.kind === 'mag' && state.snapshot?.bank === request.bank + 1) return state.snapshot.rawBank;
+  return state.scene?.images[target];
+}
+
+// The shown images a save requires, or the missing keys.
+export function saveBase(state: LiveState, request: J2w68SaveRequest): { base: J2w68Images; missing: J2w68ImageKey[] } {
+  const images = state.scene?.images ?? {};
+  const keys: readonly J2w68ImageKey[] = request.kind === 'driver' ? J2W68_DRIVER_SAVE_KEYS
+    : request.kind === 'mix-enter' ? ['me'] : [savedFamilyOf(request) as J2w68ImageKey];
+  const base: J2w68Images = {};
+  for (const key of keys) {
+    const bytes = request.kind === 'mag' && state.snapshot?.bank === request.bank + 1 ? state.snapshot.rawBank : images[key];
+    if (bytes) base[key] = bytes;
+  }
+  return { base, missing: keys.filter(key => !base[key]) };
+}
+
+export function isPreSendFailure(failure: unknown) {
+  return failure instanceof J2w68StaleError || failure instanceof J2w68FirmwareError || failure instanceof RangeError;
+}
+
+function message(failure: unknown) {
+  return failure instanceof Error ? failure.message : String(failure);
+}
+
+// After a generic write. `reads` are the images the transaction read.
+export function afterWrite(
+  state: LiveState, request: J2w68WriteRequest, result: J2w68WriteResult, label: string, reads: readonly J2w68ImageKey[],
+): { state: LiveState; note: LiveNote } {
+  if (result.outcome === 'unchanged') {
+    return { state, note: { tone: 'status', text: `${label}: the keyboard already holds this value; no settings frame was sent.` } };
+  }
+  if (result.outcome === 'unconfirmed') {
+    return {
+      state: forget(state, reads),
+      note: { tone: 'alert', text: `${label} was not confirmed. ${result.problems.join(' ')} The keyboard may have changed: read it again before another write. Nothing was retried or restored.` },
+    };
+  }
+  let next = result.after ? adoptScene(state, result.after) : state;
+  if (result.persistence !== 'self-saved') next = { ...next, unsaved: markUnsaved(next.unsaved, unsavedFamilyOf(request), label) };
+  if (result.outcome === 'sent-unverifiable') {
+    return { state: next, note: { tone: 'alert', text: `${label}: sent once, but no readable field can confirm it. The readback is unchanged as expected; EQ gains cannot be read back or restored. ${ramOnlyNote}` } };
+  }
+  const text = result.persistence === 'self-saved'
+    ? `${label}: applied and verified. G24_SET is self-saving: the keyboard saved it itself.`
+    : result.persistence === 'unknown'
+      ? `${label}: applied and verified, but the keyboard did not report its self-save; persistence is unknown.`
+      : `${label}: verified by complete readback. ${ramOnlyNote}`;
+  return { state: next, note: { tone: 'status', text } };
+}
+
+// A write or save that threw. A pre-send failure changes nothing.
+export function afterFailure(state: LiveState, failure: unknown, label: string, reads: readonly J2w68ImageKey[]): { state: LiveState; error: string } {
+  if (isPreSendFailure(failure)) return { state, error: message(failure) };
+  return {
+    state: forget(state, reads),
+    error: `${label} did not complete: ${message(failure)} If a frame was sent the keyboard may have changed: read it again. Nothing was retried, restored or resent.`,
+  };
+}
+
+export function afterSave(state: LiveState, request: J2w68SaveRequest, result: J2w68SaveResult, label: string,
+  reads: readonly J2w68ImageKey[]): { state: LiveState; note: LiveNote } {
+  if (result.outcome === 'unconfirmed') {
+    return {
+      state: forget(state, reads),
+      note: { tone: 'alert', text: `${label}: the save was sent once but was not confirmed. ${result.problems.join(' ')} Read the keyboard again. The save was not resent.` },
+    };
+  }
+  let next = result.after ? adoptScene(state, result.after) : state;
+  const token = result.token === null ? '' : ` New token 0x${result.token.toString(16).padStart(8, '0')}.`;
+  const basis = result.token === null
+    ? ' 08 f2 carries no token, so the result rests on SAVE_END alone.'
+    : result.restsOnSaveEnd ? ' The content and token are unchanged, so the result rests on SAVE_END alone.' : '';
+  if (result.outcome === 'saved') {
+    next = { ...next, unsaved: clearUnsaved(next.unsaved, savedFamilyOf(request)) };
+    return { state: next, note: { tone: 'status', text: `${label}: saved to keyboard (SAVE_END received, readback as expected).${token}${basis}` } };
+  }
+  return { state: next, note: { tone: 'alert', text: `${label}: the keyboard did not answer with SAVE_END in time, so persistence is unknown. The save was not resent; the readback was otherwise as expected.${token}` } };
+}
+
+// A single magnetic record edit (applyOwnedSu68Edit).
+export function afterMagneticEdit(state: LiveState, outcome: {
+  result: J2w68WriteResult; snapshot: LiveSnapshot | null; original: MagneticRecord;
+}, bank: number, where: string, restoring: boolean): { state: LiveState; note: LiveNote } {
+  const { result, snapshot, original } = outcome;
+  const reads: J2w68ImageKey[] = ['dev', 'm1', 'm2', 'm3'];
+  if (result.outcome === 'unchanged') {
+    return { state, note: { tone: 'status', text: `${where}: the keyboard already holds this record; no settings frame was sent.` } };
+  }
+  if (result.outcome !== 'applied' || !snapshot) {
+    return {
+      state: forget(state, reads),
+      note: { tone: 'alert', text: `The ${where} edit was not confirmed. ${result.problems.join(' ')} Read the bank again before another write. Nothing was retried or restored.` },
+    };
+  }
+  let next = result.after ? adoptScene(state, result.after) : state;
+  next = {
+    ...next, snapshot, previous: restoring ? null : { record: original, snapshot },
+    unsaved: markUnsaved(next.unsaved, j2w68BankKey(bank - 1), where),
+  };
+  return { state: next, note: { tone: 'status', text: `${where}: verified against all three banks and DEV_INIT. ${ramOnlyNote}` } };
+}

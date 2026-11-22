@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readJ2w68MacroDescriptor } from '../tools/decode_j2w68.ts';
-import { readJ2w68PageOnOpenHidDevice, writeJ2w68ModeOnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
+import { readJ2w68PageOnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
 import { encodeJ2w68FnRecord, encodeJ2w68LayerFrame, encodeJ2w68LightingZoneFrame, lightEffect, lightEffects, lightingZonePageSelector, lightingZones, matchesStoredLightPreset, readBacklightBrightness, readFpsSpeed, readLightingZoneStates, readLightWrite, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, layerPage, readCounterStrakeMode, readDksWrite, readProgrammingBindings } from '../tools/encode_j2w68_remap.ts';
 
 
@@ -250,109 +250,16 @@ test('encodes the counter-strafe modes as one bare table-selector frame', () => 
   assert.deepEqual(frame('wasdDks'), [0x08, 0x03, 0x09, ...Array(17).fill(0)]);
 });
 
-test('selects layer 3 and confirms both SNAP markers in the full page', async () => {
-  const hid = new Hid(true, 401, 8);
-  hid.selectedPage = 0x02;
-  const result = await writeJ2w68ModeOnOpenHidDevice(hid, 'snap', undefined);
-  assert.equal(result.applied, true);
-  assert.equal(result.state, 'snap');
-  assert.deepEqual(result.changed, [1992, 2120]);
-  assert.deepEqual(hid.layerSend.slice(0, 5), [0x08, 0x02, 0x05, 0x00, 0x02]);
-  assert.equal(hid.pages.get(0x02)[1328], 0);
-  const records = hid.sends.filter(frame => frame[0] === 0x08 && frame[1] === 0x03);
-  assert.equal(records.length, 1, 'a SNAP write is a single record frame');
-  assert.equal(records[0][2], 0x0b);
-});
 
-test('clears all four WASD DKS markers, including the unprojected record', async () => {
-  const hid = new Hid(true, 401, 8);
-  hid.page[732] = hid.page[1328] = hid.page[1372] = hid.modeTailByte = 0x04;
-  const result = await writeJ2w68ModeOnOpenHidDevice(hid, 'off', undefined);
-  assert.equal(result.applied, true);
-  assert.equal(result.state, 'off');
-  assert.deepEqual(result.changed, [1096, 1992, 2056, 2120]);
-  assert.equal(hid.sends.filter(frame => frame[0] === 0x08 && frame[1] === 0x03)[0][2], 0x0a);
-});
 
-test('reports an unconfirmed mode write and the marker it actually read', async () => {
-  const hid = new Hid(false, 401, 8);
-  const result = await writeJ2w68ModeOnOpenHidDevice(hid, 'snap', undefined);
-  assert.equal(result.applied, false);
-  assert.equal(result.state, 'off');
-});
 
-test('confirms WASD DKS from the four full-page bytes it sets', async () => {
-  const hid = new Hid(true, 401, 8);
-  const result = await writeJ2w68ModeOnOpenHidDevice(hid, 'wasdDks', undefined);
-  assert.equal(result.applied, true);
-  assert.deepEqual(result.changed, [1096, 1992, 2056, 2120]);
-  assert.equal(result.state, 'wasdDks');
-});
 
-test('waits for the delayed WASD status before beginning the complete page readback', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const hid = new Hid(true, 401, 8);
-  const { promise: sent, resolve } = Promise.withResolvers();
-  const emitStatus = hid.emitModeStatus;
-  hid.emitModeStatus = () => resolve(hid.sends.length);
-  const result = writeJ2w68ModeOnOpenHidDevice(hid, 'wasdDks');
-  const sendCount = await sent;
-  t.mock.timers.tick(2013);
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(hid.sends.length, sendCount, 'verification must not race the mode status');
-  emitStatus();
-  assert.equal((await result).state, 'wasdDks');
-  assert.deepEqual(settingsFrames(hid).map(frame => frame[2]), [0x09]);
-});
 
-test('stops after a different mode status without another write or page request', async () => {
-  const hid = new Hid(true, 401, 8);
-  hid.emitModeStatus = () => hid.emitInput(Buffer.from('00c8000000000001ff000000ff00ff0000000000', 'hex'));
-  await assert.rejects(writeJ2w68ModeOnOpenHidDevice(hid, 'wasdDks'), /status was not confirmed/);
-  assert.equal(hid.sends.at(-1)[2], 0x09);
-  assert.deepEqual(settingsFrames(hid).map(frame => frame[2]), [0x09]);
-});
 
-test('confirms each mode after the second observed status and complete page readback', async () => {
-  for (const mode of ['off', 'wasdDks', 'snap']) {
-    const hid = new Hid(true, 401, 8);
-    if (mode === 'off') hid.page[732] = hid.page[1328] = hid.page[1372] = hid.modeTailByte = 4;
-    hid.emitModeStatus = () => hid.emitInput(Buffer.from('00c800c900000000ff000000ff00ff0000000000', 'hex'));
-    const result = await writeJ2w68ModeOnOpenHidDevice(hid, mode);
-    assert.equal(result.applied, true);
-    assert.equal(result.state, mode);
-  }
-});
 
-test('refuses a mode change when the fourth marker disagrees with the projected marker', async () => {
-  const hid = new Hid(true, 401, 8);
-  hid.page[1328] = 0x05;
-  await assert.rejects(writeJ2w68ModeOnOpenHidDevice(hid, 'snap'), /recognized four-byte mode preimage/);
-  assert.deepEqual(hid.sends.filter(([head, command]) => head === 8 && command !== 0), []);
-});
 
-test('rejects a projected-only page before sending even a layer selector', async () => {
-  const hid = new Hid(true, 120);
-  await assert.rejects(writeJ2w68ModeOnOpenHidDevice(hid, 'off'), /complete page 0x13/);
-  assert.deepEqual(hid.sends.filter(([head, command]) => head === 8 && command !== 0), []);
-});
 
-test('does not send a mode frame if layer selection changes the full page', async () => {
-  const hid = new Hid(true, 401, 8);
-  hid.selectedPage = 0x02;
-  hid.selectorPageSideEffect = () => { hid.modeTailByte = 0x05; };
-  await assert.rejects(writeJ2w68ModeOnOpenHidDevice(hid, 'snap'), /changed during layer selection/);
-  assert.deepEqual(settingsFrames(hid), []);
-});
 
-test('rejects a matching SNAP marker pair with unrelated unprojected drift', async () => {
-  const hid = new Hid(true, 401, 8);
-  hid.modeTailSideEffect = true;
-  const result = await writeJ2w68ModeOnOpenHidDevice(hid, 'snap');
-  assert.equal(result.applied, false);
-  assert.deepEqual(result.changed, [1992, 2120, 2121]);
-  assert.deepEqual(settingsFrames(hid).map(frame => frame[2]), [0x0b]);
-});
 
 test('identifies counter-strafe only from consistent markers in a complete layer-3 image', () => {
   const body = new Uint8Array(4808);

@@ -87,15 +87,24 @@ async function run(page, url, scenario) {
           viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
       notes.push(await note('verified against all three banks and DEV_INIT'));
+      const unsaved = () => document.querySelector('section[aria-label="Unsaved changes"]')?.textContent ?? '';
+      await poll('unsaved M3 entry', () => unsaved().includes('Magnetic bank M3: M3 row 4, column 5'));
       await click('Save M3 to keyboard');
-      notes.push(await note('saved to keyboard'));
+      notes.push(await note('Save M3: saved to keyboard'));
+      await poll('M3 entry cleared', () => !unsaved().includes('Magnetic bank M3'));
       await click('Activate M2');
       await note('Active magnetic bank: M2.');
       await click('Read lighting pages');
       await click('Turn off Back Light');
       notes.push(await note('Back Light off: verified by complete readback'));
+      await poll('unsaved 08 f2 group', () => unsaved().includes('Device settings and lighting (08 f2)'));
+      // 08 f2 persists DEV, LIGHT_CFG, MB, MC and MT: all five must be read first.
+      if ([...document.querySelectorAll('button')].some(el => !el.disabled &&
+        el.textContent.trim() === 'Save device settings and lighting to keyboard')) throw Error('08 f2 offered without MixTop');
+      await click('Read device settings and lighting');
       await click('Save device settings and lighting to keyboard');
       notes.push(await note('Save device settings and lighting: saved to keyboard'));
+      await poll('unsaved list empty', () => unsaved().includes('No verified RAM-only change is recorded'));
       return { scenario, notes, writes: [...fake.log.writes], opened: fake.device.opened,
         viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
     }, scenario);
