@@ -178,17 +178,20 @@ interface MacroSequenceExchange {
   invalid: boolean;
 }
 
-interface MacroRecordFacts {
-  assignIndex: number;
+interface MacroTransferIdentity {
+  assignedRow: number;
+  assignedColumn: number;
   stepCount: number;
+}
+
+interface MacroRecordFacts extends MacroTransferIdentity {
+  allStepCount: number;
   opaqueBytes: number[];
   headerShape: 'measured' | 'variant';
   recordLogicalHex: string;
 }
 
-interface MacroStepFacts {
-  assignIndex: number;
-  stepCount: number;
+interface MacroStepFacts extends MacroTransferIdentity {
   index: number;
   delayMs: number;
   column: number;
@@ -201,7 +204,7 @@ type CapturedMacroStep = MacroStepFacts & { submission: ProgrammingWriteObservat
 interface MacroObservation extends MacroRecordFacts, OutputSubmission {
   requestFrame: number;
   stepIndexes: number[];
-  steps: Array<Omit<MacroStepFacts, 'assignIndex' | 'stepCount'> & Omit<ProgrammingWriteObservation, 'command'>>;
+  steps: Array<Omit<MacroStepFacts, keyof MacroTransferIdentity> & Omit<ProgrammingWriteObservation, 'command'>>;
   status: 'observed' | 'partial' | 'invalid';
 }
 
@@ -312,49 +315,48 @@ function settingsLayerIndexes(logical: Uint8Array) {
   return { programmingLayerIndex, magneticLayerIndex };
 }
 
-// Captured stock macro record: `08 03 01` followed by 17 payload bytes. The
-// step count appears at logical bytes 4 and 9, the assigned key at 7, and the
-// macro type at 8. Keep logical bytes 11–14 opaque, but do not discard a
-// structurally matching header just because those bytes differ from stock
-// examples. Report it as a variant, not as a verified toggle encoding.
+// The stock host writes its aggregate count at 4–5, the zero-based assigned
+// row and column at 6–7, and this record's step count at 9–10. Keep bytes
+// 11–14 opaque; a different value is not a verified toggle encoding.
 const macroRecordOpaqueBytes = Uint8Array.of(0x00, 0x01, 0x1e, 0x00);
 
 function macroRecordFacts(logical: Uint8Array, recordLogicalHex: string): MacroRecordFacts | null {
   if (logical.length !== 20 ||
       logical[0] !== 0x08 || logical[1] !== 0x03 || logical[2] !== 0x01) return null;
-  const stepCount = logical[4];
-  const assignIndex = logical[7];
+  const view = new DataView(logical.buffer, logical.byteOffset, logical.byteLength);
+  const allStepCount = view.getUint16(4, true);
+  const assignedRow = logical[6];
+  const assignedColumn = logical[7];
+  const stepCount = view.getUint16(9, true);
   const opaqueBytes = [...logical.subarray(11, 15)];
-  if (logical[3] !== 0 || logical[5] !== 0 || logical[6] !== 0 || logical[8] !== 0x01 ||
-      logical[9] !== stepCount || logical[10] !== 0 || stepCount === 0 ||
-      assignIndex >= keyRows * keyColumns ||
+  if (logical[3] !== 0 || logical[8] !== 0x01 || stepCount === 0 || allStepCount < stepCount ||
+      assignedRow >= keyRows || assignedColumn >= keyColumns ||
       logical.subarray(15).some(byte => byte !== 0)) return null;
   const headerShape = opaqueBytes.every((byte, i) => byte === macroRecordOpaqueBytes[i]) ? 'measured' : 'variant';
-  return { assignIndex, stepCount, opaqueBytes, headerShape, recordLogicalHex };
+  return { assignedRow, assignedColumn, allStepCount, stepCount, opaqueBytes, headerShape, recordLogicalHex };
 }
 
-// Captured stock macro step: `08 04 01` with the count repeated at logical
-// bytes 3–4 and 10, a zero-based step index at 5–6, the assigned key at 8, the
-// little-endian delay at 12–13, column-then-row at 17–18, and the 0/1 edge at
-// 19. Column is zero-based; row is one-based.
+// The step frame repeats this record's count at 3–4 and 10–11. Bytes 8–9
+// repeat the zero-based destination in column-then-row order. The key event
+// at 17–19 is separate and uses a one-based row.
 function macroStepFacts(logical: Uint8Array): MacroStepFacts | null {
   if (logical.length !== 20 ||
       logical[0] !== 0x08 || logical[1] !== 0x04 || logical[2] !== 0x01) return null;
   const view = new DataView(logical.buffer, logical.byteOffset, logical.byteLength);
   const stepCount = view.getUint16(3, true);
   const index = view.getUint16(5, true);
-  const assignIndex = logical[8];
+  const assignedColumn = logical[8];
+  const assignedRow = logical[9];
   const delayMs = view.getUint16(12, true);
   const column = logical[17];
   const row = logical[18];
   const event = logical[19];
-  if (stepCount === 0 || logical[10] !== stepCount || index >= stepCount ||
-      logical[7] !== 0x01 || logical[9] !== 0 || logical[11] !== 0 ||
-      logical[14] !== 0 || logical[15] !== 0 || logical[16] !== 0 ||
-      assignIndex >= keyRows * keyColumns ||
+  if (stepCount === 0 || view.getUint16(10, true) !== stepCount || index >= stepCount ||
+      logical[7] !== 0x01 || logical[14] !== 0 || logical[15] !== 0 || logical[16] !== 0 ||
+      assignedRow >= keyRows || assignedColumn >= keyColumns ||
       column >= keyColumns || row < 1 || row > keyRows ||
       (event !== 0 && event !== 1)) return null;
-  return { assignIndex, stepCount, index, delayMs, column, row, edge: event === 1 ? 'press' : 'release' };
+  return { assignedRow, assignedColumn, stepCount, index, delayMs, column, row, edge: event === 1 ? 'press' : 'release' };
 }
 
 export function inspectSu68Capture(bytes: Uint8Array) {
@@ -579,8 +581,8 @@ export function inspectSu68Capture(bytes: Uint8Array) {
             entry.macroStep = step;
             if (openMacro) {
               const { record } = openMacro;
-              if (step.assignIndex !== record.assignIndex || step.stepCount !== record.stepCount ||
-                  step.index !== openMacro.steps.length) {
+              if (step.assignedRow !== record.assignedRow || step.assignedColumn !== record.assignedColumn ||
+                  step.stepCount !== record.stepCount || step.index !== openMacro.steps.length) {
                 openMacro.invalid = true;
               } else {
                 openMacro.steps.push({ ...step, submission });

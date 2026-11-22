@@ -129,7 +129,7 @@ const macroFixtures = [
       '080401060004000105000600250a000000030401',
       '0804010600050001050006007c00000000030400',
     ],
-    assignIndex: 5,
+    assignedColumn: 5,
     stepCount: 6,
     expectedSteps: [
       { index: 0, delayMs: 1, column: 1, row: 3, edge: 'press' },
@@ -148,7 +148,7 @@ const macroFixtures = [
       '080401040002000107000400da01000000050401',
       '0804010400030001070004009600000000050400',
     ],
-    assignIndex: 7,
+    assignedColumn: 7,
     stepCount: 4,
     expectedSteps: [
       { index: 0, delayMs: 1, column: 1, row: 3, edge: 'press' },
@@ -949,7 +949,9 @@ test('reports exact stock macro records and ordered steps without claiming store
     ]));
     assert.deepEqual(capture.macros, [{
       requestFrame: 3,
-      assignIndex: fixture.assignIndex,
+      assignedRow: 0,
+      assignedColumn: fixture.assignedColumn,
+      allStepCount: fixture.stepCount,
       stepCount: fixture.stepCount,
       opaqueBytes: [0, 1, 0x1e, 0],
       headerShape: 'measured',
@@ -964,16 +966,54 @@ test('reports exact stock macro records and ordered steps without claiming store
     assert.deepEqual(capture.macroSequencePages, []);
     const record = capture.reports.find(entry => entry.macroRecord);
     assert.deepEqual(record.macroRecord, {
-      assignIndex: fixture.assignIndex, stepCount: fixture.stepCount, opaqueBytes: [0, 1, 0x1e, 0],
+      assignedRow: 0, assignedColumn: fixture.assignedColumn, allStepCount: fixture.stepCount, stepCount: fixture.stepCount, opaqueBytes: [0, 1, 0x1e, 0],
       headerShape: 'measured', recordLogicalHex: fixture.record,
     });
     const firstStep = capture.reports.find(entry => entry.macroStep);
     assert.deepEqual(firstStep.macroStep, {
-      assignIndex: fixture.assignIndex, stepCount: fixture.stepCount, ...fixture.expectedSteps[0],
+      assignedRow: 0, assignedColumn: fixture.assignedColumn, stepCount: fixture.stepCount, ...fixture.expectedSteps[0],
     });
     assert.equal('bytes' in capture.macros[0], false);
     assert.equal('page' in capture.macros[0], false);
   }
+});
+
+test('groups nonzero macro destinations using per-record counts, not the aggregate count', () => {
+  const [fixture] = macroFixtures;
+  // Synthetic values exercise fields recovered in stock IL; the archive has
+  // only row-zero assignments and equal aggregate and per-record counts.
+  const record = Buffer.from(fixture.recordBytes);
+  record.writeUInt16LE(0x0106, 4);
+  record.set([4, 14], 6);
+  const steps = fixture.stepBytes.map(bytes => {
+    const step = Buffer.from(bytes);
+    step.set([14, 4], 8);
+    return step;
+  });
+  const inspect = frames => inspectSu68Capture(pcap([...identity(), ...frames.map(outFrame)]));
+  const [complete] = inspect([record, ...steps]).macros;
+  assert.equal(complete.status, 'observed');
+  assert.equal(complete.allStepCount, 0x0106);
+  assert.equal(complete.stepCount, 6);
+  assert.deepEqual([complete.assignedRow, complete.assignedColumn], [4, 14]);
+  assert.deepEqual(complete.steps.map(({ row, column }) => [row, column]),
+    fixture.expectedSteps.map(({ row, column }) => [row, column]));
+  for (const conflicting of [changed(steps[1], 9, 3), changed(steps[1], 8, 13)]) {
+    const [invalid] = inspect([record, steps[0], conflicting]).macros;
+    assert.equal(invalid.status, 'invalid');
+    assert.deepEqual(invalid.stepIndexes, [0]);
+  }
+
+  // Both copies of the per-record count must preserve the high byte, too.
+  record.writeUInt16LE(0x0102, 9);
+  const first = steps[0];
+  first.writeUInt16LE(0x0102, 3);
+  first.writeUInt16LE(0x0102, 10);
+  const [partial] = inspect([record, first]).macros;
+  assert.equal(partial.status, 'partial');
+  assert.equal(partial.stepCount, 0x0102);
+  assert.deepEqual(partial.stepIndexes, [0]);
+  assert.equal(inspect([record, changed(first, 11, 0)]).macros[0].status, 'invalid');
 });
 
 test('retains opaque macro header variants with exact submission and step frames', () => {
@@ -984,7 +1024,9 @@ test('retains opaque macro header variants with exact submission and step frames
   const [variant] = inspectSu68Capture(pcap([...identity(), outFrame(record), ...steps])).macros;
   assert.deepEqual(variant, {
     requestFrame: 3,
-    assignIndex: fixture.assignIndex,
+    assignedRow: 0,
+    assignedColumn: fixture.assignedColumn,
+    allStepCount: fixture.stepCount,
     stepCount: fixture.stepCount,
     opaqueBytes: [1, 0, 0x34, 0x12],
     headerShape: 'variant',
@@ -1068,11 +1110,12 @@ test('rejects macro lookalikes, malformed shapes, and non-target directions', ()
     '080a000b00000000000000000000000000000000',
   ].map(hex => outFrame(Buffer.from(hex, 'hex')));
   const malformedRecords = [
-    changed(stock.recordBytes, 9, 5),               // repeated count differs
-    changed(stock.recordBytes, 4, 0),               // zero steps
+    changed(stock.recordBytes, 4, 5),               // aggregate is below the destination's count
+    changed(stock.recordBytes, 9, 0),               // zero steps
     changed(stock.recordBytes, 8, 0x02),            // media type
     changed(stock.recordBytes, 8, 0x03),            // FN type
-    changed(stock.recordBytes, 7, 75),              // outside the 5x15 matrix
+    changed(stock.recordBytes, 6, 5),               // assigned row outside the 5x15 matrix
+    changed(stock.recordBytes, 7, 15),              // assigned column outside the 5x15 matrix
     changed(stock.recordBytes, 15, 0x01),           // nonzero trailing byte
   ].map(bytes => outFrame(bytes));
   for (const capture of [
@@ -1092,7 +1135,8 @@ test('rejects macro lookalikes, malformed shapes, and non-target directions', ()
   const malformedSteps = [
     changed(steps[0], 5, 6),                          // index == count
     changed(steps[0], 10, 7),                         // repeated count differs
-    changed(steps[0], 8, 75),                         // outside the matrix
+    changed(steps[0], 8, 15),                         // assigned column outside the matrix
+    changed(steps[0], 9, 5),                          // assigned row outside the matrix
     changed(steps[0], 7, 0),                          // missing step constant
     changed(steps[0], 17, 15),                        // column out of range
     changed(steps[0], 18, 0),                         // zero-based row is not observed
