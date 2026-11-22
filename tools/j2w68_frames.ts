@@ -1,0 +1,384 @@
+// Pure J2W68 host→device frame encoders. Nothing here opens a device or sends
+// a report; every function returns the masked `{ reportId, data }` shape of
+// `frameJ2w68Output`. Ranges are validated and never wrapped.
+//
+// Frames that would reach calibration, firmware, factory reset, lag test or an
+// apply-to-all aggregate cannot be produced: there is no encoder for them and
+// the shared guard refuses their command bytes.
+import { decodeJ2w68Output, frameJ2w68Output } from './decode_j2w68.ts';
+import { encodeJ2w68KeyEdit } from './encode_j2w68_edit.ts';
+import {
+  J2W68_CBK_CMD, J2W68_COLUMNS, J2W68_COMBO_PAIRS, J2W68_COMBO_SLOTS, J2W68_DEV_CFG_FIELDS, J2W68_FORBIDDEN_MASTER_CMD,
+  J2W68_FORBIDDEN_SUBTYPE, J2W68_HEAD, J2W68_IMAGE_BYTES, J2W68_KEY_CRC_IDS, J2W68_KEY_MODE, J2W68_MAG_CRC_IDS,
+  J2W68_MASTER_CMD, J2W68_MB_LIGHTS, J2W68_MB_MODE, J2W68_PROG_CMD, J2W68_ROWS, J2W68_SEQ_CMD, j2w68MbLightOffset,
+  requireJ2w68KeyPosition, type J2w68DevCfgField,
+} from './j2w68_protocol.ts';
+
+export type J2w68Frame = ReturnType<typeof frameJ2w68Output>;
+
+const forbiddenCommands: readonly number[] = Object.values(J2W68_FORBIDDEN_MASTER_CMD);
+
+// Throws unless `logical` is a MASTER_PROC frame outside the forbidden set.
+export function assertJ2w68SettingsFrameAllowed(logical: Uint8Array) {
+  if (logical.length < 2 || logical.length > 20 || logical[0] !== J2W68_HEAD.MASTER_PROC) {
+    throw new RangeError('Not a J2W68 MASTER_PROC settings frame');
+  }
+  const command = logical[1];
+  if (forbiddenCommands.includes(command)) throw new RangeError('Refusing a calibration, firmware, reset or lag-test command');
+  if ((command === J2W68_MASTER_CMD.KEY || command === J2W68_MASTER_CMD.MAG_CFG) && logical[2] === J2W68_FORBIDDEN_SUBTYPE) {
+    throw new RangeError('Refusing an apply-to-all aggregate (subtype 7)');
+  }
+}
+
+function settingsFrame(logical: Uint8Array): J2w68Frame {
+  assertJ2w68SettingsFrameAllowed(logical);
+  return frameJ2w68Output(logical);
+}
+
+// The unmasked 20-byte logical payload of a frame produced here.
+export function j2w68FrameLogical(frame: J2w68Frame) {
+  return decodeJ2w68Output(frame.reportId, new DataView(frame.data.buffer, frame.data.byteOffset, frame.data.byteLength));
+}
+
+function int(name: string, value: number, min: number, max: number) {
+  if (!Number.isInteger(value) || value < min || value > max) throw new RangeError(`Invalid ${name}`);
+  return value;
+}
+const u8 = (name: string, value: number) => int(name, value, 0, 0xff);
+const u16 = (name: string, value: number) => int(name, value, 0, 0xffff);
+const flag = (name: string, value: number) => int(name, value, 0, 1);
+const desRow = (value: number) => int('one-based destination row', value, 1, J2W68_ROWS);
+const desCol = (value: number) => int('zero-based destination column', value, 0, J2W68_COLUMNS - 1);
+const layerIndex = (name: string, value: number) => int(name, value, 0, 2);
+
+function writeU16(logical: Uint8Array, offset: number, value: number) {
+  logical[offset] = value & 0xff;
+  logical[offset + 1] = value >> 8;
+}
+
+// ---------------------------------------------------------------------------
+// MAG_CFG (`08 31 01`): one mag_key_cfg_t. Byte 3 selects the target bank
+// (0 = M1, 1 = M2, 2 = M3) independently of the active bank; verified on the
+// Space record for all three banks, active and inactive.
+export const encodeJ2w68MagSingleSet: typeof encodeJ2w68KeyEdit = encodeJ2w68KeyEdit;
+
+// ---------------------------------------------------------------------------
+// KEY (`08 03`). The source key is (KEY_ROW, KEY_COL), both zero-based. KEY_MEM
+// (byte 3) is ignored by firmware 1.5.7: the active dev_cfg_t.key_layer picks
+// the page. It defaults to 0; stock writes the layer index there.
+
+type KeyAddress = { row: number; col: number; keyMem?: number };
+
+function keyFrame(command: number, { row, col, keyMem = 0 }: KeyAddress, allStep = 0) {
+  requireJ2w68KeyPosition(row, col);
+  const logical = new Uint8Array(20);
+  logical.set([J2W68_HEAD.MASTER_PROC, J2W68_MASTER_CMD.KEY, command, layerIndex('KEY_MEM', keyMem)]);
+  writeU16(logical, 4, u16('KEY_ALL_STEP', allStep));
+  logical[6] = row;
+  logical[7] = col;
+  return logical;
+}
+
+// MOD: bind the key to the key at (desRow one-based, desCol zero-based).
+// `mode` is the raw mod.mode byte (MODE, frame byte 16); stock remaps send 1.
+// DES_ROW 4 / DES_COL 0 is the physical left Shift position, not a special slot.
+export type J2w68KeyRemap = KeyAddress & { desRow: number; desCol: number; mode?: 0 | 1 };
+
+export function encodeJ2w68KeyRemap({ desRow: row1, desCol: col0, mode = 1, ...address }: J2w68KeyRemap) {
+  const logical = keyFrame(J2W68_PROG_CMD.PROG_SINGE_SET, address);
+  logical[8] = J2W68_KEY_MODE.MOD;
+  logical[9] = 0; // KEY_TYPE: keyboard key; mouse targets are not encoded.
+  logical[10] = desRow(row1);
+  logical[11] = desCol(col0);
+  logical[16] = flag('remap mode', mode);
+  return settingsFrame(logical);
+}
+
+// FN: KEY_MODE 3 with LAYER_NUM at byte 9. Stock sends 1. A complete-page
+// effect of LAYER_NUM (layer_key_t.layer_num) has not been measured.
+export type J2w68KeyFn = KeyAddress & { layerNum?: number };
+
+export function encodeJ2w68KeyFn({ layerNum = 1, ...address }: J2w68KeyFn) {
+  const logical = keyFrame(J2W68_PROG_CMD.PROG_SINGE_SET, address);
+  logical[8] = J2W68_KEY_MODE.FN;
+  logical[9] = u8('FN layer number', layerNum);
+  return settingsFrame(logical);
+}
+
+// MEDIA: KEY_MODE 2 with media_key_t { index, data } at bytes 9 and 10
+// (MEIDA_BYTE, MEIDA_DATA) and MEIDA_UP_CLEAR at byte 11 (stock sends 0).
+export type J2w68KeyMedia = KeyAddress & { index: number; data: number; upClear?: number };
+
+export function encodeJ2w68KeyMedia({ index, data, upClear = 0, ...address }: J2w68KeyMedia) {
+  const logical = keyFrame(J2W68_PROG_CMD.PROG_SINGE_SET, address);
+  logical[8] = J2W68_KEY_MODE.MEDIA;
+  logical[9] = u8('media index', index);
+  logical[10] = u8('media data', data);
+  logical[11] = flag('media up-clear flag', upClear);
+  return settingsFrame(logical);
+}
+
+// DKS: KEY_MODE 4; the trigger (desRow one-based, desCol zero-based) lands in
+// dks_key_t.key_row/key_col and KEY_DKS_INTERVAL (LE16 at 17) in dks.interval.
+// KEY_DKS_INTERVAL_TO_ALL (byte 19) is always 0.
+export type J2w68KeyDks = KeyAddress & { desRow: number; desCol: number; interval: number };
+
+export function encodeJ2w68KeyDks({ desRow: row1, desCol: col0, interval, ...address }: J2w68KeyDks) {
+  const logical = keyFrame(J2W68_PROG_CMD.PROG_SINGE_SET, address);
+  logical[8] = J2W68_KEY_MODE.DKS;
+  logical[10] = desRow(row1);
+  logical[11] = desCol(col0);
+  writeU16(logical, 17, int('DKS interval', interval, 1, 0xff));
+  return settingsFrame(logical);
+}
+
+// PROG_SINGE_RESET: restores the key_t to its factory default except the six
+// macro words. `allStep` is the page's total macro step count that remains
+// after the reset (stock ResetKey writes it at bytes 4–5).
+export type J2w68KeyReset = KeyAddress & { allStep?: number };
+
+export function encodeJ2w68KeyReset({ allStep = 0, ...address }: J2w68KeyReset) {
+  return settingsFrame(keyFrame(J2W68_PROG_CMD.PROG_SINGE_RESET, address, allStep));
+}
+
+// ---------------------------------------------------------------------------
+// Macro: one KEY header with KEY_MODE = PROG, then one KEY_SEQ pack per step.
+// `allStep` is the page's new total step count including this record's steps.
+// Steps address keys by one-based row and zero-based column. The firmware
+// stores a 16-bit interval, so wider values are refused rather than truncated.
+
+export type J2w68MacroStep = { row: number; col: number; down: boolean; interval: number };
+export type J2w68Macro = KeyAddress & {
+  allStep: number; isRoll: 0 | 1; isCombo: 0 | 1; rollDelay: number; steps: readonly J2w68MacroStep[];
+};
+
+export function encodeJ2w68MacroHeader({ allStep, isRoll, isCombo, rollDelay, steps, ...address }: J2w68Macro) {
+  const count = int('macro step count', steps.length, 1, 0xffff);
+  const logical = keyFrame(J2W68_PROG_CMD.PROG_SINGE_SET, address, int('macro total step count', allStep, count, 0xffff));
+  logical[8] = J2W68_KEY_MODE.PROG;
+  writeU16(logical, 9, count);
+  logical[11] = flag('macro roll flag', isRoll);
+  logical[12] = flag('macro combo flag', isCombo);
+  writeU16(logical, 13, u16('macro roll delay', rollDelay));
+  return settingsFrame(logical);
+}
+
+export function encodeJ2w68MacroSteps({ row, col, steps }: Pick<J2w68Macro, 'row' | 'col' | 'steps'>) {
+  requireJ2w68KeyPosition(row, col);
+  const count = int('macro step count', steps.length, 1, 0xffff);
+  return steps.map((step, index) => {
+    const logical = new Uint8Array(20);
+    logical.set([J2W68_HEAD.MASTER_PROC, J2W68_MASTER_CMD.KEY_SEQ, J2W68_SEQ_CMD.SET]);
+    writeU16(logical, 3, count); // ALL_PACK_CNT
+    writeU16(logical, 5, index); // CUR_PACK_NUM, zero-based
+    logical[7] = 1; // LAST_PACK_STEP: one step per pack
+    logical[8] = col; // KEY_COL precedes KEY_ROW in this frame
+    logical[9] = row;
+    writeU16(logical, 10, count); // ALL_STEP: this record's step count
+    writeU16(logical, 12, u16('macro step interval', step.interval)); // LE32 field, bytes 14–15 stay 0
+    logical[16] = 0; // STEP_TYPE: keyboard key; mouse steps are not encoded.
+    logical[17] = desCol(step.col);
+    logical[18] = desRow(step.row);
+    if (typeof step.down !== 'boolean') throw new RangeError('Invalid macro step state');
+    logical[19] = step.down ? 1 : 0;
+    return settingsFrame(logical);
+  });
+}
+
+export function encodeJ2w68Macro(macro: J2w68Macro) {
+  return [encodeJ2w68MacroHeader(macro), ...encodeJ2w68MacroSteps(macro)];
+}
+
+// ---------------------------------------------------------------------------
+// Save commands: `08 <crc id> <layer> <token LE32>`. The token is the opaque
+// crc_value the device reported (Programming page bytes 0–3, or the bank's
+// *_CRC_INIT reply bytes 8–11); a number is taken as that LE32 value. Each save
+// is answered by SAVE_END after ~615 ms (KEY) or ~175 ms (MAG). Hardware: c1 00,
+// c2 01, c8 02 and ca 00; c9 00 is the stock M1 save; cb 00 was never sent.
+
+export type J2w68Token = Uint8Array | number;
+
+function tokenBytes(token: J2w68Token) {
+  if (token instanceof Uint8Array) {
+    if (token.length !== 4) throw new RangeError('A J2W68 token is exactly four bytes');
+    return Uint8Array.from(token);
+  }
+  const bytes = new Uint8Array(4);
+  new DataView(bytes.buffer).setUint32(0, int('token', token, 0, 0xffffffff), true);
+  return bytes;
+}
+
+function saveFrame(command: number, layer: number, token: J2w68Token) {
+  const logical = new Uint8Array(20);
+  logical.set([J2W68_HEAD.MASTER_PROC, command, layer]);
+  logical.set(tokenBytes(token), 3);
+  return settingsFrame(logical);
+}
+
+// KEY_M1/M2/M3_CRC for Programming layer 0, 1 or 2 (pages 0x02, 0x04, 0x13).
+export function encodeJ2w68KeySave(layer: 0 | 1 | 2, token: J2w68Token) {
+  return saveFrame(J2W68_KEY_CRC_IDS[layerIndex('Programming layer', layer)], layer, token);
+}
+
+// MAG_CFG_M1/M2/M3_CRC for bank 0, 1 or 2. CRC_LAYER is 0 as in the verified frames.
+export function encodeJ2w68MagSave(bank: 0 | 1 | 2, token: J2w68Token) {
+  return saveFrame(J2W68_MAG_CRC_IDS[layerIndex('magnetic bank', bank)], 0, token);
+}
+
+// DRIVER_ED (`08 f2`): saves LIGHT_CFG and MB (SAVE_END after ~370 ms). It did
+// not save unsaved KEY or MAG edits.
+export function encodeJ2w68DriverEnd() {
+  return settingsFrame(Uint8Array.of(J2W68_HEAD.MASTER_PROC, J2W68_MASTER_CMD.DRIVER_ED));
+}
+
+// ---------------------------------------------------------------------------
+// DEV (`08 02`): bytes 2–14 are dev_cfg_t bytes 0–12; the unnamed byte 13 is
+// not sent. dev_mode, trans_mode and pfm_mode must equal the preimage. A
+// changed fps_enhance makes the keyboard save DEV, drop off USB ~180 ms later
+// and re-enumerate, so it is refused unless `acknowledgeReboot` is set, and
+// the result always reports `reboots`.
+
+const frozenDevFields: readonly J2w68DevCfgField[] = ['devMode', 'transMode', 'pfmMode'];
+const devFlagFields: readonly J2w68DevCfgField[] = [
+  'cbkActived', 'isWinLock', 'wirelessSleep', 'fastSleep', 'isFnAltSwap', 'fpsEnhance',
+];
+
+export class J2w68RebootRequiredError extends Error {
+  constructor() {
+    super('Changing fps_enhance reboots the keyboard; pass acknowledgeReboot to encode it.');
+    this.name = 'J2w68RebootRequiredError';
+  }
+}
+
+export function encodeJ2w68DevConfig(
+  image: Uint8Array, preimage: Uint8Array, { acknowledgeReboot = false }: { acknowledgeReboot?: boolean } = {},
+) {
+  for (const candidate of [image, preimage]) {
+    if (!(candidate instanceof Uint8Array) || candidate.length !== J2W68_IMAGE_BYTES.DEV_INIT) {
+      throw new RangeError('DEV requires complete 14-byte dev_cfg_t images');
+    }
+  }
+  const changed: J2w68DevCfgField[] = [];
+  J2W68_DEV_CFG_FIELDS.forEach((name, i) => {
+    u8(name, image[i]);
+    if (image[i] !== preimage[i]) changed.push(name);
+  });
+  const frozen = changed.filter(name => frozenDevFields.includes(name));
+  if (frozen.length) throw new RangeError(`Refusing to change ${frozen.join(', ')}`);
+  if (changed.includes('reserved')) throw new RangeError('dev_cfg_t byte 13 is not transmitted and cannot change');
+  J2W68_DEV_CFG_FIELDS.forEach((name, i) => { if (devFlagFields.includes(name)) flag(name, image[i]); });
+  layerIndex('key_layer', image[2]);
+  layerIndex('mag_cfg_layer', image[11]);
+  const reboots = changed.includes('fpsEnhance');
+  if (reboots && !acknowledgeReboot) throw new J2w68RebootRequiredError();
+  const logical = new Uint8Array(20);
+  logical.set([J2W68_HEAD.MASTER_PROC, J2W68_MASTER_CMD.DEV]);
+  logical.set(image.subarray(0, 13), 2);
+  return { ...settingsFrame(logical), changed, reboots };
+}
+
+// ---------------------------------------------------------------------------
+// LIGHT_CFG (`08 11`): the 18-byte light_cfg_t image at bytes 2–19. Every byte
+// was verified to land alone at page 0x11[i - 2]. Not persistent without DRIVER_ED.
+export function encodeJ2w68LightConfig(image: Uint8Array) {
+  if (!(image instanceof Uint8Array) || image.length !== J2W68_IMAGE_BYTES.LIGHT_CFG) {
+    throw new RangeError('LIGHT_CFG requires a complete 18-byte light_cfg_t image');
+  }
+  const logical = new Uint8Array(20);
+  logical.set([J2W68_HEAD.MASTER_PROC, J2W68_MASTER_CMD.LIGHT_CFG]);
+  logical.set(image, 2);
+  return settingsFrame(logical);
+}
+
+// ---------------------------------------------------------------------------
+// MB (`08 05`): activates a preset and stores some of its fields (see
+// J2W68_MB_STORED_FIELDS in j2w68_expect.ts). NONE, ASSOCIATE and DARK are
+// not encoded. Not persistent without DRIVER_ED.
+
+export type J2w68MbPreset = {
+  mode: number; dir: number; speed1: number; speed2: number; isCustomRgb: number; r: number; g: number; b: number;
+};
+const presetModes: readonly number[] = J2W68_MB_LIGHTS.map(light => light.mode);
+
+export function encodeJ2w68MbPreset({ mode, dir, speed1, speed2, isCustomRgb, r, g, b }: J2w68MbPreset) {
+  if (!presetModes.includes(mode)) throw new RangeError('Unknown or unencodable MB preset');
+  const logical = new Uint8Array(20);
+  logical.set([J2W68_HEAD.MASTER_PROC, J2W68_MASTER_CMD.MB, mode, u8('direction', dir)]);
+  writeU16(logical, 4, u16('speed1', speed1));
+  writeU16(logical, 6, u16('speed2', speed2));
+  logical.set([flag('custom RGB flag', isCustomRgb), u8('red', r), u8('green', g), u8('blue', b)], 8);
+  return settingsFrame(logical);
+}
+
+// The frame that writes a preset's stored record back as read from page 0x06.
+// Hardware: this restored every one of the 21 records and activated the preset.
+export function encodeJ2w68MbPresetFromPage(page: Uint8Array, mode: number) {
+  if (!(page instanceof Uint8Array) || page.length !== J2W68_IMAGE_BYTES.MB) {
+    throw new RangeError('MB restoration requires a complete 218-byte page 0x06');
+  }
+  const o = j2w68MbLightOffset(mode);
+  const view = new DataView(page.buffer, page.byteOffset, page.byteLength);
+  return encodeJ2w68MbPreset({
+    mode, dir: page[o], isCustomRgb: page[o + 2], r: page[o + 3], g: page[o + 4], b: page[o + 5],
+    speed1: view.getUint16(o + 6, true), speed2: view.getUint16(o + 8, true),
+  });
+}
+
+// EQ variant (MODE 1). back_speed and spec_style ride in the SPEED1/SPEED2
+// positions; the main and six spectrum gains are sent but no readable page
+// reflects them, so they cannot be verified or restored from the device.
+export type J2w68MbEq = {
+  mode: number; backMode: number; backSpeed: number; specStyle: number; mainGain: number; specGains: readonly number[];
+};
+
+export function encodeJ2w68MbEq({ mode, backMode, backSpeed, specStyle, mainGain, specGains }: J2w68MbEq) {
+  if (!Array.isArray(specGains) || specGains.length !== 6) throw new RangeError('EQ requires six spectrum gains');
+  const logical = new Uint8Array(20);
+  logical.set([J2W68_HEAD.MASTER_PROC, J2W68_MASTER_CMD.MB, J2W68_MB_MODE.EQ, 0]);
+  writeU16(logical, 4, u16('EQ back speed', backSpeed));
+  writeU16(logical, 6, u16('EQ spectrum style', specStyle));
+  logical.set([u8('EQ mode', mode), u8('EQ back mode', backMode), u8('EQ main gain', mainGain)], 8);
+  logical.set(specGains.map((gain, i) => u8(`EQ spectrum gain ${i}`, gain)), 11);
+  return settingsFrame(logical);
+}
+
+// ---------------------------------------------------------------------------
+// CBK (`08 0d`): Combo slot 0–9. Keys use one-based row and zero-based column;
+// unused pairs are sent as ff ff. Each command is answered by SAVE_END after
+// ~170 ms. The physical effect of a combo has not been tested.
+
+export type J2w68ComboKey = { row: number; col: number };
+export type J2w68ComboSet = { slot: number; actived?: 0 | 1; keys: readonly J2w68ComboKey[] };
+
+function comboFrame(command: number, { slot, actived = 1, keys }: J2w68ComboSet) {
+  if (!Array.isArray(keys) || keys.length < 1 || keys.length > J2W68_COMBO_PAIRS) {
+    throw new RangeError('A combo frame carries one to five keys');
+  }
+  const logical = new Uint8Array(20);
+  logical.set([J2W68_HEAD.MASTER_PROC, J2W68_MASTER_CMD.CBK, command,
+    int('combo slot', slot, 0, J2W68_COMBO_SLOTS - 1), flag('combo active flag', actived)]);
+  logical.fill(0xff, 5, 15);
+  keys.forEach(({ row, col }, i) => logical.set([desRow(row), desCol(col)], 5 + 2 * i));
+  return settingsFrame(logical);
+}
+
+export function encodeJ2w68ComboTrigger(set: J2w68ComboSet) {
+  return comboFrame(J2W68_CBK_CMD.CBK_TRIG_SET, set);
+}
+
+export function encodeJ2w68ComboCommand(set: J2w68ComboSet) {
+  return comboFrame(J2W68_CBK_CMD.CBK_CMD_SET, set);
+}
+
+export function encodeJ2w68ComboReset(slot: number) {
+  return settingsFrame(Uint8Array.of(J2W68_HEAD.MASTER_PROC, J2W68_MASTER_CMD.CBK, J2W68_CBK_CMD.CBK_RESET,
+    int('combo slot', slot, 0, J2W68_COMBO_SLOTS - 1)));
+}
+
+// ---------------------------------------------------------------------------
+// G24_SET (`08 0f <speed>`): the raw 2.4 GHz AirRate value (G24_INIT[0]), not
+// wired polling. Answered by SAVE_END after ~180 ms. Only 1 and 4 were sent on
+// hardware; other values outside 1–4 are refused and 2–3 remain unverified.
+export function encodeJ2w68G24Speed(speed: number) {
+  return settingsFrame(Uint8Array.of(J2W68_HEAD.MASTER_PROC, J2W68_MASTER_CMD.G24_SET, int('AirRate', speed, 1, 4)));
+}
