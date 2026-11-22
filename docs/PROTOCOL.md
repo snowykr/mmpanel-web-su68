@@ -674,6 +674,12 @@ The action capture `strict-brightness-20261122-130226.pcap` (SHA-256 `f959da7244
 
 Fresh final page requests 451/529 matched both pre-trial images byte-for-byte, including the all-on brightness-255 state. This verifies the strict brightness transition and reversal on that preimage, not preset switching, physical LED output, power-loss retention, or a hardware-induced mismatch.
 
+#### Physical brightness observation
+
+On the wired SU68 running firmware 1.5.7, a Windows Ego WebHID helper held raw brightness `216` for about 6.58 seconds and restored `255`. `strict-brightness-physical-roundtrip-20261122-233721.pcap` (SHA-256 `5e748bda729cfe98e79efe74613aaf2adc7394976fa9ff3846ce34e1b40bc894`) has exactly two settings OUTs, 187/531, with status-zero completions 188/532. Complete `0x11` reads at 99 → 189 and 443 → 533 show only byte 3 changing; final request 699 matches the original all-on image. All eight complete 218-byte `0x06` reads matched the original FPS image. The handle closed.
+
+The operator saw no difference in either the key backlight or underglow at these two settings and reported also seeing no difference with MMPanel's brightness control or the keyboard shortcut. This verifies the setting change and exact restoration, not a luminance change or a hardware fault. The operator separately described **Single Light** as fixed lighting for selected keys independent of the preset, and **Enter Light** as an effect triggered by keypresses with selectable modes. These reports guide further analysis; they were not captured as controlled visual tests against the two switch bytes.
+
 ### Key Range writes per-key rapid-trigger thresholds to page `0x19`
 
 The sidebar's `Key Range` view is the panel's rapid-trigger editor, not a bulk remap. Selecting a key paints two badges on it — a green badge above the key label and a red one below — and the `RT` button opens a panel with `Head`, `Trig` and `Release` sliders, a note reading `When the top is 0, it is in full RT mode`, and a separate control labelled `Apply to all, and restart.`. The operator checked the colours against the sliders: **green is the release depth and red is the trigger depth**, so the badge above the key is release and the badge below is trigger; `Head` is the initial press depth the panel shows separately. Only the per-key save was exercised here; the restart path is out of scope.
