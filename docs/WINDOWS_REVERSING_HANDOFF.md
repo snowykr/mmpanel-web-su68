@@ -16,8 +16,8 @@
 | REA in OMP | `~\.omp\agent\mcp.json`, stdio | OMP 19.1.0 discovered the REA catalog and managed and capture tools without a model call |
 | REA in Claude Code | `~\.claude.json`, user-scoped stdio | `claude mcp get rea` reports Connected; original configuration backed up as `.claude.json.rea.backup` |
 | Ghidra / Temurin | Ghidra 12.2, JDK 25.0.5.1; paths set by both MCP entries and the `rea` launcher | `rea doctor --provider ghidra` passed; static native analysis of Windows `where.exe` completed without executing it |
-| dnSpyEx | `tools\dnspyex-6.6.0\dnSpy.exe` | Verified portable executable on disk; use desktop GUI to browse CIL, resources and types |
-| x64dbg | `tools\x64dbg-2026.05.27\release\x64\x64dbg.exe` and `release\x32\x32dbg.exe` under the same version directory | Verified both executables on disk; use the x86 build for verified x86 native targets |
+| dnSpyEx | `tools\dnspyex-6.6.0\dnSpy.exe` | Started its 64-bit GUI in interactive Windows session 1 and closed it. No target was loaded. Use it to browse CIL, resources and types. |
+| x64dbg | `tools\x64dbg-2026.05.27\release\x64\x64dbg.exe` and `release\x32\x32dbg.exe` under the same version directory | Started and closed both GUI builds in interactive session 1 without attaching. Use x32dbg for a verified x86 native target. |
 | Frida | `frida` 17.23.2 (frida-tools 14.11.0) on SSH PATH; REA Node binding 17.23.2 | CLI and MCP local-device discovery; passive attach to the already-open stock process verified `ia32`, `clr.dll`, `clrjit.dll`, `hid.dll`, `setupapi.dll` and WPF native modules |
 | TShark / USBPcap | `tshark` 4.6.10 on SSH PATH; existing USBPcap service | `tshark -n -r` reproduced frames 187 and 531 of the saved brightness capture on bus 2/address 2, endpoint `0x03`. REA's TShark-backed MCP inspection requires Linux; use the Windows CLI here. No new capture driver installed. |
 
