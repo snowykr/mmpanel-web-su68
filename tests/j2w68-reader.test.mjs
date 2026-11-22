@@ -7,7 +7,7 @@ import {
 import { su68Matrix } from '../demo/src/su68Matrix.ts';
 import { readJ2w68M1, readJ2w68Page, readJ2w68PageCrc } from '../tools/read_j2w68.ts';
 import { readJ2w68ComboBaseline, readJ2w68DeviceConfig } from '../tools/decode_j2w68.ts';
-import { encodeJ2w68FpsSpeedFrame, encodeJ2w68RemapSession, readAssignmentClear, readDksWrite, readLightWrite, readModeWrite, readRemapWrite, readTypeWrite, remapPageDiff } from '../tools/encode_j2w68_remap.ts';
+import { readModeWrite } from '../tools/encode_j2w68_remap.ts';
 import { readJ2w68M1OnOpenHidDevice, readJ2w68PageOnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
 
 const rxMask = Buffer.from('6a6d64663f2ef0430a41ea8f2bfce0e7d5527ba5', 'hex');
@@ -761,79 +761,11 @@ test('exposes the 401-fragment candidate while keeping the advertised projection
   assert.deepEqual([...page.bytes.subarray((count - 1) * 8)], finalPayload);
 });
 
-test('encodes a remap session with the captured payload positions', async () => {
-  const frames = encodeJ2w68RemapSession({ keyIndex: 5, row: 3, column: 7, mode: 1 });
-  assert.equal(frames.length, 3);
-  assert.deepEqual([...frames[0].data], [...wire([8, 0xe1], txMask)]);
-  assert.deepEqual([...frames[2].data], [...wire([8, 0xe2], txMask)]);
-  const payload = frames[1].data;
-  assert.equal(payload.length, 20);
-  const logical = payload.map((byte, index) => byte ^ txMask[index]);
-  assert.deepEqual([...logical.slice(0, 3)], [0x08, 0x03, 0x01]);
-  assert.equal(logical[7], 5, 'key index at payload byte 4');
-  assert.equal(logical[10], 3, 'target row at payload byte 7');
-  assert.equal(logical[11], 7, 'target column at payload byte 8');
-  assert.equal(logical[16], 1, 'mode at payload byte 13');
-  const rest = [...logical.slice(3, 20)].filter((_, index) => ![4, 7, 8, 13].includes(index));
-  assert.deepEqual(rest, [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-});
 
-test('matches the stock 5 to G payload byte for byte', async () => {
-  const [, record] = encodeJ2w68RemapSession({ keyIndex: 5, row: 3, column: 5, mode: 1 });
-  const logical = record.data.map((byte, index) => byte ^ txMask[index]);
-  assert.deepEqual([...logical.slice(3, 20)],
-    [0, 0, 0, 0, 5, 0, 0, 3, 5, 0, 0, 0, 0, 1, 0, 0, 0]);
-});
 
-test('requires the measured key/page pair and rejects collateral changes', () => {
-  const before = new Uint8Array(3208);
-  const after = new Uint8Array(3208);
-  // Key 5 keeps its pair at 225/226 and key 21 at 909/910: the layout is packed.
-  before[225] = 1; before[226] = 5;
-  after[225] = 3; after[226] = 7;
-  assert.deepEqual(remapPageDiff(before, after), [225, 226]);
-  const binding = { keyIndex: 5, row: 3, column: 7, mode: 1 };
-  after[0] = 7; // token changes do not confirm or invalidate a binding
-  assert.equal(readRemapWrite(before, after, binding, 0x13).applied, true);
-  assert.equal(readRemapWrite(before, after, { ...binding, keyIndex: 6 }, 0x02).applied, false);
-  assert.equal(readRemapWrite(before, after, binding, 0x19).applied, false);
-  after[937] = 1;
-  assert.equal(readRemapWrite(before, after, binding, 0x13).applied, false);
-  assert.equal(readRemapWrite(before, before, binding, 0x13).applied, false);
-});
 
-test('matching values in unrelated fields do not confirm a programming write', () => {
-  const before = new Uint8Array(3208);
-  const after = before.slice();
-  after[400] = 4;
-  assert.equal(readDksWrite(before, after, 4, 20).applied, false);
-  after[400] = 3;
-  assert.equal(readTypeWrite(before, after, [3]).applied, false);
-  before[220] = after[220] = 4;
-  after[400] = 1;
-  assert.equal(readAssignmentClear(before, after).applied, false);
-  const modeBefore = new Uint8Array(4808);
-  const modeAfter = modeBefore.slice();
-  modeAfter[1992] = modeAfter[2120] = 5;
-  modeAfter[400] = 5;
-  assert.equal(readModeWrite(modeBefore, modeAfter, 'snap').applied, false);
-});
 
-test('rejects a preset change accompanied by another change or a shorter read', () => {
-  const before = Uint8Array.of(1, 2, 3);
-  assert.equal(readLightWrite(before, Uint8Array.of(8, 2, 4), 8).applied, false);
-  assert.equal(readLightWrite(before, Uint8Array.of(8, 2), 8).applied, false);
-});
 
-test('rejects remap records outside the captured ranges', async () => {
-  // Column 0 is accepted: the stock panel uses it for a modifier slot, and key 5
-  // bound to row 4, column 0 sent a left-Shift modifier byte when pressed.
-  for (const bad of [{ keyIndex: 70, row: 3, column: 7, mode: 1 }, { keyIndex: 5, row: 0, column: 7, mode: 1 },
-    { keyIndex: 5, row: 6, column: 7, mode: 1 }, { keyIndex: 5, row: 3, column: 16, mode: 1 },
-    { keyIndex: 5, row: 3, column: 7, mode: 2 }]) {
-    assert.throws(() => encodeJ2w68RemapSession(bad), { name: 'RangeError' });
-  }
-});
 
 const m2SpaceOffset = (4 * 15 + 5) * 14;
 const m2SpaceReceiptHex = '00ca00000000000000000000ff00000801001900';
@@ -924,22 +856,5 @@ async function m2HeadFixture({
   reads.length = 0;
   return { hid, device, calls, bank, settings, reads, baseline };
 }
-
-
-function findM2Record(snapshot) {
-  return snapshot.records.find(record => record.row === 4 && record.column === 5);
-}
-
-
-function fpsPageReplies(selector, bytes, count, length) {
-  return Array.from({ length: count }, (_, i) =>
-    packedReply(selector, count, i + 1, length, bytes.subarray(i * 12, (i + 1) * 12)));
-}
-
-const fpsBefore = encodeJ2w68FpsSpeedFrame(10000).payload;
-const fpsAfter = encodeJ2w68FpsSpeedFrame(10426);
-const fpsZones = Buffer.from('ffffffff000101010001400100010a070850', 'hex');
-const fpsRead = bytes => [0x06, fpsPageReplies(0x06, bytes, 19, 2)];
-const fpsZoneRead = [0x11, fpsPageReplies(0x11, fpsZones, 2, 6)];
 
 

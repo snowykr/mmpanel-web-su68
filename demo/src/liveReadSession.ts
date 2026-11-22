@@ -2,7 +2,7 @@ import { readJ2w68Layer1MacroOnOpenHidDevice, readJ2w68M1OnOpenHidDevice, readJ2
 import { decodeJ2w68BankBytes, j2w68BankBytes, j2w68MagneticRecordBytes, j2w68PageCrcOpcodes } from '../../tools/decode_j2w68.ts';
 import type { J2w68Bank, J2w68Trace } from '../../tools/read_j2w68.ts';
 import {
-  J2W68_BANK_KEYS, j2w68BankKey, readJ2w68ImagesOnOpenHidDevice, runJ2w68SaveOnOpenHidDevice, runJ2w68WriteOnOpenHidDevice, runJ2w68WritesOnOpenHidDevice, type J2w68ImageKey, type J2w68Images, type J2w68MagFields,
+  J2W68_BANK_KEYS, j2w68BankKey, readJ2w68ImagesOnOpenHidDevice, runJ2w68MagBatchOnOpenHidDevice, runJ2w68SaveOnOpenHidDevice, runJ2w68WriteOnOpenHidDevice, runJ2w68WritesOnOpenHidDevice, type J2w68ImageKey, type J2w68Images, type J2w68MagFields,
   type J2w68SaveRequest, type J2w68SaveResult, type J2w68Scene, type J2w68WriteRequest, type J2w68WriteResult,
 } from '../../tools/j2w68_transaction.ts';
 import { requestSu68Device, type HidChooser, type HidDeviceMetadata } from './hidIdentity.ts';
@@ -400,23 +400,13 @@ export async function applyOwnedSu68MagneticBatch(
 
   const bank = (baseline.bank - 1) as 0 | 1 | 2;
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000 + 20_000 * work.length)]);
-  const key = j2w68BankKey(bank);
   const results: J2w68WriteResult[] = [];
   let failure: unknown;
   try {
-    await withOwnedSu68Device(hid, deadline, device, async (opened, session) => {
-      // Each readback is the fresh preimage of the next write on the same handle.
-      let current = baseline.rawBank;
-      let fresh: LiveScene | undefined;
-      for (const { row, column } of work) {
-        const request: J2w68WriteRequest = { kind: 'mag', bank, row, col: column, patch: { [magFieldOf[field]]: value } };
-        const result = await runJ2w68WriteOnOpenHidDevice(opened, request, current, { signal: session, trace, fresh });
-        results.push(result);
-        if (result.outcome === 'unconfirmed') break;
-        fresh = result.after ?? result.before;
-        current = fresh.images[key]!;
-      }
-    });
+    // Each readback is the fresh preimage of the next write on the same handle.
+    const edits = work.map(({ row, column }) => ({ row, col: column, patch: { [magFieldOf[field]]: value } }));
+    await withOwnedSu68Device(hid, deadline, device, (opened, session) =>
+      runJ2w68MagBatchOnOpenHidDevice(opened, bank, edits, baseline.rawBank, { signal: session, trace }, results));
   } catch (error) {
     failure = error;
   }

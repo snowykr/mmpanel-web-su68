@@ -1,4 +1,4 @@
-import { readJ2w68Layer1Macro, readJ2w68M1, readJ2w68MagneticState, readJ2w68Page, readJ2w68PageCrc, readJ2w68Version, type J2w68Trace, type J2w68Bank } from './read_j2w68.ts';
+import { readJ2w68Layer1Macro, readJ2w68M1, readJ2w68Page, readJ2w68PageCrc, readJ2w68Version, type J2w68Trace, type J2w68Bank } from './read_j2w68.ts';
 import { decodeJ2w68Input, encodeJ2w68PageRead, type J2w68PageCrcOpcode } from './decode_j2w68.ts';
 
 interface OpenHidDevice extends EventTarget {
@@ -121,11 +121,6 @@ export async function readJ2w68M1OnOpenHidDevice(
     readJ2w68M1(transport, {
       signal: session, bank, trace, randomTail: () => crypto.getRandomValues(new Uint8Array(19)),
     }));
-}
-
-export async function readJ2w68MagneticStateOnOpenHidDevice(device: OpenHidDevice, signal?: AbortSignal) {
-  return withReportChannel(device, signal, (transport, session) =>
-    readJ2w68MagneticState(transport, { signal: session, randomTail: () => crypto.getRandomValues(new Uint8Array(19)) }));
 }
 
 // Read-only page CRC query. Exactly one request and one reply per call and it

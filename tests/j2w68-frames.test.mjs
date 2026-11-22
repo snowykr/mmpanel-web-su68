@@ -230,3 +230,21 @@ test('no encoder exists for calibration, firmware, reset, lag test or apply-to-a
   assert.doesNotThrow(() => assertJ2w68SettingsFrameAllowed(unhex('083101')));
 });
 
+
+test('counter-strafe selectors are the bare KEY frames 08 03 09 / 0a / 0b', async () => {
+  const { encodeJ2w68CounterStrafe } = await import('../tools/j2w68_frames.ts');
+  const { expectJ2w68CounterStrafeAfter, readJ2w68CounterStrafe } = await import('../tools/j2w68_expect.ts');
+  assert.equal(logical(encodeJ2w68CounterStrafe('wasdDks')), pad('080309'));
+  assert.equal(logical(encodeJ2w68CounterStrafe('off')), pad('08030a'));
+  assert.equal(logical(encodeJ2w68CounterStrafe('snap')), pad('08030b'));
+  assert.throws(() => encodeJ2w68CounterStrafe('socd'), RangeError);
+  const page = unhex(bases.programming);
+  assert.equal(readJ2w68CounterStrafe(page), 'off');
+  const wasd = expectJ2w68CounterStrafeAfter(page, encodeJ2w68CounterStrafe('wasdDks'));
+  assert.equal(readJ2w68CounterStrafe(wasd), 'wasdDks');
+  assert.equal(readJ2w68CounterStrafe(expectJ2w68CounterStrafeAfter(wasd, encodeJ2w68CounterStrafe('snap'))), 'mixed');
+  assert.deepEqual(expectJ2w68CounterStrafeAfter(wasd, encodeJ2w68CounterStrafe('off')), page);
+  const odd = Uint8Array.from(page);
+  odd[1096] = 4; // W without S: not a measured marker state
+  assert.throws(() => expectJ2w68CounterStrafeAfter(odd, encodeJ2w68CounterStrafe('off')), RangeError);
+});
