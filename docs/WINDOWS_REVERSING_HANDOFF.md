@@ -43,6 +43,8 @@ The [current read-only lighting preimage](PROTOCOL.md#four-named-lighting-zones)
 
 The [latest magnetic fixture](PROTOCOL.md#current-read-only-su68-baseline) has identical all-RT-off M1/M2/M3 images, not the older RT-enabled M2 Space fixture. The isolated `(2,2)` threshold test changed and restored only its two M1 bytes, but did not suppress S. A [pending read-only `MI_03` trial](USB_HID_INVENTORY.md#verified-interface-traffic-on-the-wire) returned no data while physical A/D reports were verified on `MI_01`; its role remains unknown.
 
+The live Windows hub reports `UsbHighSpeed`, and the [keyboard endpoint descriptor](USB_HID_INVENTORY.md#wired-interrupt-schedule) requests service every 125 µs. This limits the wired service interval on the observed path; it does not turn the separate AirRate field into a wired polling setting.
+
 The original macro capture replays in Studio with four steps and raw roll/combo/delay `0/1/30`; the live table is still empty. The [5.4.1.0 Combo file command trace](MMPanel_STATIC_ANALYSIS.md#j2w68c-import-is-not-a-read-only-probe) distinguishes host-only export from import that can enter the USB send queue. Do not use import to try to reveal the hidden Combo editor. The local 134-capture audit found no occupied Combo page or Combo write.
 
 ## Where to restart the analysis

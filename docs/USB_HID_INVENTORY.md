@@ -29,6 +29,12 @@ Windows 11 Pro build 26200 enumerated `2233:0061` as a USB composite device. All
 
 [Windows `HIDP_CAPS` lengths](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/hidpi/ns-hidpi-_hidp_caps) include the Report ID byte when a report is present. `HidP_GetValueCaps` independently confirmed input and output IDs `0x04` on `MI_02` and `0x05` on `MI_03`: a 21-byte Windows buffer corresponds to the 20-byte payload described above. Queries used handles with zero desired access and only parsed Windows HID metadata. MMPanel was not running, and no report I/O was attempted.
 
+### Wired interrupt schedule
+
+Windows reported negotiated `UsbHighSpeed` (`Speed=2`) for the device at root-hub port 3, USB address 2, configuration 1. The [hub connection query](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/usbioctl/ns-usbioctl-_usb_node_connection_information_ex) opened the PnP-reported parent hub with zero desired access, used only `IOCTL_USB_GET_NODE_CONNECTION_INFORMATION_EX`, and matched `2233:0061` in the returned device descriptor. It returned seven open interrupt pipes, all with `bInterval=1`. The keyboard IN endpoint `0x82` has maximum packet size 16. The local JSON record `artifacts/mmpanel/su68-hub-connection.json` has SHA-256 `8699873ceed1108fc3480d0a1c558108a484a9bc9a1a78bdfa08f81433fe1167`.
+
+Independently, Windows TShark reports the same intervals and maximum sizes for endpoints `0x81/82/02/83/03/84/04` in configuration descriptors at frames 10 and 3048 of `e10-root2-alternate-hid.pcap`; device descriptors at 8 and 3044 match the VID/PID and `bcdUSB=0x0200`. `bcdUSB` alone does not show negotiated speed. Under the [Windows high-speed interrupt interval mapping](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/usbspec/ns-usbspec-_usb_endpoint_descriptor#members), `bInterval=1` is one 125 µs microframe, or up to 8,000 service opportunities per second. This is a descriptor-derived wired USB schedule, not a measurement of 8,000 keyboard reports per second, switch scan rate, physical latency, or FPS Enhance effect. The wireless AirRate field is separate. No HID collection was opened and no device setting was sent.
+
 ## Verified interface traffic on the wire
 
 The [enumeration trace](WINDOWS_CAPTURE.md) maps interfaces to endpoints. A

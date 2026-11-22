@@ -49,6 +49,7 @@ Status: **done** = implemented and verified on this sample for the stated scope;
 - [x] Reconfirm the [current live SU68 baseline](docs/PROTOCOL.md#current-read-only-su68-baseline) through an independent console USB capture: empty layer-1 macro and Combo state, exact archived M3 bank. No settings or sequence reports were sent; the historical occupied macro is no longer available for a repeat test.
 
 - [x] Verify [stock 5.4.1.0 startup](docs/PROTOCOL.md#stock-5410-startup-on-the-wired-su68) on the wired sample and correlate the [tray-exit report](docs/PROTOCOL.md#stock-exit-reports-and-persistence-limits) with Frida. Startup frames match 4.64 in this test. Tray exit emits one `08 e2 ff`, not `08 f2`; persistence remains open.
+- [x] Confirm the [wired USB interrupt schedule](docs/USB_HID_INVENTORY.md#wired-interrupt-schedule) using the real Windows hub and the attributed configuration descriptor. The keyboard requests one high-speed microframe (125 µs); actual report cadence, switch scanning, and FPS Enhance remain unmeasured.
 
 ### Open work and blockers
 
