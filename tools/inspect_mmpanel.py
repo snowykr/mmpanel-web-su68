@@ -48,6 +48,12 @@ LAYOUT_DECODED_SHA256 = "65d345ae59a483e9e9a286e86ad1e3a6f1ddf6166b9577181d19246
 LAYOUT_ASSEMBLY_SHA256 = "61333a5000e8006e14da11e6baa14d50eddb37ba5eec1284e426892ef530da3c"
 LAYOUT_KEY = bytes.fromhex("dab151d9e2adf9b368c5794e450c53d9a0786f0e3bed77946f78c693703ea8fc")
 LAYOUT_ASSEMBLY_BYTES = 10_463_232
+LAYOUT_541_RESOURCE = "urUIQjZJ10IK86OMQA.bWjrkWJSHWuVGWglpq"
+LAYOUT_541_RESOURCE_SHA256 = "421a14701d0ddb6e6a58a94ec1261c37ea766a03dcedb7acb97ad66f6db4ba12"
+LAYOUT_541_DECODED_SHA256 = "6d8433ce49fe5d0349d8928eb5b947f180a57066314780a9404fc998428a2e76"
+LAYOUT_541_ASSEMBLY_SHA256 = "f335e0b05082dc152be6104a276c444710ad33d85204567b2cfa640ab2542c3e"
+LAYOUT_541_KEY = bytes.fromhex("aa594db0125332ed7801da2d42dbfd3a63e065b801f4b31421ab5dd492ba28fa")
+LAYOUT_541_ASSEMBLY_BYTES = 13_120_512
 # Offsets used by PRODUCT_ID_LIST row 130 and SU68 labels in method 0x06000528.
 SU68_STRING_OFFSETS = (3268, 5400, 3374, 3388, 9466, 84772)
 # PRODUCT_ID_LIST row 43 and the J2W68 EQ, magnetic, and Programming caches.
@@ -262,43 +268,60 @@ def inspect_string_resource(pe, assembly_digest):
     }
 
 
-def inspect_layout_resource(pe):
-    raw = next(r.data for r in pe.net.resources if str(r.name) == LAYOUT_RESOURCE)
-    if hashlib.sha256(raw).hexdigest() != LAYOUT_RESOURCE_SHA256:
+LAYOUT_PROFILES = {
+    ASSEMBLY_SHA256: (LAYOUT_RESOURCE, LAYOUT_RESOURCE_SHA256, LAYOUT_DECODED_SHA256,
+                      decode_words, LAYOUT_KEY, LAYOUT_ASSEMBLY_BYTES, LAYOUT_ASSEMBLY_SHA256),
+    ASSEMBLY_541_SHA256: (LAYOUT_541_RESOURCE, LAYOUT_541_RESOURCE_SHA256, LAYOUT_541_DECODED_SHA256,
+                          decode_541_words, LAYOUT_541_KEY, LAYOUT_541_ASSEMBLY_BYTES, LAYOUT_541_ASSEMBLY_SHA256),
+}
+
+
+def inspect_layout_resource(pe, assembly_digest):
+    resource, raw_digest, decoded_digest, decode, key, carrier_size, carrier_digest = LAYOUT_PROFILES[assembly_digest]
+    raw = next(r.data for r in pe.net.resources if str(r.name) == resource)
+    if hashlib.sha256(raw).hexdigest() != raw_digest:
         raise ValueError("unexpected protected layout resource")
     # The last state XORs the low three bytes of a little-endian partial
-    # word. A zero high byte lets decode_words process it as a full word.
+    # word. Pad it so the word decoder can process it before truncation.
     padded = raw + bytes((-len(raw)) % 4)
-    compressed = decode_words(padded, struct.unpack("<8I", LAYOUT_KEY))[:len(raw)]
-    if hashlib.sha256(compressed).hexdigest() != LAYOUT_DECODED_SHA256:
+    compressed = decode(padded, struct.unpack("<8I", key))[:len(raw)]
+    if hashlib.sha256(compressed).hexdigest() != decoded_digest:
         raise ValueError("decoded layout stream does not match the expected digest")
     inflater = zlib.decompressobj(wbits=-15)
-    carrier = inflater.decompress(compressed, LAYOUT_ASSEMBLY_BYTES + 1)
-    if (len(carrier) != LAYOUT_ASSEMBLY_BYTES or not inflater.eof
+    carrier = inflater.decompress(compressed, carrier_size + 1)
+    if (len(carrier) != carrier_size or not inflater.eof
             or inflater.unconsumed_tail or inflater.unused_data
-            or hashlib.sha256(carrier).hexdigest() != LAYOUT_ASSEMBLY_SHA256):
+            or hashlib.sha256(carrier).hexdigest() != carrier_digest):
         raise ValueError("unexpected layout resource assembly")
     layout = dnfile.dnPE(data=carrier)
     resources = next(r.data for r in layout.net.resources if str(r.name) == "MMPanel.g.resources")
-    prefix = "view/keyboard/j2w68/magcfg/"
+    prefix = "view/keyboard/j2w68/"
     entries = sorted(
         (entry for entry in resources.entries
          if isinstance(entry.name, str) and entry.name.startswith(prefix) and entry.name.endswith(".baml")),
         key=lambda entry: entry.name,
     )
-    if len(entries) != 3 or any(not isinstance(entry.value, bytes) for entry in entries):
-        raise ValueError("unexpected J2W68 magnetic layout entries")
+    if (len(entries) != 58 or len({entry.name for entry in entries}) != len(entries)
+            or any(not isinstance(entry.value, bytes) for entry in entries)):
+        raise ValueError("unexpected J2W68 BAML inventory")
+    layout_entries = []
+    for entry in entries:
+        value = entry.value
+        digest = hashlib.sha256(value).hexdigest()
+        comparison_digest = digest
+        if assembly_digest == ASSEMBLY_541_SHA256:
+            normalized = value.replace(b"MMPanel, Version=5.4.1.0", b"MMPanel, Version=4.6.4.0")
+            comparison_digest = hashlib.sha256(normalized).hexdigest()
+        layout_entries.append({"path": entry.name, "bytes": len(value), "sha256": digest,
+                               "comparison_sha256": comparison_digest})
     return {
-        "assembly_sha256": ASSEMBLY_SHA256,
-        "resource": LAYOUT_RESOURCE,
-        "resource_sha256": LAYOUT_RESOURCE_SHA256,
-        "decoded_sha256": LAYOUT_DECODED_SHA256,
-        "carrier_assembly_sha256": LAYOUT_ASSEMBLY_SHA256,
+        "assembly_sha256": assembly_digest,
+        "resource": resource,
+        "resource_sha256": raw_digest,
+        "decoded_sha256": decoded_digest,
+        "carrier_assembly_sha256": carrier_digest,
         "carrier_assembly_bytes": len(carrier),
-        "layout_entries": [
-            {"path": entry.name, "bytes": len(entry.value), "sha256": hashlib.sha256(entry.value).hexdigest()}
-            for entry in entries
-        ],
+        "layout_entries": layout_entries,
     }
 
 
@@ -346,17 +369,15 @@ def inspect(path, *, body_resource=False, string_resource=False, layout_resource
     assembly_digest = hashlib.sha256(data).hexdigest()
     if assembly_digest not in (ASSEMBLY_SHA256, ASSEMBLY_541_SHA256):
         raise ValueError("expected the pinned MMPanel.exe from 4.64 or 5.4.1.0")
-    if assembly_digest == ASSEMBLY_541_SHA256 and (
-        layout_resource or j2w68_rom_dir is not None
-    ):
-        raise ValueError("layout and ROM inspection is verified only for MMPanel 4.64")
+    if assembly_digest == ASSEMBLY_541_SHA256 and j2w68_rom_dir is not None:
+        raise ValueError("ROM inspection is verified only for MMPanel 4.64")
     pe = dnfile.dnPE(data=data)
     if body_resource:
         return inspect_body_resource(pe, assembly_digest)
     if string_resource:
         return inspect_string_resource(pe, assembly_digest)
     if layout_resource:
-        return inspect_layout_resource(pe)
+        return inspect_layout_resource(pe, assembly_digest)
     if j2w68_rom_dir is not None:
         return inspect_j2w68_roms(pe, j2w68_rom_dir)
     m = pe.net.mdtables
