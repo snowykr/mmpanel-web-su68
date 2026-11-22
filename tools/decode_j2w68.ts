@@ -89,12 +89,16 @@ export function encodeJ2w68PageCrcRead(opcode: J2w68PageCrcOpcode) {
 export function readJ2w68DeviceConfig(candidate: Uint8Array | null) {
   if (candidate?.length !== 14) return null;
   return {
+    transportMode: candidate[1],
     programming: candidate[2],
+    performanceMode: candidate[3],
+    comboFlag: candidate[4],
     windowsKeyLock: candidate[5],
     wirelessSleep: candidate[6],
     sleepDelay: candidate[7],
     fastSleep: candidate[8],
     fastSleepDelay: candidate[9],
+    fnAltSwap: candidate[10],
     magnetic: candidate[11],
     fpsEnhance: candidate[12],
   };

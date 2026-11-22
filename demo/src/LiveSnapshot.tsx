@@ -530,10 +530,12 @@ function LiveM2SpaceHead({ status, snapshot, recoveryBaseline, m2SpaceHead, onWr
 
 function DeviceSettingsReadback({ config }: { config: NonNullable<LivePageSummary['deviceConfig']> | null }) {
   if (!config) return <p className="muted" role="status">Device settings unknown: the device configuration did not match the measured fragment shape.</p>;
-  const { programming, magnetic, windowsKeyLock, wirelessSleep, sleepDelay, fastSleep, fastSleepDelay, fpsEnhance } = config;
+  const { programming, magnetic, transportMode, performanceMode, comboFlag, fnAltSwap,
+    windowsKeyLock, wirelessSleep, sleepDelay, fastSleep, fastSleepDelay, fpsEnhance } = config;
   return <section aria-label="Device settings readback">
     <p className="muted" role="status">Active Programming layer: {programming <= 2 ? programming + 1 : 'unknown'}. Active magnetic bank: {magnetic <= 2 ? `M${magnetic + 1}` : 'unknown'}.</p>
-    <p className="muted">Raw reported settings (read-only): Windows-key lock {windowsKeyLock}, Wireless Sleep {wirelessSleep}, sleep delay {sleepDelay}, Fast Sleep {fastSleep}, fast sleep delay {fastSleepDelay}, FPS Enhance {fpsEnhance}. Delay units and physical effects are unverified.</p>
+    <p className="muted">Raw reported settings (read-only): Windows-key lock {windowsKeyLock}, Wireless Sleep {wirelessSleep}, sleep delay {sleepDelay}, Fast Sleep {fastSleep}, fast sleep delay {fastSleepDelay}, FPS Enhance {fpsEnhance}.</p>
+    <p className="muted">Raw mode values: transport {transportMode}, performance {performanceMode}, Combo flag {comboFlag}, Fn/Alt swap {fnAltSwap}. Delay units and physical effects are unverified.</p>
   </section>;
 }
 

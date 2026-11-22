@@ -1339,15 +1339,16 @@ test('reconstructs the witnessed 18-byte page 0x11 candidate from twelve bytes p
 });
 
 test('reads device settings from all fourteen DEV_INIT bytes without sending a layer selector', async () => {
-  const configuration = Buffer.from('050002010181001701470001ab00', 'hex');
+  const configuration = Buffer.from('052302455681001701477801ab00', 'hex');
   const replies = [packedReply(1, 2, 1, 2, configuration.subarray(0, 12)), packedReply(1, 2, 2, 2, configuration.subarray(12))];
   const session = mockSession(transcript([[1, replies]]));
   const page = await readJ2w68Page(session.transport, 1, { randomTail: session.randomTail });
-  assert.deepEqual(page.bytes, Uint8Array.of(5, 0, 0xab, 0));
+  assert.deepEqual(page.bytes, Uint8Array.of(5, 0x23, 0xab, 0));
   assert.deepEqual(page.candidateFullBytes, Uint8Array.from(configuration));
   assert.deepEqual(readJ2w68DeviceConfig(page.candidateFullBytes), {
-    programming: 2, magnetic: 1, windowsKeyLock: 0x81, wirelessSleep: 0,
-    sleepDelay: 23, fastSleep: 1, fastSleepDelay: 71, fpsEnhance: 0xab,
+    transportMode: 0x23, programming: 2, performanceMode: 0x45, comboFlag: 0x56,
+    windowsKeyLock: 0x81, wirelessSleep: 0, sleepDelay: 23, fastSleep: 1,
+    fastSleepDelay: 71, fnAltSwap: 0x78, magnetic: 1, fpsEnhance: 0xab,
   });
   assert.deepEqual(session.events, transcript([[1, replies]]));
   assert.equal(readJ2w68DeviceConfig(page.bytes), null);
