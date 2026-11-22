@@ -541,7 +541,7 @@ export async function writeJ2w68TypeOnOpenHidDevice(
 const counterStrafeStatus = Uint8Array.of(
   0, 0xc8, 0, 0, 0, 0, 0, 0, 0xff, 0, 0, 0, 0xff, 0, 0xff, 0, 0, 0, 0, 0,
 );
-const counterStrafeOffStatus = Uint8Array.of(
+const counterStrafeStatusWithC9 = Uint8Array.of(
   0, 0xc8, 0, 0xc9, 0, 0, 0, 0, 0xff, 0, 0, 0, 0xff, 0, 0xff, 0, 0, 0, 0, 0,
 );
 
@@ -563,7 +563,7 @@ export async function writeJ2w68ModeOnOpenHidDevice(
       trace?.('rx', new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
       const logical = decodeJ2w68Input(reportId, data);
       if (!sameBytes(logical, counterStrafeStatus) &&
-          !(mode === 'off' && sameBytes(logical, counterStrafeOffStatus))) throw new Error('Unexpected mode status.');
+          !(mode !== 'snap' && sameBytes(logical, counterStrafeStatusWithC9))) throw new Error('Unexpected mode status.');
     } catch (cause) {
       throw new Error('Counter-strafe status was not confirmed. Read page 0x13 to check the device; nothing was retried or restored.', { cause });
     }

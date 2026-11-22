@@ -49,6 +49,8 @@ The original macro capture replays in Studio with four steps and raw roll/combo/
 
 The [fresh native fixture](PROTOCOL.md#current-read-only-su68-baseline) confirms that all three Programming pages still match the restored scene, both lighting pages match custom Normal/64, and neither a macro nor a Combo assignment is present. Use the full images, not the native helper's short projections, as the baseline for further comparisons.
 
+The [follow-up mode captures](PROTOCOL.md#delayed-mode-status-and-interrupted-physical-test) measured a roughly two-second status delay and a second status shape for WASD DKS and Off. Studio now waits for the scoped status before requesting the complete mode page. After a positive read-only control, the [blocking-form W/S trial](PROTOCOL.md#physical-ws-overlap-in-wasd-dks) captured both release sequences and about 20 ms of retrigger output for each released opposite key. It restored all six baseline pages.
+
 ## Where to restart the analysis
 
 1. Confirm the 5.4.1.0 digest and retain the same file for each comparison. Start with REA's managed artifact, members, and native-boundary inspection, and dnSpyEx for CIL and resources. Record incomplete or malformed metadata rather than treating it as an absent code path.

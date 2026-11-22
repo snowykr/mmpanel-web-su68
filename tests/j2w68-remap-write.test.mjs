@@ -502,13 +502,13 @@ test('stops after a different mode status without another write or page request'
   assert.deepEqual(settingsFrames(hid).map(frame => frame[2]), [0x09]);
 });
 
-test('accepts the alternate observed status only for Off, still requiring full readback', async () => {
-  for (const mode of ['off', 'wasdDks']) {
+test('accepts the second observed status for WASD and Off, still requiring full readback', async () => {
+  for (const mode of ['off', 'wasdDks', 'snap']) {
     const hid = new Hid(true, 401, 8);
-    hid.page[732] = hid.page[1328] = hid.page[1372] = hid.modeTailByte = 4;
+    if (mode === 'off') hid.page[732] = hid.page[1328] = hid.page[1372] = hid.modeTailByte = 4;
     hid.emitModeStatus = () => hid.emitInput(Buffer.from('00c800c900000000ff000000ff00ff0000000000', 'hex'));
     const result = writeJ2w68ModeOnOpenHidDevice(hid, mode);
-    if (mode === 'off') assert.equal((await result).applied, true);
+    if (mode !== 'snap') assert.equal((await result).applied, true);
     else await assert.rejects(result, /status was not confirmed/);
   }
 });

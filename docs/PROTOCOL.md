@@ -843,7 +843,9 @@ On `snowin`, `su68-wasd-ws-20261122T180614099Z/trace.pcap` (SHA-256 prefix `f3e7
 
 A fresh independent read in `su68-wasd-ws-recovery-20261122T180728302Z/trace.pcap` (SHA-256 prefix `8dc309bf65a9cb655`) confirmed the exact Layer 3 WASD preimage (`04 04 04 04` and no other table changes). Its only settings OUT was the approved Off at 4911/4912. At 4913, **2.012 s** after submission, it returned `00c800c900000000ff000000ff00ff0000000000`, differing from the earlier status only at logical byte 3. Subsequent independent reads in `su68-wasd-ws-off-postflight-20261122T180758481Z/trace.pcap` (SHA-256 prefix `14d3b823301500db`) confirmed that Off had applied exactly. The only settings OUT there was returning to Programming 1 at 4911/4912. Final `DEV_INIT`, all three complete Programming tables and both lighting pages matched the original scene byte-for-byte. Neither WASD nor Off was resent.
 
-Studio now waits for the exact observed mode status before starting `0x13` readback, for at most 6.5 seconds. Off alone allows the second observed status shape. Neither status replaces the full-page comparison; unexpected or missing status stops without retry or automatic restoration. The delayed WASD and alternate Off receipts replayed against complete pages in the 1280 × 720 Chromium smoke; both operations reported success and closed the mock HID handle. This software verification did not send hardware writes.
+A second WASD capture, `su68-wasd-ws-20261122T180850908Z/trace.pcap` (SHA-256 prefix `8b2680eb1e9eebe4c`), independently returned the same `c9` variant at 9819, 2.012 s after `08 03 09` at 9817/9818, with no intervening read. It is therefore not an Off-only distinction or evidence of a specific command outcome on its own.
+
+Studio now waits for one of the exact observed mode statuses before starting `0x13` readback, for at most 6.5 seconds. The `c9` variant is accepted only for WASD DKS and Off, where it was observed; SNAP still requires the first shape. Neither status replaces the full-page comparison; unexpected or missing status stops without retry or automatic restoration. The delayed status replayed against complete pages in 1280 × 720 Chromium for WASD and Off. Each operation reported success and closed the mock HID handle. This software verification did not send hardware writes.
 
 #### Physical A/D overlap
 
@@ -858,6 +860,21 @@ The operator then repeated both overlap orders on confirmed Programming-3 fixtur
 | SNAP | `A → D → A → ∅` | `D → A → D → ∅` | `su68-overlap-key-snap-observed-20261122T173534483Z`, `6a245e6c9d0391a9` |
 
 WASD DKS emitted the previously released key for 19.749 ms or 19.625 ms after release of the last held key. SNAP sampled only the last-pressed key while both were down, then returned to the other still-held key. The Off capture has a separate Down arrow press and release at frames 23/25, after both planned sequences; SNAP contains no arrow usages. These are two physical A/D sequences per mode on this fixture, not W/S playback, all release orders, a configured SOCD pair editor, or retention after reconnect.
+
+#### Physical W/S overlap in WASD DKS
+
+The input capture `su68-wasd-ws-input-20261122T180947258Z/trace.pcap` (SHA-256 `4ede4148799204f714150e14c847cf24b0b70714fc7ad50a7c9c647dfd719bc5`) independently confirmed the active Programming-3 WASD image before the operator cue and again before restoration. It contains no `0x82` transactions, so it cannot establish whether the intended W/S inputs reached the device, much less how the firmware processed them. Only Off at 6523/6524 and returning to Programming 1 at 11431/11432 were sent in that capture. Off changed only the four measured offsets; final `DEV_INIT` at 11433, all three complete tables, and both lighting pages again matched the original fixture. Require attributable key reports in a read-only W/S control capture before starting another settings cycle.
+
+The read-only control `su68-ws-readonly-control-20261122T181249610Z/trace.pcap` (SHA-256 `ce92625d886f1a283131c0c924d4757813f4dc4da590cca8ba0f2fd5e2a6e292`) captured `W → ∅ → S → ∅` at `0x82` frames 7/9/11/13, with no vendor reports. The operator performed the keys while the blocking form was open and then submitted it.
+
+The subsequent form-driven test `su68-wasd-ws-form-20261122T181338389Z/trace.pcap` (SHA-256 `1511ebc0b5995534ac1626040a4867a62ef2de376631f977971e193a07d05ede`) verified the active WASD scene before opening the form. Complete `0x13` reads at 8129/13037 changed only offsets `[1096,1992,2056,2120]` from `00` to `04`. All thirteen key reports came from `0x82`; the repeated S state at 14743 is not a transition.
+
+| Physical order | Captured state transitions | Retrigger after the last release |
+| --- | --- | --- |
+| W first, S released first | `W → W+S → W → ∅ → S → ∅` (14725–14735) | S started after 0.250 ms and lasted 20.370 ms. |
+| S first, W released first | `S → W+S → S → ∅ → W → ∅` (14737–14749) | W started after 0.373 ms and lasted 20.125 ms. |
+
+The only settings OUTs were Programming 3 at 4911, WASD at 9817, Off at 16363, and Programming 1 at 21271, each with a matched status-zero completion. Final `DEV_INIT` at 21273, three Programming pages at 21281/22885/24489, and both lighting pages at 26093/26169 all matched the original fixture. This verifies the tested W/S WASD DKS sequences, not W/S in SNAP, other release orders, magnetic coordinate mapping, or retention after reconnect.
 
 ### Combo page baseline
 
