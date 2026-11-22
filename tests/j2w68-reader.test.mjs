@@ -1139,6 +1139,51 @@ test('an aborted native setting send blocks recovery and later I/O until send an
   assert.equal(actual.records[0].fixedPress, editedFixedPress);
 });
 
+test('a disconnect event from the edited device fences its pending magnetic write without a retry', async () => {
+  const fixture = await editFixture();
+  const { hid, device, calls, settings, reads, bank, baseline, updated } = fixture;
+  const invoked = Promise.withResolvers();
+  const settle = Promise.withResolvers();
+  const signal = new AbortController().signal;
+  const send = device.sendReport.bind(device);
+  device.sendReport = async (id, data) => {
+    await send(id, data);
+    if (wire(data, txMask)[1] !== 0x31 || wire(data, txMask)[0] !== 8) return;
+    invoked.resolve();
+    await settle.promise;
+  };
+  const disconnect = device => hid.dispatchEvent(Object.assign(new Event('disconnect'), { device }));
+  const operation = applyOwnedSu68Edit(hid, baseline, updated, signal).catch(error => error);
+  await Promise.race([invoked.promise, operation]);
+  try {
+    disconnect(fakeOwnedHid().device);
+    assert.equal(await nextTurnOrResult(operation), pending, 'an unrelated unplug must not cancel the edit');
+    disconnect(device);
+    const error = await nextTurnOrResult(operation);
+    assert.ok(error instanceof Su68RecoveryRequiredError);
+    assert.equal(error.baseline, baseline);
+    assert.equal(error.errors[0].cause.name, 'NetworkError');
+    assert.match(error.errors[0].cause.message, /SU68 disconnected/);
+    await assert.rejects(readOwnedSu68Session(hid, signal, baseline), /still in flight/);
+    assert.deepEqual(calls, ['open']);
+    assert.deepEqual(settings, [editFrame]);
+    assert.equal(reads.length, 1);
+    settle.resolve();
+    assert.deepEqual(await error.errors[0].cleanupFailures, []);
+    assertEditHandles(fixture, 1);
+  } finally {
+    settle.resolve();
+  }
+  const changed = await readOwnedSu68Session(hid, signal, baseline);
+  assert.equal(isSu68SnapshotRestored(changed, baseline), false);
+  assert.equal(changed.records[0].fixedPress, editedFixedPress);
+  bank.set(baseline.rawBank); // Model the original bytes returning before a separate read.
+  const restored = await readOwnedSu68Session(hid, signal, baseline);
+  assert.equal(isSu68SnapshotRestored(restored, baseline), true);
+  assert.deepEqual(settings, [editFrame], 'reconfirmation must not send settings');
+  assertEditHandles(fixture, 3);
+});
+
 test('preserves forward verification and close failures without attempting recovery on an unclean handle', async () => {
   const fixture = await editFixture({ alterReadback: corruptFirstReadback });
   const { hid, device, settings, reads, baseline, updated } = fixture;
