@@ -475,8 +475,9 @@ export async function remapJ2w68BindingOnOpenHidDevice(
   return { applied, page: after.bytes, changed };
 }
 
-// A DKS assignment is a three-frame session with a command-type record. A
-// readback can check the command and interval but cannot verify the trigger.
+// A DKS assignment is a three-frame session with a KEY_MODE 4 record. This
+// projection readback checks the mode and interval; the trigger is stored in
+// dks_key_t (complete page only) and is not checked here.
 // Clear is a separate action, not a way to restore an earlier assignment.
 export async function writeJ2w68DksOnOpenHidDevice(
   device: OpenHidDevice, request: DksAssignment | DksClear, signal?: AbortSignal, { trace }: SessionOptions = {},

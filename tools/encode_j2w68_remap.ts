@@ -1,15 +1,26 @@
 import { frameJ2w68Output, j2w68ProgrammingPageProfile } from './decode_j2w68.ts';
 
-// Payload byte 4 identifies the source record. Row and column identify its
-// target, not a byte offset. The live writer permits only measured mappings.
+// Row/column-addressed encoders with the vendor field names live in
+// j2w68_frames.ts. The legacy record-index encoders below are kept for Studio;
+// each one equals its j2w68_frames.ts counterpart with KEY_ROW = 0.
+export {
+  encodeJ2w68KeyDks, encodeJ2w68KeyFn, encodeJ2w68KeyMedia, encodeJ2w68KeyRemap, encodeJ2w68KeyReset,
+} from './j2w68_frames.ts';
+
+// KEY single set (`08 03 01`, PROG_SINGE_SET). `keyIndex` is KEY_COL (logical
+// byte 7, zero-based) with KEY_ROW (byte 6) = 0, so it addresses only the top
+// matrix row: "record 21" was (0, 21), outside the 15-column row, which explains
+// its collateral bytes. `row` is DES_ROW (byte 10, one-based) and `column`
+// DES_COL (byte 11, zero-based); `mode` is MODE (byte 16, stored in mod.mode).
+// The live writer permits only measured mappings.
 export type RemapBinding = { keyIndex: number; row: number; column: number; mode: 0 | 1 };
 
 export function encodeJ2w68RemapRecord({ keyIndex, row, column, mode }: RemapBinding) {
   if (!Number.isInteger(keyIndex) || keyIndex < 0 || keyIndex > 69) throw new RangeError('Invalid remap record index');
   if (!Number.isInteger(row) || row < 1 || row > 5) throw new RangeError('Invalid remap target row');
-  // Column 0 targets a modifier slot rather than a physical key: the stock panel
-  // writes it for a MOD assignment, and key 5 bound to row 4, column 0 sent a
-  // left-Shift modifier byte with no keycode when pressed.
+  // Column 0 is an ordinary zero-based matrix column: row 4, column 0 is the
+  // physical left Shift position, which is why that binding sent a left-Shift
+  // modifier byte. Column 15 lies outside the 15-column matrix and is unverified.
   if (!Number.isInteger(column) || column < 0 || column > 15) throw new RangeError('Invalid remap target column');
   if (mode !== 0 && mode !== 1) throw new RangeError('Invalid remap mode');
   const logical = new Uint8Array(20);
@@ -21,8 +32,10 @@ export function encodeJ2w68RemapRecord({ keyIndex, row, column, mode }: RemapBin
   return frameJ2w68Output(logical);
 }
 
-// The stock save is one session: begin, one record, end. The device sends no
-// acknowledgement even when the record lands; read the selected layer's page.
+// Studio's session wraps the record in HOOK_OP (`08 e1`) and HOOK_ED (`08 e2`).
+// Firmware 1.5.7 needs no wrapper: a bare record applies and is answered by a
+// KEY receipt (see classifyJ2w68Status). Neither the wrapper nor the record
+// saves to flash; KEY_M1/M2/M3_CRC does. Confirm by reading the selected layer's page.
 export function encodeJ2w68RemapSession(binding: RemapBinding) {
   const begin = frameJ2w68Output(Uint8Array.of(0x08, 0xe1));
   const record = encodeJ2w68RemapRecord(binding);
@@ -30,17 +43,19 @@ export function encodeJ2w68RemapSession(binding: RemapBinding) {
   return [begin, record, end];
 }
 
-// The stock client writes a DKS assignment as a command-type record in table
-// 0x01: payload byte 5 carries the command (4 = DKS), bytes 7 and 8 the trigger
-// key's row and column, and byte 14 the pulse length in milliseconds. Clearing
-// uses table 0x02 with only the key index set. Both frames were verified on
-// firmware 1.5.7: key 5 with trigger (row 4, column 2) made a release of 5 inject
-// x for about 18 ms, and the table-0x02 clear stopped the injection.
+// A DKS assignment is a PROG_SINGE_SET (byte 2 = 0x01) record with KEY_MODE
+// (byte 8) = 4, the trigger as DES_ROW/DES_COL (bytes 10 and 11, one-based row,
+// zero-based column) and KEY_DKS_INTERVAL (byte 17) in milliseconds. Clearing
+// is PROG_SINGE_RESET (byte 2 = 0x02) with only the key set. Both frames were
+// verified on firmware 1.5.7: key 5 with trigger (row 4, column 2) made a release
+// of 5 inject x for about 18 ms, and the reset stopped the injection.
 //
-// The device never serialises the trigger back, so a stored assignment cannot be
-// read, displayed, or backed up: the page exposes only the command byte.
+// The trigger is stored in dks_key_t.key_row/key_col (key_t bytes 53 and 54) and
+// is readable from the complete page; the advertised projection used by the
+// legacy readers below omits it and shows only the mode byte.
 export type DksAssignment = { keyIndex: number; row: number; column: number; interval: number };
 export type DksClear = { keyIndex: number };
+// Vendor PROG_SINGE_SET, PROG_SINGE_RESET and KEY_MODE DKS.
 export const dksAssignmentTable = 0x01;
 export const dksClearTable = 0x02;
 export const dksCommand = 0x04;
@@ -72,11 +87,12 @@ export function encodeJ2w68DksClearRecord({ keyIndex }: DksClear) {
   return frameJ2w68Output(logical);
 }
 
-// FN and media are two more command types in the same record family, captured
-// from the stock panel in one session and confirmed by replaying each one:
-// type 3 sets only the per-key type byte and carries no serialised payload,
-// while type 2 writes two payload bytes. The operator's own order in that
-// session was MOD, FN, MEDIA, which is what fixes these labels.
+// FN and media are KEY_MODE 3 and 2 in the same record family, captured from
+// the stock panel in one session and confirmed by replaying each one. FN sends
+// LAYER_NUM (byte 9, layer_key_t.layer_num) = 1; its complete-page effect was
+// not measured because the projection omits key_t byte 4. Media sends
+// media_key_t { index, data } as MEIDA_BYTE/MEIDA_DATA (bytes 9 and 10). The
+// operator's own order in that session was MOD, FN, MEDIA.
 export const fnCommand = 0x03;
 export const fnFlag = 0x01;
 export const mediaCommand = 0x02;
@@ -107,9 +123,11 @@ export function encodeJ2w68MediaRecord({ keyIndex, mediaType, mediaIndex }: Medi
   return frameJ2w68Output(logical);
 }
 
+// Offset of key_t.mode of record (0, 5) in the advertised 3,208-byte projection
+// (8 of every 12 page bytes); 222/223 are its media index/data and 262 the low
+// byte of dks.interval. Complete-page offsets come from j2w68KeyRecordOffset.
 export const key5TypeOffset = 220;
 
-// These are measured offsets for key 5 on Programming page 0x13, not a stride.
 // Check final field values even if a field already held the requested value.
 export function readTypeWrite(before: Uint8Array, after: Uint8Array, expectedValues: number[]) {
   const command = expectedValues[0];
@@ -122,11 +140,14 @@ export function readTypeWrite(before: Uint8Array, after: Uint8Array, expectedVal
   return { applied, changed, values };
 }
 
-// Counter-strafe changes mode bytes at the start of four layer-3 records.
-// The fourth byte, at full offset 2120, is omitted by the advertised projection.
+// Counter-strafe changes key_t.mode of W (1,2), A (2,1), S (2,2) and D (2,3) on
+// layer 3 to KEY_MODE DKS (4) or SNAP (5). The frames are the bare PROG_CMD
+// WASD_DKS_SET_ON (0x09), WASD_DKS_SNAP_SET_OFF (0x0a) and SNAP_TAB_SET_ON (0x0b).
+// D, at full offset 2120, is omitted by the advertised projection.
 const wasdModeOffsets = [1096, 1992, 2056, 2120] as const;
 const snapModeOffsets = [1992, 2120] as const;
 const modePageBytes = j2w68ProgrammingPageProfile.headerBytes + 75 * j2w68ProgrammingPageProfile.recordBytes;
+// Vendor PROG_CMD WASD_DKS_SNAP_SET_OFF, WASD_DKS_SET_ON and SNAP_TAB_SET_ON.
 export const modeOffTable = 0x0a;
 export const wasdDksTable = 0x09;
 export const snapOnTable = 0x0b;
@@ -195,10 +216,11 @@ export function bodyDiff(before: Uint8Array, after: Uint8Array) {
   return remapPageDiff(before, after).filter(index => index >= 4);
 }
 
-// Clearing is one table-0x02 record for every assignment family. What it leaves
-// behind depends on what was there: a DKS record loses its command byte, while a
-// plain binding has its row and column returned to the key's defaults. So the
-// readback must show the observed transition at the key-5 fields only.
+// Clearing is one PROG_SINGE_RESET record for every assignment family. On a
+// complete page it restores the factory key_t (except the six macro words);
+// through the projection only the key-5 fields below are visible: a DKS record
+// loses its mode byte (the trigger reset is outside the projection), while a
+// binding has its row and column returned to the key's defaults.
 export function readAssignmentClear(before: Uint8Array, after: Uint8Array) {
   const changed = bodyDiff(before, after);
   const wasCommand = [fnCommand, mediaCommand, dksCommand].includes(before[key5TypeOffset]);
@@ -229,7 +251,8 @@ export function remapPageDiff(before: Uint8Array, after: Uint8Array) {
 }
 
 // Allow only key/page pairs with an observed binding location and no known
-// collateral write. In particular, the key-21 run also changed a side entry.
+// collateral write. In particular, the key-21 run addressed KEY_COL 21 of row 0,
+// beyond its 15 columns, and also changed bytes of another record.
 export function remapPairOffset(selector: number, keyIndex: number): number | null {
   if (keyIndex === 5 && [0x02, 0x04, 0x13].includes(selector)) return 225;
   if (keyIndex === 6 && selector === 0x02) return 269;
@@ -289,8 +312,9 @@ export function readRemapWrite(before: Uint8Array, after: Uint8Array, binding: R
 
 // The key table has three layers and each layer is a different page: layer 1 is
 // selector 0x02, layer 2 is 0x04 and layer 3 is 0x13. The stock client switches
-// layer with one bare frame that carries the zero-based index at byte 4, and
-// every record written afterwards lands in whichever table is live. That is why
+// layer with one bare DEV frame that carries the zero-based index at byte 4
+// (dev_cfg_t.key_layer), and every record written afterwards lands in whichever
+// table is live: firmware 1.5.7 ignores the record's KEY_MEM byte. That is why
 // the same record frame reads back from a different page per layer, and it is
 // the only reason page 0x02 looked like a stale copy of 0x13 before the layers
 // were switched on purpose.
@@ -300,6 +324,8 @@ export function readRemapWrite(before: Uint8Array, after: Uint8Array, binding: R
 // only layer 3 changed page 0x13. Each clear restored the page byte for byte.
 export type J2w68Layer = 1 | 2 | 3;
 export const layerPages: Record<J2w68Layer, number> = { 1: 0x02, 2: 0x04, 3: 0x13 };
+// MASTER_CMD DEV. The "subcommand" is dev_cfg_t.dev_mode (DEV_INIT[0]), which
+// the DEV frame carries at byte 2 like every other dev_cfg_t field.
 export const layerSelectCommand = 0x02;
 export const layerSelectSubcommand = 0x05;
 
@@ -321,16 +347,15 @@ export function encodeJ2w68LayerFrame(layer: number) {
   return frameJ2w68Output(Uint8Array.of(0x08, layerSelectCommand, ...programmingLayerConfigImage(layer), 0, 0, 0, 0));
 }
 
-// The backlight preset is one bare frame of its own family: "08 05" followed by
-// the preset index and that preset's own parameters (speed, colour phases). The
-// captures bracket opening and leaving each stock settings view; departure
-// is not established as the producer. The preset index is verified at page
-// 0x06 byte 0. Each frame came from the stock tile grid, so a write replays the parameters
-// the panel itself applied rather than inventing them.
+// The backlight preset is one bare MB frame (`08 05`): MODE (byte 2, the
+// MB_MODE_CMD id), DIR (3), SPEED1 and SPEED2 (LE16 at 4 and 6), IS_CUSTOM_RGB
+// (8) and R/G/B (9-11). The preset index is page 0x06 (mix_buttom) byte 0. Each
+// frame came from the stock tile grid, so a write replays the parameters the
+// panel itself applied rather than inventing them. Only some fields are stored
+// per preset (J2W68_MB_STORED_FIELDS in j2w68_expect.ts).
 //
-// Index 13 is unused by any tile on firmware 1.5.7; the tiles occupy 1..12 and
-// 14..23. Two presets were confirmed twice, independently of the tile order —
-// Ripple as 8 and Normal as 2 — which is what validates this mapping.
+// Id 13 is ASSOCIATE and has no tile. UI labels differ from vendor names:
+// Seagull is WAVE (10), Wave is WV (16) and Horse is BLINK (18).
 export const lightPageSelector = 0x06;
 export const lightOffset = 0;
 export const eqLightPresetIndex = 1;
@@ -372,9 +397,13 @@ export function lightEffect(index: number): LightEffect {
   return effect;
 }
 
-// MB_INIT packs EQ separately, then the ten-byte records for indices 2–12
-// and 14–23. Compare only fields represented in the readback; e.g. this does
-// not verify EQ gain bytes outside the six-byte EQ record.
+// mix_buttom: mode, mb_associate, the six-byte mb_eq record at 2..8, then the
+// ten-byte mb_light records { dir, reserved, isCustomRgb, r, g, b, speed1,
+// speed2 } for ids 2-12 and 14-23. Every captured frame has DIR = 0 and
+// SPEED2 = 0, so the record comparison below amounts to dir = 0, reserved = 0,
+// isCustomRgb, r, g, b and speed1 equal to the frame, and speed2 = 0: record
+// bytes 0-1 are compared with the zero frame bytes 6-7 and record speed2 with
+// the zero frame bytes 12-13. EQ gains have no readback.
 export function matchesStoredLightPreset(body: Uint8Array, { index, frame }: LightEffect) {
   if (body.length !== 218) return false;
   const matches = (stored: number, start: number, end: number) => {
@@ -435,9 +464,11 @@ export function encodeJ2w68FpsSpeedFrame(speed: FpsSpeed) {
   return { frame, payload };
 }
 
-// Page 0x11 returns 18 bytes and carries the four named lighting switches.
-// The stock capture covers all sixteen combinations of the four switches:
-// 0x01 is on and 0x00 is off. Every other byte must match the baseline.
+// Page 0x11 is light_cfg_t (18 bytes). The four named switches are vendor
+// buttom_actived (Back, 5), top_actived (Single, 6), enter_actived (Enter, 7)
+// and circle_actived (Under, 9); brightness is sw_bright (3). The stock capture
+// covers all sixteen combinations of the four switches: 0x01 is on and 0x00 is
+// off. Every other byte must match the baseline.
 export const lightingZonePageSelector = 0x11;
 
 export const lightingZones = {

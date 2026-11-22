@@ -38,7 +38,10 @@ export function decodeJ2w68Version(id: number, data: DataView): string | null {
 }
 
 // Exact firmware 1.5.7 type-1 receipt shapes measured on M1 and the scoped
-// M2 Space edit. This matches bytes only, not the request or its effect.
+// M2 Space edit. This matches bytes only, not the request or its effect. Byte 1
+// is the MAG_CFG_M1/M2_CRC id; the variant with ff at 6 and 10 ("fixed press")
+// followed other edits too and is not tied to the edited field. See
+// classifyJ2w68Status in j2w68_protocol.ts for the general shapes.
 const m1EditReceipt = Uint8Array.of(
   0x00, 0xc9, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
   0x00, 0x00, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -88,7 +91,10 @@ export function encodeJ2w68PageCrcRead(opcode: J2w68PageCrcOpcode) {
   return frameJ2w68Output(Uint8Array.of(0x08, 0, opcode));
 }
 
-// Pinned dev_cfg_t layout. These are raw reported fields, not evidence of
+// Pinned dev_cfg_t layout (vendor dev_mode, trans_mode, key_layer, pfm_mode,
+// cbk_actived, is_win_lock, wireless_sleep, sleep_delay, fast_sleep,
+// fast_sleep_delay, is_fn_alt_swap, mag_cfg_layer, fps_enhance; see
+// decodeJ2w68DevConfig). These are raw reported fields, not evidence of
 // functional effects, delay units or permission to rewrite the aggregate page.
 export function readJ2w68DeviceConfig(candidate: Uint8Array | null) {
   if (candidate?.length !== 14) return null;
@@ -119,8 +125,9 @@ export const j2w68WirelessConfigPageProfile = { fragments: 1, advertised: 5 } as
 export const j2w68ComboPageSelector = 0x0d;
 export const j2w68ComboPageProfile = { fragments: 19, advertised: 4, records: 10, recordBytes: 22 } as const;
 
-// Pinned combo_key_t host layout. The empty sentinel is known; nonempty
-// coordinates and the flags' runtime effects have not been verified.
+// Pinned combo_key_t host layout. The empty sentinel is known, and CBK trigger
+// and command sets were seen to store their (one-based row, column) pairs (see
+// decodeJ2w68ComboPage); the runtime effect of a combo has not been verified.
 export function readJ2w68ComboBaseline(candidate: Uint8Array | null) {
   const { records, recordBytes } = j2w68ComboPageProfile;
   if (candidate?.length !== records * recordBytes) return null;
@@ -190,8 +197,10 @@ export function decodeJ2w68MacroSteps(
   });
 }
 
-// Selectors that are write, save, commit, reset, or end markers. They are never
-// accepted by the read helper, so a page read cannot reach them by mistake.
+// Bytes the generic page reader never puts after `08 00`. 0xc7–0xc9 are the
+// MAG_CFG_M1/M2/M3_CRC_INIT reads, sent only by the bank reader; 0xe1, 0xe2,
+// 0xf2 and 0xfe are the HOOK_OP, HOOK_ED, DRIVER_ED and SAVE_END command bytes,
+// kept out so a page read can never resemble them.
 const readForbidden = [0xc7, 0xc8, 0xc9, 0xe1, 0xe2, 0xf2, 0xfe] as const;
 
 // Read one configuration page with the stock `08 00 <selector>` frame. The
