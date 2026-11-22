@@ -81,6 +81,18 @@ export function encodeJ2w68PageCrcRead(opcode: J2w68PageCrcOpcode) {
   return frameJ2w68Output(Uint8Array.of(0x08, 0, opcode));
 }
 
+export const j2w68ProgrammingPageSelectors = [0x02, 0x04, 0x13] as const;
+export const j2w68ProgrammingPageProfile = { fragments: 401, advertised: 8 } as const;
+
+// HidRcvProc reads an aggregate LE16 count from logical bytes 12–13 of
+// the first reply. The caller must reconstruct the full measured page before
+// presenting it. This count is neither a sequence read nor a playback result.
+export function readJ2w68MacroDescriptorCount(selector: number, candidate: Uint8Array | null): number | null {
+  if (!(j2w68ProgrammingPageSelectors as readonly number[]).includes(selector) ||
+      candidate?.length !== (j2w68ProgrammingPageProfile.fragments - 1) * 12 + j2w68ProgrammingPageProfile.advertised) return null;
+  return candidate[4] | (candidate[5] << 8);
+}
+
 // Selectors that are write, save, commit, reset, or end markers. They are never
 // accepted by the read helper, so a page read cannot reach them by mistake.
 const readForbidden = [0xc7, 0xc8, 0xc9, 0xe1, 0xe2, 0xf2, 0xfe] as const;

@@ -78,12 +78,15 @@ function downloadJson(data: SnapshotExport | StoredProfile, filename: string) {
 // Explicit read-only page probes beyond the startup set.
 const pageCandidates = [0x02, 0x04, 0x06, 0x08, 0x13] as const;
 
-function ProgrammingReadback({ selector, bindings }: LivePageSummary) {
+function ProgrammingReadback({ selector, bindings, descriptorAllStepCount }: LivePageSummary) {
   const layer = selector === 0x02 ? 1 : selector === 0x04 ? 2 : selector === 0x13 ? 3 : null;
   if (layer === null) return null;
   return (
     <div className="muted">
       <p>Programming layer {layer} from the last read. Reading the page does not select that layer.</p>
+      <p role="status">{descriptorAllStepCount === null
+        ? 'Macro descriptor step count unknown: the page did not match the measured fragment shape.'
+        : `Macro descriptor step count: ${descriptorAllStepCount}. No macro sequence was read.`}</p>
       {!bindings ? <p>Binding fields are unknown: the page did not match the verified fragment shape.</p> : <>
         <ul aria-label={`Programming layer ${layer} binding readback`}>
           {bindings.map(binding => <li key={binding.keyIndex}>

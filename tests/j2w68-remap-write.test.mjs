@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readJ2w68MacroDescriptorCount } from '../tools/decode_j2w68.ts';
 import { readJ2w68PageOnOpenHidDevice, remapJ2w68BindingOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68BacklightBrightnessOnOpenHidDevice, writeJ2w68FpsSpeedOnOpenHidDevice, writeJ2w68LightingZoneOnOpenHidDevice, writeJ2w68LightOnOpenHidDevice, writeJ2w68ModeOnOpenHidDevice, writeJ2w68TypeOnOpenHidDevice } from '../tools/read_j2w68_webhid.ts';
 import { encodeJ2w68FnRecord, encodeJ2w68LayerFrame, encodeJ2w68LightingZoneFrame, lightEffect, lightEffects, lightingZonePageSelector, lightingZones, readBacklightBrightness, readFpsSpeed, readLightingZoneStates, readLightWrite, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, layerPage, readCounterStrakeMode, readDksWrite, readProgrammingBindings } from '../tools/encode_j2w68_remap.ts';
 
@@ -120,18 +121,32 @@ const settingsFrames = hid => hid.sends.filter(([head, command]) => head === 0x0
 test('reads all three Programming pages without a layer selection or write', async () => {
   const hid = new Hid(false, 401, 8);
   hid.selectedPage = 0x04;
+  const stepCounts = new Map([[0x02, 0], [0x04, 3], [0x13, 0x0102]]);
   for (const [selector, bytes] of hid.pages) {
+    const count = stepCounts.get(selector);
+    bytes.set([count & 0xff, count >> 8], 4);
     bytes.set([4, 0], 225);
     bytes.set([1, 6], 269);
     bytes.set([2, 0, 7, 9], 220);
     const target = { keyIndex: 5, kind: 'target', row: 4, column: 0 };
     const expected = selector === 0x02 ? [target, { keyIndex: 6, kind: 'target', row: 1, column: 6 }]
       : selector === 0x04 ? [target] : [{ keyIndex: 5, kind: 'media', mediaType: 7, mediaIndex: 9 }];
-    assert.deepEqual(readProgrammingBindings(await readJ2w68PageOnOpenHidDevice(hid, selector)), expected);
+    const page = await readJ2w68PageOnOpenHidDevice(hid, selector);
+    assert.deepEqual(readProgrammingBindings(page), expected);
+    assert.equal(readJ2w68MacroDescriptorCount(page.selector, page.candidateFullBytes), count);
   }
   assert.equal(hid.selectedPage, 0x04);
   assert.deepEqual(hid.sends.filter(frame => frame[0] !== 4).map(frame => frame.slice(0, 3)), [[8, 0, 2], [8, 0, 4], [8, 0, 0x13]]);
   assert.equal(hid.listeners, 0);
+});
+
+test('withholds macro descriptor count for an unmeasured fragment shape', async () => {
+  const hid = new Hid(false, 401, 9);
+  hid.pages.get(0x04).set([0x02, 0x01], 4);
+  const page = await readJ2w68PageOnOpenHidDevice(hid, 0x04);
+  assert.deepEqual(page.bytes.slice(4, 6), Uint8Array.of(0x02, 0x01));
+  assert.equal(readJ2w68MacroDescriptorCount(page.selector, page.candidateFullBytes), null);
+  assert.equal(readJ2w68MacroDescriptorCount(0x06, new Uint8Array(4808)), null);
 });
 
 test('does not mistake stale target bytes for an advanced Programming assignment', () => {

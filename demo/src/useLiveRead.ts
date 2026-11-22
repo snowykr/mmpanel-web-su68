@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { applyOwnedSu68Edit, applyOwnedSu68MagneticBatch, applyOwnedSu68M2SpaceHead, invalidateOwnedSu68FpsSpeedPage, isBoundFpsSpeedDevice, isBoundLightingDevice, isSu68SnapshotRestored, m2SpaceHeadTarget, readOwnedSu68Info, readOwnedSu68Page, readOwnedSu68PageCrcs, readOwnedSu68Session, remapOwnedSu68Binding, setOwnedSu68Dks, setOwnedSu68Light, setOwnedSu68Mode, setOwnedSu68Type, Su68BatchEditError, Su68RecoveryRequiredError, writeOwnedSu68BacklightBrightness, writeOwnedSu68FpsSpeed, writeOwnedSu68LightingZone,
   type LiveHid, type LivePage, type LiveSnapshot, type M2SpaceHeadTarget, type MagneticRecord, type Su68BatchChange } from './liveReadSession';
 import { lightPageSelector, lightingZonePageSelector, lightingZones, layerPage, readBacklightBrightness, readCounterStrakeMode, readFpsSpeed, readLightingZoneStates, readProgrammingBindings, type BacklightBrightness, type CounterStrakeMode, type FpsSpeed, type J2w68Layer, type LightingZone } from '../../tools/encode_j2w68_remap';
+import { readJ2w68MacroDescriptorCount } from '../../tools/decode_j2w68';
 import type { J2w68Bank } from '../../tools/read_j2w68';
 
 const traceLimit = 120;
@@ -21,6 +22,7 @@ export type LivePageSummary = {
   candidateBytes: number | null;
   mode: CounterStrakeMode | 'unknown' | null;
   bindings: ReturnType<typeof readProgrammingBindings>;
+  descriptorAllStepCount: number | null;
   deviceLayers?: { programming: number; magnetic: number };
 };
 
@@ -336,6 +338,7 @@ export function useLiveRead() {
           candidateBytes: result.candidateFullBytes?.length ?? null,
           head: Array.from(result.bytes.slice(0, 32), value => value.toString(16).padStart(2, '0')).join(' '),
           mode: readCounterStrakeMode(result.selector, result.bytes), bindings: readProgrammingBindings(result),
+          descriptorAllStepCount: readJ2w68MacroDescriptorCount(result.selector, result.candidateFullBytes),
           deviceLayers: result.selector === 0x01 && result.candidateFullBytes?.length === 14
             ? { programming: result.candidateFullBytes[2], magnetic: result.candidateFullBytes[11] } : undefined });
         if (result.selector === lightingZonePageSelector) setLightingReadback({ page: result });

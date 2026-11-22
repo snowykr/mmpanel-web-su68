@@ -1,6 +1,7 @@
 import {
   assembleJ2w68Bank, decodeJ2w68Input, decodeJ2w68Output, matchesJ2w68Type1Receipt,
   j2w68BankFinalWireBytes, j2w68BankFragmentCount, j2w68MagneticRecordBytes,
+  j2w68ProgrammingPageProfile, j2w68ProgrammingPageSelectors as programmingPageSelectors, readJ2w68MacroDescriptorCount,
 } from './decode_j2w68.ts';
 
 export const maxCaptureBytes = 32 * 1024 * 1024;
@@ -85,12 +86,9 @@ function identify(bytes: Uint8Array) {
   return targets[0];
 }
 
-const programmingPageSelectors = [0x02, 0x04, 0x13] as const;
 type ProgrammingPageSelector = typeof programmingPageSelectors[number];
-const programmingPageFragmentCount = 401;
-const programmingPageAdvertisedBytes = 8;
+const { fragments: programmingPageFragmentCount, advertised: programmingPageAdvertisedBytes } = j2w68ProgrammingPageProfile;
 const pageCandidateFragmentBytes = 12;
-const programmingPageFinalBytes = 8;
 const fixedPageProfiles = {
   0x01: { count: 2, advertised: 2 },
   0x06: { count: 19, advertised: 2 },
@@ -736,7 +734,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
     // carries the bank-sized twelve-byte payload. The projected page is the
     // advertised bytes; the candidate prefix keeps those unadvertised tails.
     const candidate = new Uint8Array(
-      (programmingPageFragmentCount - 1) * pageCandidateFragmentBytes + programmingPageFinalBytes,
+      (programmingPageFragmentCount - 1) * pageCandidateFragmentBytes + programmingPageAdvertisedBytes,
     );
     const projected = new Uint8Array(programmingPageFragmentCount * programmingPageAdvertisedBytes);
     for (const payload of fragments) {
@@ -744,7 +742,7 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       const index = view.getUint16(5, true);
       projected.set(payload.subarray(8, 8 + programmingPageAdvertisedBytes), (index - 1) * programmingPageAdvertisedBytes);
       const length = index === programmingPageFragmentCount
-        ? programmingPageFinalBytes : pageCandidateFragmentBytes;
+        ? programmingPageAdvertisedBytes : pageCandidateFragmentBytes;
       candidate.set(payload.subarray(8, 8 + length), (index - 1) * pageCandidateFragmentBytes);
     }
     let coordinateMatches = 0;
@@ -754,10 +752,8 @@ export function inspectSu68Capture(bytes: Uint8Array) {
       const offset = key * programmingRecordBytes;
       if (candidate[offset + 17] === row && candidate[offset + 18] === column) coordinateMatches++;
     }
-    // Stock HidRcvProc reads the LE16 descriptor count at logical reply bytes
-    // 12–13 (candidate bytes 4–5). This does not establish an inbound step stream.
-    const descriptorAllStepCount = candidate[4] | (candidate[5] << 8);
-    if (descriptorAllStepCount > 0 &&
+    const descriptorAllStepCount = readJ2w68MacroDescriptorCount(selector, candidate);
+    if (descriptorAllStepCount !== null && descriptorAllStepCount > 0 &&
         descriptorAllStepCount * macroSequenceBytesPerStep <= macroSequenceBufferBytes) {
       const records = macroDescriptorRecords(candidate, descriptorAllStepCount);
       if (records) macroRecordsByRequest.set(requestFrame, records);

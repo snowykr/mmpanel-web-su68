@@ -1,7 +1,7 @@
 import {
   assembleJ2w68Bank, decodeJ2w68Bank, decodeJ2w68Input, decodeJ2w68PageCrc, decodeJ2w68Version, encodeJ2w68Hand,
   encodeJ2w68PageCrcRead, encodeJ2w68PageRead, encodeJ2w68Read, encodeJ2w68Startup, j2w68BankFinalWireBytes,
-  j2w68BankFragmentCount, type J2w68PageCrcOpcode,
+  j2w68BankFragmentCount, j2w68ProgrammingPageProfile, j2w68ProgrammingPageSelectors, type J2w68PageCrcOpcode,
 } from './decode_j2w68.ts';
 
 export type J2w68Bank = 1 | 2 | 3;
@@ -50,10 +50,9 @@ export async function readJ2w68PageCrc(
 // fragment length. This is a read projection only; it does not authorize writes.
 // Each profile retains all 12 payload bytes of a nonfinal fragment and the
 // advertised bytes of the final one.
-const programmingPageProfile = { fragments: 401, advertised: 8 };
-const candidateProfiles = new Map([
+const candidateProfiles = new Map<number, { fragments: number; advertised: number }>([
   [0x01, { fragments: 2, advertised: 2 }],
-  [0x02, programmingPageProfile], [0x04, programmingPageProfile], [0x13, programmingPageProfile],
+  ...j2w68ProgrammingPageSelectors.map(selector => [selector, j2w68ProgrammingPageProfile] as const),
   [0x06, { fragments: 19, advertised: 2 }],
   [0x11, { fragments: 2, advertised: 6 }],
 ]);
