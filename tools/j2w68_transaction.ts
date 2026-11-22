@@ -432,8 +432,11 @@ function planJ2w68Write(request: J2w68WriteRequest): Plan {
     case 'counter-strafe': {
       const frame = encodeJ2w68CounterStrafe(request.mode); // validates the mode before any I/O
       return {
-        // Hardware: the `00 c8` receipt arrives about 1 ms after the frame.
-        family: 'key', target: 'p3', reads: ['dev', 'p3'], receipt: 'key-receipt', persistence: 'ram', alwaysSend: false,
+        // Hardware: the `00 c8` receipt came 1–2 ms after the frame in 17 runs, 2.013 s once
+        // (su68-wasd-ws-20261122T180614099Z). Wait up to 6.5 s, returning as soon as it
+        // arrives, so a late receipt cannot land in the readback.
+        family: 'key', target: 'p3', reads: ['dev', 'p3'], receipt: 'key-receipt', receiptTimeoutMs: 6500,
+        persistence: 'ram', alwaysSend: false,
         build(scene) {
           requireActiveLayer(scene, 2);
           return { frame, ...exact(expectJ2w68CounterStrafeAfter(image(scene, 'p3'), frame)) };

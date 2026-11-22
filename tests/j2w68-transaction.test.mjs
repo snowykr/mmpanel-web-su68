@@ -663,3 +663,18 @@ test('counter-strafe: a W/A/S/D record that is not its default record (apart fro
   await assert.rejects(write(fake, { kind: 'counter-strafe', mode: 'wasdDks' }, page), /differs from its default record/);
   assert.deepEqual(fake.log.writes, []);
 });
+
+test('counter-strafe waits (bounded) for a late receipt so it cannot land in the readback', async () => {
+  // 1-2 ms in 17 runs, 2.013 s once (su68-wasd-ws-20261122T180614099Z); here 300 ms.
+  const fake = await device({ dev: devWith(2, 2) }, { receiptDelayMs: 300 });
+  const page = Uint8Array.from(fake.pages[0x13]);
+  const started = Date.now();
+  const result = await write(fake, { kind: 'counter-strafe', mode: 'wasdDks' }, page);
+  assert.equal(result.outcome, 'applied');
+  assert.equal(result.receipt, 'present');
+  assert.ok(Date.now() - started >= 300);
+  const quick = await device({ dev: devWith(2, 2) });
+  const t0 = Date.now();
+  assert.equal((await write(quick, { kind: 'counter-strafe', mode: 'snap' }, Uint8Array.from(quick.pages[0x13]))).outcome, 'applied');
+  assert.ok(Date.now() - t0 < 2000, 'returns as soon as the receipt arrives');
+});

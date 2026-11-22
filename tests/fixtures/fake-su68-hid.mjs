@@ -5,7 +5,8 @@
 //
 // Options: onWrite(logical, api) → status frames or undefined for the model;
 // omitReceipts drops every non-SAVE_END reply; hardwareTimings delays SAVE_END
-// by the measured amounts; saveEndDelayMs overrides that delay; sendDelayMs
+// by the measured amounts; saveEndDelayMs overrides that delay; receiptDelayMs
+// delays every other reply; sendDelayMs
 // (logical) → ms keeps sendReport pending. init.firmware sets DEV_INFO.
 //
 // The function is self-contained (no imports, no outer references) so browser
@@ -77,6 +78,7 @@ export function createFakeSu68(init = {}, options = {}) {
   // DRIVER_ED ~380 ms, G24_SET ~180 ms. Receipts arrive at once.
   function replyDelay(logical, status) {
     if (options.saveEndDelayMs !== undefined && status[1] === 0xfe) return options.saveEndDelayMs;
+    if (options.receiptDelayMs !== undefined && status[1] !== 0xfe) return options.receiptDelayMs;
     if (!options.hardwareTimings || status[1] !== 0xfe) return 0;
     const command = logical[1];
     if (command >= 0xc9 && command <= 0xcb) return 170;
