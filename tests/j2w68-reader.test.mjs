@@ -14,9 +14,10 @@ import { writeJ2w68KeyOnOpenHidDevice } from '../tools/write_j2w68_webhid.ts';
 
 const rxMask = Buffer.from('6a6d64663f2ef0430a41ea8f2bfce0e7d5527ba5', 'hex');
 const txMask = Buffer.from('8e96ce6af272994858612758e89a7f0195eeed2f', 'hex');
-// Both exact logical key-edit receipts captured on firmware 1.5.7, in capture order.
+// Exact logical M1 key-edit receipt shapes captured on firmware 1.5.7.
 const keyEditAckHex = '00c900000000000000000000ff00000000000000';
 const capturedKeyEditAckHex = '00c900000000000000000000ff00000801001900';
+const fixedPressReceiptHex = '00c900000000ff000000ff00ff00000000000000';
 const ackRecord = {
   row: 0, column: 0, rtFlag: 1, rtHead: 0x1234, rtPress: 0x5678, rtRelease: 0x9abc,
   fixedPress: 0xdef0, fixedRelease: 0x1357, fixedDead: 0x2468,
@@ -467,8 +468,8 @@ function assertEditHandles({ calls, device }, count) {
   assert.equal(device.listeners, 0);
 }
 
-test('accepts both captured key-edit receipts in capture order', async () => {
-  for (const ackHex of [keyEditAckHex, capturedKeyEditAckHex]) {
+test('accepts all exact captured M1 key-edit receipts', async () => {
+  for (const ackHex of [keyEditAckHex, capturedKeyEditAckHex, fixedPressReceiptHex]) {
     const sends = [];
     const hid = new FakeHid();
     hid.sendReport = async (id, data) => {
@@ -483,18 +484,23 @@ test('accepts both captured key-edit receipts in capture order', async () => {
   }
 });
 
-test('rejects every one-byte near miss of the second captured receipt without a wildcard', async () => {
-  const captured = Buffer.from(capturedKeyEditAckHex, 'hex');
-  assert.equal(captured.length, 20);
-  for (let index = 0; index < captured.length; index++) {
-    const nearMiss = Buffer.from(captured);
-    nearMiss[index] ^= 1;
-    const hid = new FakeHid();
-    hid.sendReport = async () => hid.input(input(nearMiss));
-    await assert.rejects(writeJ2w68KeyOnOpenHidDevice(hid, ackRecord, new AbortController().signal),
-      /Unexpected acknowledgement for SU68 key edit/);
-    assert.equal(hid.listeners, 0);
+test('does not treat the additional M1 receipt as a wildcard or a valid M2 receipt', async () => {
+  for (const hex of [capturedKeyEditAckHex, fixedPressReceiptHex]) {
+    const captured = Buffer.from(hex, 'hex');
+    for (let index = 0; index < captured.length; index++) {
+      const nearMiss = Buffer.from(captured);
+      nearMiss[index] ^= 1;
+      const hid = new FakeHid();
+      hid.sendReport = async () => hid.input(input(nearMiss));
+      await assert.rejects(writeJ2w68KeyOnOpenHidDevice(hid, ackRecord, new AbortController().signal),
+        /Unexpected acknowledgement for SU68 key edit/);
+      assert.equal(hid.listeners, 0);
+    }
   }
+  const m2 = new FakeHid();
+  m2.sendReport = async () => m2.input(input(Buffer.from(fixedPressReceiptHex, 'hex')));
+  await assert.rejects(writeJ2w68KeyOnOpenHidDevice(m2, ackRecord, new AbortController().signal, undefined, 1),
+    /Unexpected acknowledgement for SU68 key edit/);
 });
 
 test('applies two exact keys in order when firmware answers each with the second captured receipt', async () => {
@@ -555,7 +561,7 @@ test('keeps preflight, edit and verification on one handle when close could race
 });
 
 test('binds ordinary and recovery reads, edits and manual restoration to the same HID object', async () => {
-  const origin = await editFixture();
+  const origin = await editFixture({ ackHex: fixedPressReceiptHex });
   const replacement = await editFixture();
   assert.deepEqual(origin.baseline.rawBank, replacement.baseline.rawBank);
   assert.equal(isSu68SnapshotRestored(replacement.baseline, origin.baseline), false);

@@ -45,13 +45,17 @@ const m1EditReceipt = Uint8Array.of(
 );
 const m1EditReceiptWithTail = Uint8Array.from(m1EditReceipt);
 m1EditReceiptWithTail.set([0x08, 0x01, 0x00, 0x19], 15);
+const m1FixedPressReceipt = Uint8Array.of(
+  0x00, 0xc9, 0x00, 0x00, 0x00, 0x00, 0xff, 0x00, 0x00, 0x00,
+  0xff, 0x00, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+);
 const m2SpaceEditReceipt = Uint8Array.from(m1EditReceiptWithTail);
 m2SpaceEditReceipt[1] = 0xca;
 
 export function matchesJ2w68Type1Receipt(layer: number, logical: Uint8Array): boolean {
   const matches = (shape: Uint8Array) => logical.length === shape.length &&
     shape.every((value, i) => logical[i] === value);
-  if (layer === 0) return matches(m1EditReceipt) || matches(m1EditReceiptWithTail);
+  if (layer === 0) return matches(m1EditReceipt) || matches(m1EditReceiptWithTail) || matches(m1FixedPressReceipt);
   return layer === 1 && matches(m2SpaceEditReceipt);
 }
 

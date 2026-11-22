@@ -325,7 +325,7 @@ function LiveKeyEditor({ status, snapshot, recoveryBaseline, restorePosition, on
     <details open>
       <summary>Live per-key magnetic editor</summary>
       <div className="detail-body">
-        <p className="muted">Key labels come from MMPanel’s stock J2W68 layout. Physical A was confirmed at row 2, column 1 on this sample; the other coordinates have not been individually tested.</p>
+        <p className="muted">Key labels come from MMPanel’s stock J2W68 layout. Only physical A at row 2, column 1 has been confirmed on this sample.</p>
         <p className="muted">The M1 matrix is read back after an edit. A recoverable failure may trigger one attempt to restore the original record.</p>
         {unsupportedLayer && <p className="status" role="status">Editing requires bank M1 with active magnetic layer 0. The live snapshot reports bank M{snapshot.bank}, layer {snapshot.activeMagneticLayer}.</p>}
         <label className="field"><span>Matrix key</span>
