@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { applyOwnedSu68Edit, applyOwnedSu68MagneticBatch, applyOwnedSu68M2SpaceHead, invalidateOwnedSu68FpsSpeedPage, isBoundFpsSpeedDevice, isBoundLightingDevice, isSu68SnapshotRestored, m2SpaceHeadTarget, readOwnedSu68Info, readOwnedSu68Page, readOwnedSu68PageCrcs, readOwnedSu68Session, remapOwnedSu68Binding, setOwnedSu68Dks, setOwnedSu68Light, setOwnedSu68Mode, setOwnedSu68Type, Su68BatchEditError, Su68RecoveryRequiredError, writeOwnedSu68BacklightBrightness, writeOwnedSu68FpsSpeed, writeOwnedSu68LightingZone,
+import { activateOwnedSu68MagneticBank, applyOwnedSu68Edit, applyOwnedSu68MagneticBatch, applyOwnedSu68M2SpaceHead, invalidateOwnedSu68FpsSpeedPage, isBoundFpsSpeedDevice, isBoundLightingDevice, isSu68SnapshotRestored, m2SpaceHeadTarget, readOwnedSu68Info, readOwnedSu68Page, readOwnedSu68PageCrcs, readOwnedSu68Session, remapOwnedSu68Binding, setOwnedSu68Dks, setOwnedSu68Light, setOwnedSu68Mode, setOwnedSu68Type, Su68BatchEditError, Su68RecoveryRequiredError, writeOwnedSu68BacklightBrightness, writeOwnedSu68FpsSpeed, writeOwnedSu68LightingZone,
   type LiveHid, type LivePage, type LiveSnapshot, type M2SpaceHeadTarget, type MagneticRecord, type Su68BatchChange } from './liveReadSession';
 import { lightPageSelector, lightingZonePageSelector, lightingZones, layerPage, readBacklightBrightness, readCounterStrakeMode, readFpsSpeed, readLightingZoneStates, readProgrammingBindings, type BacklightBrightness, type CounterStrakeMode, type FpsSpeed, type J2w68Layer, type LightingZone } from '../../tools/encode_j2w68_remap';
 import { readJ2w68MacroDescriptorCount } from '../../tools/decode_j2w68';
@@ -257,7 +257,7 @@ export function useLiveRead() {
       if (mounted.current) {
         setSnapshot(result);
         setPrevious(null);
-        setM2SpaceHead({ target, note: `fresh M2 readback confirms Space (row 4, column 5) RT head ${target} with no other change in M2.` });
+        setM2SpaceHead({ target, note: `Space (row 4, column 5) RT head ${target} confirmed. No other magnetic bank bytes or device configuration changed.` });
         setStatus('ready');
       }
     } catch (failure) {
@@ -268,6 +268,38 @@ export function useLiveRead() {
         setLightingReadback(null);
         const message = failure instanceof Error ? failure.message : String(failure);
         setError(`M2 Space RT Head ${target} failed. Read a fresh M2 snapshot before trying again. ${message}`);
+        setStatus('error');
+      }
+    } finally { active.current = null; }
+  }
+  async function activateMagneticBank(target: J2w68Bank) {
+    if (active.current || recoveryRef.current || !snapshot) return;
+    const controller = new AbortController();
+    active.current = controller;
+    clearFpsSpeedReadback();
+    setLightingReadback(null);
+    setPage(null);
+    setPageCrcs(null);
+    setPrevious(null);
+    setBatch(current => current?.failure ? current : null);
+    setM2SpaceHead(null);
+    setStatus('reading');
+    setError(null);
+    const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
+    try {
+      if (!hid) throw new Error('Use desktop Chromium on HTTPS or localhost.');
+      const result = await activateOwnedSu68MagneticBank(hid, snapshot, target, controller.signal, { trace: record });
+      controller.signal.throwIfAborted();
+      if (mounted.current) {
+        setSnapshot(result);
+        setBank(result.bank);
+        setStatus('ready');
+      }
+    } catch (failure) {
+      if (mounted.current && !controller.signal.aborted) {
+        setSnapshot(null);
+        const message = failure instanceof Error ? failure.message : String(failure);
+        setError(`Could not confirm M${target} activation. Read a fresh snapshot; no automatic restoration was attempted. ${message}`);
         setStatus('error');
       }
     } finally { active.current = null; }
@@ -603,5 +635,5 @@ export function useLiveRead() {
   };
   return { status, error, snapshot, batch: batchSummary, m2SpaceHead, bank, setBank, firmware, pageCrcs, page, remap, lighting, fpsSpeed, trace, recoveryBaseline: recovery?.baseline ?? null,
     restorePosition: canRestore && previous ? { row: previous.record.row, column: previous.record.column } : null,
-    onRead: read, onReadInfo: readInfo, onReadPageCrcs: readPageCrcs, onReadPage: readPage, onReadLightingZones: readLightingZones, onWriteRemap: writeRemap, onWriteLight: writeLight, onWriteFpsSpeed: writeFpsSpeed, onWriteLightingZone: writeLightingZone, onWriteBacklightBrightness: writeBacklightBrightness, onWriteDks: writeDks, onWriteMode: writeMode, onWriteType: writeType, onDisconnect: disconnect, onApply, onRestore, canRestore, onApplyMagneticBatch: applyMagneticBatch, onWriteM2SpaceHead: writeM2SpaceHead };
+    onRead: read, onActivateMagneticBank: activateMagneticBank, onReadInfo: readInfo, onReadPageCrcs: readPageCrcs, onReadPage: readPage, onReadLightingZones: readLightingZones, onWriteRemap: writeRemap, onWriteLight: writeLight, onWriteFpsSpeed: writeFpsSpeed, onWriteLightingZone: writeLightingZone, onWriteBacklightBrightness: writeBacklightBrightness, onWriteDks: writeDks, onWriteMode: writeMode, onWriteType: writeType, onDisconnect: disconnect, onApply, onRestore, canRestore, onApplyMagneticBatch: applyMagneticBatch, onWriteM2SpaceHead: writeM2SpaceHead };
 }

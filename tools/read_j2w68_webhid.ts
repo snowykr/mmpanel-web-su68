@@ -1,4 +1,4 @@
-import { readJ2w68M1, readJ2w68Page, readJ2w68PageCrc, readJ2w68Version, type J2w68Trace, type J2w68Bank } from './read_j2w68.ts';
+import { readJ2w68M1, readJ2w68MagneticState, readJ2w68Page, readJ2w68PageCrc, readJ2w68Version, type J2w68Trace, type J2w68Bank } from './read_j2w68.ts';
 import { dksCommand, encodeJ2w68BacklightBrightnessFrame, encodeJ2w68FpsSpeedFrame, encodeJ2w68LayerFrame, encodeJ2w68LightingZoneFrame, eqLightPresetIndex, layerPage, programmingLayerConfigImage, lightEffect, lightOffset, lightPageSelector, lightingZonePageSelector, lightingZones, matchesStoredLightPreset, readBacklightBrightness, readFpsSpeed, readLightingZoneStates, readLightWrite, fnCommand, mediaCommand, encodeJ2w68DksClearRecord, encodeJ2w68DksRecord, encodeJ2w68DksSession, encodeJ2w68RemapSession, encodeJ2w68FnRecord, encodeJ2w68MediaRecord, encodeJ2w68ModeFrame, key5TypeOffset, modeOffset, remapPairOffset, readDksWrite, readModeWrite, readRemapWrite, readAssignmentClear, readCounterStrakeMode, readTypeWrite, type BacklightBrightness, type DksAssignment, type DksClear, type CounterStrakeMode, type FnAssignment, type FpsSpeed, type J2w68Layer, type LightingZone, type MediaAssignment, type RemapBinding } from './encode_j2w68_remap.ts';
 import { frameJ2w68Output, type J2w68PageCrcOpcode } from './decode_j2w68.ts';
 
@@ -121,6 +121,11 @@ export async function readJ2w68M1OnOpenHidDevice(
     readJ2w68M1(transport, {
       signal: session, bank, trace, randomTail: () => crypto.getRandomValues(new Uint8Array(19)),
     }));
+}
+
+export async function readJ2w68MagneticStateOnOpenHidDevice(device: OpenHidDevice, signal?: AbortSignal) {
+  return withReportChannel(device, signal, (transport, session) =>
+    readJ2w68MagneticState(transport, { signal: session, randomTail: () => crypto.getRandomValues(new Uint8Array(19)) }));
 }
 
 // Read-only page CRC query. Exactly one request and one reply per call and it
@@ -301,6 +306,71 @@ export async function writeJ2w68FpsSpeedOnOpenHidDevice(
     return { speed, changed: true, page };
   } catch (cause) {
     throw new Error('FPS speed write was not confirmed; the state may have changed, reread pages 0x06 and 0x11 before trying again.', { cause });
+  }
+}
+
+// Full raw banks from magnetic-selector-current-baseline.pcap. Device-side
+// CRC tokens are not stable content hashes and are not used as write guards.
+const magneticSelectorBankHashes = [
+  '8f7d5fc72856705f7d3fc92cb100c01d7dbd08fe76189e1ac773c54e7504254e',
+  '3d35081cee266b1bac72482de481d9fac3c34efbc5ac3207126c2ba00daf91f6',
+  '7716ac1eb6732383e80f207ebfc2a2fbcd97c3165317d2dcf2a76719c666fc24',
+] as const;
+
+async function rawBankHash(bytes: Uint8Array<ArrayBuffer>) {
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return Array.from(hash, byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+// Activate a magnetic bank, not a Programming layer. Only the measured M1
+// round trips are admitted, and the caller must own the open settings device.
+export async function selectJ2w68MagneticBankOnOpenHidDevice(
+  device: OpenHidDevice, from: J2w68Bank, to: J2w68Bank, signal?: AbortSignal,
+  { trace }: SessionOptions = {},
+) {
+  if (!(from === 1 || from === 2 || from === 3) || !(to === 1 || to === 2 || to === 3) ||
+      from === to || (from !== 1 && to !== 1)) {
+    throw new RangeError('Only M1 ↔ M2 and M1 ↔ M3 magnetic switches are supported; no settings were written.');
+  }
+  if (await readJ2w68VersionOnOpenHidDevice(device, signal, { trace }) !== '1.5.7') {
+    throw new Error('Magnetic switching requires firmware 1.5.7; no settings were written.');
+  }
+  const readScene = async () => {
+    const magnetic = await readJ2w68MagneticStateOnOpenHidDevice(device, signal);
+    const preset = (await readJ2w68PageOnOpenHidDevice(device, lightPageSelector, signal, { trace })).candidateFullBytes;
+    const zones = (await readJ2w68PageOnOpenHidDevice(device, lightingZonePageSelector, signal, { trace })).candidateFullBytes;
+    return { ...magnetic, preset, zones };
+  };
+  const before = await readScene();
+  const expected = programmingLayerConfigImage(1);
+  expected[11] = from - 1;
+  if (!sameBytes(before.configuration, expected) || !before.preset || readFpsSpeed(before.preset) !== 10000 ||
+      !before.zones || readBacklightBrightness(before.zones) !== 255 ||
+      before.banks.length !== magneticSelectorBankHashes.length ||
+      (await Promise.all(before.banks.map(bank => rawBankHash(bank.rawBank)))).some((hash, i) => hash !== magneticSelectorBankHashes[i])) {
+    throw new Error('The current device configuration, banks or lighting differ from the measured state; no settings were written.');
+  }
+  expected[11] = to - 1;
+  const frames = [
+    frameJ2w68Output(Uint8Array.of(0x08, 0x02, ...expected, 0, 0, 0, 0)),
+    frameJ2w68Output(Uint8Array.of(0x08, 0x11, ...before.zones)),
+  ];
+  try {
+    await withReportChannel(device, signal, async (transport, session) => {
+      for (const frame of frames) {
+        trace?.('tx', frame.data);
+        await transport.send(frame.reportId, frame.data, session, false);
+      }
+    }, { tolerateUnsolicited: true });
+    const after = await readScene();
+    if (!sameBytes(after.configuration, expected) || after.banks.length !== before.banks.length ||
+        after.banks.some((bank, i) => !sameBytes(bank.rawBank, before.banks[i].rawBank)) ||
+        !after.preset || !sameBytes(after.preset, before.preset) || !after.zones || !sameBytes(after.zones, before.zones)) {
+      throw new Error('The complete magnetic or lighting readback did not match the requested transition.');
+    }
+    return after.banks[to - 1];
+  } catch (cause) {
+    throw new Error('Magnetic activation was not confirmed. The keyboard may have changed; nothing was retried or restored.', { cause });
   }
 }
 

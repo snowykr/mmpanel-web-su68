@@ -1461,9 +1461,10 @@ function m2SpaceFrame(head) {
 // the stock reader repeats M1 before the 0xc8/0x1a M2 transfer.
 async function m2HeadFixture({
   head = 149, activeLayer = 1, receiptHex = m2SpaceReceiptHex,
-  alterReadback = () => {}, failRead = () => false,
+  alterReadback = () => {}, alterContext = () => {}, failRead = () => false,
 } = {}) {
   const bank = originalM2Bank(head);
+  let takingBaseline = true;
   const settings = [];
   const reads = [];
   let expected;
@@ -1492,11 +1493,20 @@ async function m2HeadFixture({
       if (failRead(readIndex)) throw new Error(`read ${readIndex} failed`);
       const replyBank = Buffer.from(bank);
       alterReadback(replyBank, settings.length);
+      const m1 = originalM1Bank();
+      const m3 = Buffer.alloc(1052, 0x37);
+      const config = Buffer.alloc(14);
+      config[11] = typeof activeLayer === 'function' ? activeLayer(settings.length, readIndex) : activeLayer;
+      alterContext({ m1, m3, config }, settings.length);
+      const startup = prefix();
+      startup[2] = [0x01, [packedReply(0x01, 2, 1, 2, config.subarray(0, 12)),
+        packedReply(0x01, 2, 2, 2, config.subarray(12))]];
       expected = transcript([
-        ...prefix(typeof activeLayer === 'function' ? activeLayer(settings.length, readIndex) : activeLayer),
-        [0x19, bankReplies(0x19, originalM1Bank())],
+        ...startup,
+        [0x19, bankReplies(0x19, m1)],
         [0xc8, [bankCrcReply(0xc8)]],
         [0x1a, bankReplies(0x1a, replyBank)],
+        ...(takingBaseline ? [] : [[0xc9, [bankCrcReply(0xc9)]], [0x1b, bankReplies(0x1b, m3)]]),
       ]);
       reads.push(replyBank);
     }
@@ -1508,12 +1518,13 @@ async function m2HeadFixture({
     if (expected.length === 0) expected = undefined;
   };
   const baseline = await readOwnedSu68Session(hid, new AbortController().signal, undefined, { bank: 2 });
+  takingBaseline = false;
   calls.length = 0;
   reads.length = 0;
   return { hid, device, calls, bank, settings, reads, baseline };
 }
 
-test('crosses each witnessed active-M2 SPACE state with the exact layer-1 frame and a full M2 readback', async () => {
+test('crosses each witnessed active-M2 SPACE state with the exact layer-1 frame bracketed by complete reads of all three banks', async () => {
   for (const [head, target] of [[149, 150], [150, 149]]) {
     const fixture = await m2HeadFixture({ head });
     const { hid, bank, settings, reads, baseline } = fixture;
@@ -1641,6 +1652,15 @@ test('rejects a baseline or fresh read that is not active M2 before the setting 
   assertEditHandles(switched, 1);
 });
 
+test('does not write M2 with an out-of-range Programming layer index', async () => {
+  const fixture = await m2HeadFixture({ alterContext({ config }) { config[2] = 3; } });
+  await assert.rejects(applyOwnedSu68M2SpaceHead(fixture.hid, fixture.baseline, 150,
+    new AbortController().signal), /Device state changed/);
+  assert.deepEqual(fixture.settings, []);
+  assert.equal(fixture.reads.length, 1);
+  assertEditHandles(fixture, 1);
+});
+
 test('rejects a stale M2 raw bank before sending any setting frame', async () => {
   const fixture = await m2HeadFixture({ head: 149 });
   fixture.bank[1051] ^= 1; // A padding-only difference must still invalidate the draft.
@@ -1658,7 +1678,7 @@ test('reports a changed M2 state after collateral readback without retrying or r
   await assert.rejects(applyOwnedSu68M2SpaceHead(fixture.hid, fixture.baseline, 150,
     new AbortController().signal), error => {
     assert.ok(!(error instanceof Su68RecoveryRequiredError));
-    assert.equal(error.message, 'M2 state may have changed; reread M2 before another attempt');
+    assert.equal(error.message, 'The M2 write was not confirmed; settings may have changed and nothing was restored.');
     assert.match(error.cause.message, /did not read back exactly/);
     return true;
   });
@@ -1667,12 +1687,34 @@ test('reports a changed M2 state after collateral readback without retrying or r
   assertEditHandles(fixture, 1);
 });
 
+test('rejects M2 verification when non-target banks or DEV_INIT drift', async t => {
+  for (const [key, offset, expected] of [
+    ['m1', 1, /Non-target magnetic bank M1/], ['m3', 1051, /Non-target magnetic bank M3/],
+    ['config', 2, /DEV_INIT changed/], ['config', 11, /DEV_INIT changed/], ['config', 13, /DEV_INIT changed/],
+  ]) {
+    await t.test(`${key} byte ${offset}`, async () => {
+      const fixture = await m2HeadFixture({ alterContext(images, settingCount) {
+        if (settingCount === 1) images[key][offset] ^= 1;
+      } });
+      await assert.rejects(applyOwnedSu68M2SpaceHead(fixture.hid, fixture.baseline, 150,
+        new AbortController().signal), error => {
+        assert.match(error.message, /settings may have changed and nothing was restored/);
+        assert.match(error.cause?.message, expected);
+        return true;
+      });
+      assert.deepEqual(fixture.settings, [m2SpaceFrame(150)]);
+      assert.equal(fixture.reads.length, 2);
+      assertEditHandles(fixture, 1);
+    });
+  }
+});
+
 test('reports a failed M2 post-read exactly once without a second setter', async () => {
   const fixture = await m2HeadFixture({ head: 150, failRead: readIndex => readIndex === 1 });
   await assert.rejects(applyOwnedSu68M2SpaceHead(fixture.hid, fixture.baseline, 149,
     new AbortController().signal), error => {
     assert.ok(!(error instanceof Su68RecoveryRequiredError));
-    assert.equal(error.message, 'M2 state may have changed; reread M2 before another attempt');
+    assert.equal(error.message, 'The M2 write was not confirmed; settings may have changed and nothing was restored.');
     assert.match(error.cause.message, /read 1 failed/);
     return true;
   });
@@ -1686,7 +1728,7 @@ test('wraps a rejected M2 receipt but never retries the report', async () => {
   await assert.rejects(applyOwnedSu68M2SpaceHead(fixture.hid, fixture.baseline, 150,
     new AbortController().signal), error => {
     assert.ok(!(error instanceof Su68RecoveryRequiredError));
-    assert.equal(error.message, 'M2 state may have changed; reread M2 before another attempt');
+    assert.equal(error.message, 'The M2 write was not confirmed; settings may have changed and nothing was restored.');
     assert.match(error.cause.message, /Unexpected acknowledgement for SU68 key edit/);
     return true;
   });

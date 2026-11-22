@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { assembleJ2w68Bank, decodeJ2w68Input } from '../tools/decode_j2w68.ts';
 import { readJ2w68M1, readJ2w68Version } from '../tools/read_j2w68.ts';
 
 const rxMask = Buffer.from('6a6d64663f2ef0430a41ea8f2bfce0e7d5527ba5', 'hex');
@@ -115,6 +116,36 @@ test('reads M3 with the bank-3 selectors and reports the requested bank', async 
   const snapshot = await readJ2w68M1(session.transport, { randomTail: session.randomTail, bank: 3 });
   assert.deepEqual(session.events, expected);
   assert.equal(snapshot.bank, 3);
+});
+
+test('rejects a nonfinal length mismatch before acknowledging or advancing the magnetic read', async t => {
+  for (const [selector, replies, damagedIndex, advertised] of [
+    [0x01, prefix(0xc7)[2][1], 0, 12],
+    [0x19, bankReplies(0x19, bankOf(0x19)), 0, 12],
+    [0x19, bankReplies(0x19, bankOf(0x19)), 42, 0],
+  ]) {
+    await t.test(`INIT 0x${selector.toString(16)}, fragment ${damagedIndex + 1}, length ${advertised}`, async () => {
+      const damaged = replies.slice();
+      damaged[damagedIndex] = packedReply(selector, replies.length, damagedIndex + 1, advertised);
+      const stages = [...prefix(0xc7), [0x19, bankReplies(0x19, bankOf(0x19))],
+        [0xc8, prefix(0xc8).at(-1)[1]], [0x1a, bankReplies(0x1a, bankOf(0x1a))]];
+      const stageIndex = stages.findIndex(([opcode]) => opcode === selector);
+      stages[stageIndex] = [selector, damaged];
+      const expected = transcript(stages);
+      const session = mockSession(expected);
+      const badReplyIndex = expected.findIndex(entry => entry.reply === damaged[damagedIndex]);
+      await assert.rejects(readJ2w68M1(session.transport, { randomTail: session.randomTail, bank: 2 }),
+        /Unexpected advertised length/);
+      assert.deepEqual(session.events, expected.slice(0, badReplyIndex + 1));
+    });
+  }
+});
+
+test('the standalone assembler rejects a nonfinal magnetic length mismatch', () => {
+  const replies = bankReplies(0x1b, bankOf(0x1b));
+  replies[86] = packedReply(0x1b, 88, 87, 7);
+  const logical = replies.map(({ reportId, data }) => decodeJ2w68Input(reportId, data));
+  assert.throws(() => assembleJ2w68Bank(3, logical), /Invalid advertised magnetic fragment size/);
 });
 
 test('rejects a bank outside the captured selectors before any report', async () => {

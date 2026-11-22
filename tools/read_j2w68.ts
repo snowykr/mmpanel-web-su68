@@ -1,6 +1,6 @@
 import {
-  assembleJ2w68Bank, decodeJ2w68Bank, decodeJ2w68Input, decodeJ2w68PageCrc, decodeJ2w68Version, encodeJ2w68Hand,
-  encodeJ2w68PageCrcRead, encodeJ2w68PageRead, encodeJ2w68Read, encodeJ2w68Startup, j2w68BankFinalWireBytes,
+  assembleJ2w68Bank, decodeJ2w68BankBytes, decodeJ2w68Input, decodeJ2w68PageCrc, decodeJ2w68Version, encodeJ2w68Hand,
+  encodeJ2w68PageCrcRead, encodeJ2w68PageRead, encodeJ2w68Read, encodeJ2w68Startup, j2w68BankAdvertisedFragmentBytes,
   j2w68BankFragmentCount, j2w68ProgrammingPageProfile, j2w68ProgrammingPageSelectors, type J2w68PageCrcOpcode,
 } from './decode_j2w68.ts';
 
@@ -23,11 +23,11 @@ export interface J2w68Transport {
 }
 
 const startup = [
-  { opcode: 0x00, count: 1, finalLength: 4 },
-  { opcode: 0x0f, count: 1, finalLength: 5 },
-  { opcode: 0x01, count: 2, finalLength: 2 },
-  { opcode: 0x11, count: 2, finalLength: 6 },
-  { opcode: 0x18, count: 38, finalLength: 6 },
+  { opcode: 0x00, count: 1, advertisedLength: 4 },
+  { opcode: 0x0f, count: 1, advertisedLength: 5 },
+  { opcode: 0x01, count: 2, advertisedLength: 2 },
+  { opcode: 0x11, count: 2, advertisedLength: 6 },
+  { opcode: 0x18, count: 38, advertisedLength: 6 },
 ] as const;
 
 // Read-only page CRC query. It sends no editing report, so it cannot change
@@ -111,11 +111,12 @@ export async function readJ2w68Page(
   return { selector, fragments: total, bytes: Uint8Array.from(body), candidateFullBytes };
 }
 
-// Observed prefix on firmware 1.5.7, ending after the first magnetic bank.
-// No live transport is provided here. The initial handle must have no stale reports.
-export async function readJ2w68M1(
+type MagneticReadOptions = ReadOptions & { randomTail: () => Uint8Array; bank?: J2w68Bank };
+
+// Observed stock walk on firmware 1.5.7. The handle must have no stale reports.
+export async function readJ2w68MagneticState(
   transport: J2w68Transport,
-  { signal, randomTail, bank = 1, trace }: ReadOptions & { randomTail: () => Uint8Array; bank?: J2w68Bank },
+  { signal, randomTail, bank = 3, trace }: MagneticReadOptions,
 ) {
   const bankOpcode = bankOpcodes[bank - 1];
   const crcOpcode = crcOpcodes[bank - 1];
@@ -139,52 +140,57 @@ export async function readJ2w68M1(
     return logical;
   }
   async function receiveFragments(
-    opcode: number, count: number, finalLength: number, collected?: Uint8Array[],
+    opcode: number, count: number, advertisedLength: number, collected?: Uint8Array[],
   ) {
     for (let index = 1; index <= count; index++) {
       const logical = await receiveInit(opcode);
       const receivedCount = logical[3] | (logical[4] << 8);
       const receivedIndex = logical[5] | (logical[6] << 8);
-      if (receivedCount !== count || receivedIndex !== index || (index === count && logical[7] !== finalLength)) {
+      if (receivedCount !== count || receivedIndex !== index) {
         throw new RangeError(`Unexpected fragment ${receivedIndex}/${receivedCount} for INIT 0x${opcode.toString(16)}; expected ${index}/${count}`);
+      }
+      if (logical[7] !== advertisedLength) {
+        throw new RangeError(`Unexpected advertised length ${logical[7]} for INIT 0x${opcode.toString(16)} fragment ${index}; expected ${advertisedLength}`);
       }
       collected?.push(logical);
       await send(encodeJ2w68Hand(randomTail()), index < count);
     }
   }
 
-  let activeMagneticLayer = -1;
-  for (const { opcode, count, finalLength } of startup) {
+  const configuration = new Uint8Array(14);
+  for (const { opcode, count, advertisedLength } of startup) {
     await send(encodeJ2w68Startup(opcode), true);
-    const configuration = opcode === 0x01 ? [] as Uint8Array[] : undefined;
-    await receiveFragments(opcode, count, finalLength, configuration);
-    // dev_cfg_t is fourteen byte fields. mag_cfg_layer is field 11,
-    // byte 19 of its first fragment (12 data bytes start at offset 8).
-    if (configuration) activeMagneticLayer = configuration[0][19];
+    const configFragments = opcode === 0x01 ? [] as Uint8Array[] : undefined;
+    await receiveFragments(opcode, count, advertisedLength, configFragments);
+    if (configFragments) {
+      configuration.set(configFragments[0].subarray(8), 0);
+      configuration.set(configFragments[1].subarray(8, 10), 12);
+    }
   }
   // The stock client walks the banks in order c7/19, c8/1a, c9/1b after the
   // startup prefix. Reading a later bank therefore repeats the earlier ones
   // instead of jumping straight to its selector.
-  let crc = 0;
-  let fragments: Uint8Array[] = [];
-  for (let current = 1; current <= bank; current++) {
+  const banks = [];
+  for (const current of [1, 2, 3] as const) {
+    if (current > bank) break;
     const currentCrc = crcOpcodes[current - 1];
     const currentBank = bankOpcodes[current - 1];
-    await send(encodeJ2w68Read({ kind: 'bank-crc', bank: current as J2w68Bank }), true);
+    await send(encodeJ2w68Read({ kind: 'bank-crc', bank: current }), true);
     const crcReply = await receiveInit(currentCrc);
-    if (current === bank) {
-      crc = new DataView(crcReply.buffer, crcReply.byteOffset, crcReply.byteLength).getUint32(8, true);
-    }
+    const crc = new DataView(crcReply.buffer, crcReply.byteOffset, crcReply.byteLength).getUint32(8, true);
     await send(encodeJ2w68Hand(randomTail()), false);
-    await send(encodeJ2w68Read({ kind: 'bank', bank: current as J2w68Bank }), true);
-    const read: Uint8Array[] = [];
-    await receiveFragments(currentBank, j2w68BankFragmentCount, j2w68BankFinalWireBytes, read);
-    if (current === bank) fragments = read;
+    await send(encodeJ2w68Read({ kind: 'bank', bank: current }), true);
+    const fragments: Uint8Array[] = [];
+    await receiveFragments(currentBank, j2w68BankFragmentCount, j2w68BankAdvertisedFragmentBytes, fragments);
+    banks.push({ crc, rawBank: assembleJ2w68Bank(current, fragments) });
   }
-  return {
-    bank, crc, activeMagneticLayer,
-    records: decodeJ2w68Bank(bank, fragments), rawBank: assembleJ2w68Bank(bank, fragments),
-  };
+  return { configuration, banks };
+}
+
+export async function readJ2w68M1(transport: J2w68Transport, { bank = 1, ...options }: MagneticReadOptions) {
+  const { configuration, banks } = await readJ2w68MagneticState(transport, { ...options, bank });
+  const { crc, rawBank } = banks[bank - 1];
+  return { bank, crc, rawBank, activeMagneticLayer: configuration[11], records: decodeJ2w68BankBytes(rawBank) };
 }
 
 // The observed device-information reply carries the firmware version in

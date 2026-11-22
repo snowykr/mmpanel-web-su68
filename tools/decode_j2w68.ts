@@ -151,10 +151,10 @@ export const j2w68MagneticRecordBytes = 14;
 const snapshotBytes = rows * columns * j2w68MagneticRecordBytes;
 const fragmentBytes = 12;
 export const j2w68BankFragmentCount = Math.ceil(snapshotBytes / fragmentBytes);
-// On firmware 1.5.7, the last fragment advertises 8 bytes. Only the first
-// 6 belong to the 5×15 matrix; the last two bytes are uninterpreted.
-export const j2w68BankFinalWireBytes = 8;
-export const j2w68BankBytes = (j2w68BankFragmentCount - 1) * fragmentBytes + j2w68BankFinalWireBytes;
+// Firmware 1.5.7 advertises 8 bytes on every bank fragment. Nonfinal
+// fragments still hold 12 data bytes; the last eight include a two-byte trailer.
+export const j2w68BankAdvertisedFragmentBytes = 8;
+export const j2w68BankBytes = (j2w68BankFragmentCount - 1) * fragmentBytes + j2w68BankAdvertisedFragmentBytes;
 
 // Fragments must already be unmasked and isolated to one INIT bank transfer.
 export function assembleJ2w68Bank(bank: Bank, fragments: readonly Uint8Array[]) {
@@ -174,8 +174,8 @@ export function assembleJ2w68Bank(bank: Bank, fragments: readonly Uint8Array[]) 
     if (total !== j2w68BankFragmentCount || index < 1 || index > total || seen.has(index)) {
       throw new RangeError('Invalid or duplicate magnetic configuration fragment index');
     }
-    const length = index === total ? j2w68BankFinalWireBytes : fragmentBytes;
-    if (index === total && payload[7] !== j2w68BankFinalWireBytes) throw new RangeError('Invalid final fragment size');
+    if (payload[7] !== j2w68BankAdvertisedFragmentBytes) throw new RangeError('Invalid advertised magnetic fragment size');
+    const length = index === total ? j2w68BankAdvertisedFragmentBytes : fragmentBytes;
     seen.add(index);
     bytes.set(payload.subarray(8, 8 + length), (index - 1) * fragmentBytes);
   }

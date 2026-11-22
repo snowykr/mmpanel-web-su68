@@ -1,6 +1,6 @@
-import { readJ2w68M1OnOpenHidDevice, readJ2w68PageCrcOnOpenHidDevice, readJ2w68PageOnOpenHidDevice, readJ2w68VersionOnOpenHidDevice, remapJ2w68BindingOnOpenHidDevice, selectJ2w68LayerOnOpenHidDevice, writeJ2w68BacklightBrightnessOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68FpsSpeedOnOpenHidDevice, writeJ2w68LightingZoneOnOpenHidDevice, writeJ2w68LightOnOpenHidDevice, writeJ2w68ModeOnOpenHidDevice, writeJ2w68TypeOnOpenHidDevice } from '../../tools/read_j2w68_webhid.ts';
+import { readJ2w68M1OnOpenHidDevice, readJ2w68MagneticStateOnOpenHidDevice, readJ2w68PageCrcOnOpenHidDevice, readJ2w68PageOnOpenHidDevice, readJ2w68VersionOnOpenHidDevice, remapJ2w68BindingOnOpenHidDevice, selectJ2w68LayerOnOpenHidDevice, selectJ2w68MagneticBankOnOpenHidDevice, writeJ2w68BacklightBrightnessOnOpenHidDevice, writeJ2w68DksOnOpenHidDevice, writeJ2w68FpsSpeedOnOpenHidDevice, writeJ2w68LightingZoneOnOpenHidDevice, writeJ2w68LightOnOpenHidDevice, writeJ2w68ModeOnOpenHidDevice, writeJ2w68TypeOnOpenHidDevice } from '../../tools/read_j2w68_webhid.ts';
 import { lightPageSelector, lightingZonePageSelector, readFpsSpeed, type BacklightBrightness, type CounterStrakeMode, type LightingZone, type DksAssignment, type DksClear, type FnAssignment, type FpsSpeed, type J2w68Layer, type MediaAssignment, type RemapBinding } from '../../tools/encode_j2w68_remap.ts';
-import { j2w68BankBytes, j2w68MagneticRecordBytes, j2w68PageCrcOpcodes } from '../../tools/decode_j2w68.ts';
+import { decodeJ2w68BankBytes, j2w68BankBytes, j2w68MagneticRecordBytes, j2w68PageCrcOpcodes } from '../../tools/decode_j2w68.ts';
 import type { J2w68Bank, J2w68Trace } from '../../tools/read_j2w68.ts';
 import { encodeJ2w68KeyEdit } from '../../tools/encode_j2w68_edit.ts';
 import { writeJ2w68KeyOnOpenHidDevice } from '../../tools/write_j2w68_webhid.ts';
@@ -219,6 +219,24 @@ export async function readOwnedSu68Session(
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
   const snapshot = await withOwnedSu68Device(hid, deadline, device,
     (opened, session) => readJ2w68M1OnOpenHidDevice(opened, session, { bank, trace }));
+  snapshotDevices.set(snapshot, device);
+  return snapshot;
+}
+
+// Activation uses the same device as the live snapshot, never a chooser.
+export async function activateOwnedSu68MagneticBank(
+  hid: LiveHid, baseline: LiveSnapshot, bank: J2w68Bank, signal: AbortSignal,
+  { trace }: { trace?: J2w68Trace } = {},
+): Promise<LiveSnapshot> {
+  signal.throwIfAborted();
+  const index = baseline.activeMagneticLayer;
+  if (index !== 0 && index !== 1 && index !== 2) throw new Error('Read the active magnetic bank before switching.');
+  const from = ([1, 2, 3] as const)[index];
+  const device = boundDevice(baseline);
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(25_000)]);
+  const { crc, rawBank } = await withOwnedSu68Device(hid, deadline, device, (opened, session) =>
+    selectJ2w68MagneticBankOnOpenHidDevice(opened, from, bank, session, { trace }));
+  const snapshot = { bank, crc, rawBank, activeMagneticLayer: bank - 1, records: decodeJ2w68BankBytes(rawBank) };
   snapshotDevices.set(snapshot, device);
   return snapshot;
 }
@@ -565,9 +583,8 @@ export function m2SpaceHeadTarget(snapshot: M2SpaceSnapshot | null): M2SpaceHead
 
 // Cross exactly the two witnessed active-M2 SPACE (4,5) records. The baseline
 // must be the other state, the fresh bank must match it byte for byte, and one
-// direct layer-1 report is judged by a full M2 readback. There is no selector
-// frame, no M3 path, and no restoration attempt: a post-send failure only tells
-// the caller to reread M2 before trying again.
+// direct layer-1 report is bracketed by complete DEV_INIT and all three banks.
+// There is no selector, M3 write, or automatic restoration attempt.
 export async function applyOwnedSu68M2SpaceHead(
   hid: LiveHid, baseline: LiveSnapshot, target: M2SpaceHeadTarget, signal: AbortSignal,
 ): Promise<LiveSnapshot> {
@@ -583,34 +600,40 @@ export async function applyOwnedSu68M2SpaceHead(
   if (original.rtHead === target) {
     throw new Error('The M2 SPACE (4,5) record already has the requested head; no report was sent.');
   }
-  const record: MagneticRecord = { ...original, rtHead: target };
-  encodeJ2w68KeyEdit(1, record); // Validate the exact layer-1 preimage before any device access.
   const device = boundDevice(baseline);
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(25_000)]);
   let attempted = false;
 
   try {
     const snapshot = await withOwnedSu68Device(hid, deadline, device, async (opened, session) => {
-      const fresh = await readJ2w68M1OnOpenHidDevice(opened, session, { bank: 2 });
+      const before = await readJ2w68MagneticStateOnOpenHidDevice(opened, session);
+      const fresh = before.banks[1].rawBank;
+      const space = decodeJ2w68BankBytes(fresh)[4 * 15 + 5];
       // The raw bank is authoritative; the opaque CRC is allowed to differ.
-      if (m2SpaceHeadTarget(fresh) !== target || !sameBytes(fresh.rawBank, baseline.rawBank)) {
+      if (before.configuration[2] > 2 || before.configuration[11] !== 1 ||
+          !sameBytes(fresh, baseline.rawBank) || !isM2SpaceHeadRecord(space) || space.rtHead === target) {
         throw new Error('Device state changed. Read a fresh snapshot before applying.');
       }
-      const expectedBytes = fresh.rawBank.slice();
-      const at = (4 * 15 + 5) * 14;
+      const expectedBytes = fresh.slice();
+      const at = (4 * 15 + 5) * j2w68MagneticRecordBytes;
       new DataView(expectedBytes.buffer).setUint16(at + 2, target, true);
-      await writeJ2w68KeyOnOpenHidDevice(opened, record, session, () => { attempted = true; }, 1);
-      const verified = await readJ2w68M1OnOpenHidDevice(opened, session, { bank: 2 });
-      if (verified.activeMagneticLayer !== 1 || !sameBytes(verified.rawBank, expectedBytes)) {
-        throw new Error('The M2 SPACE record did not read back exactly, or another record changed.');
+      await writeJ2w68KeyOnOpenHidDevice(opened, { ...space, rtHead: target }, session, () => { attempted = true; }, 1);
+      const after = await readJ2w68MagneticStateOnOpenHidDevice(opened, session);
+      const { crc, rawBank } = after.banks[1];
+      if (!sameBytes(rawBank, expectedBytes)) throw new Error('The M2 bank did not read back exactly.');
+      if (!sameBytes(after.configuration, before.configuration)) throw new Error('DEV_INIT changed during the M2 edit.');
+      for (const index of [0, 2]) {
+        if (!sameBytes(after.banks[index].rawBank, before.banks[index].rawBank)) {
+          throw new Error(`Non-target magnetic bank M${index + 1} changed during the M2 edit.`);
+        }
       }
-      return verified;
+      return { bank: 2 as const, crc, rawBank, activeMagneticLayer: after.configuration[11], records: decodeJ2w68BankBytes(rawBank) };
     });
     snapshotDevices.set(snapshot, device);
     return snapshot;
   } catch (failure) {
     if (!attempted) throw failure;
-    throw new Error('M2 state may have changed; reread M2 before another attempt', { cause: failure });
+    throw new Error('The M2 write was not confirmed; settings may have changed and nothing was restored.', { cause: failure });
   }
 }
 

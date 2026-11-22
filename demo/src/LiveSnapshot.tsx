@@ -40,6 +40,7 @@ type LiveSnapshotProps = {
   lighting: { states: Record<LightingZone, boolean> | null; brightness: BacklightBrightness | null; brightnessTarget: BacklightBrightness | null; note?: string } | null;
   fpsSpeed: { speed: FpsSpeed; target: FpsSpeed; note?: string } | null;
   trace: readonly string[];
+  onActivateMagneticBank: (bank: 1 | 2 | 3) => void;
   onReadInfo: () => void;
   onReadPageCrcs: () => void;
   onReadPage: (selector: number) => void;
@@ -501,7 +502,7 @@ function LiveM2SpaceHead({ status, snapshot, recoveryBaseline, m2SpaceHead, onWr
     <details open>
       <summary>Live M2 Space RT Head (one-field action)</summary>
       <div className="detail-body">
-        <p className="muted">First select M2 in the stock MMPanel and exit it, then read M2 here. This browser action does not select a bank and never writes M3. It accepts only the active layer-1 Space record at row 4, column 5 with RT flag 1, RT press 320, RT release 260, fixed press 180, fixed release 30, and fixed dead 0, and offers only the opposite RT head value (149 ↔ 150).</p>
+        <p className="muted">Activate M2 separately and read an M2 snapshot first. This RT Head action does not select a bank and never writes M3. It accepts only the active layer-1 Space record at row 4, column 5 with RT flag 1, RT press 320, RT release 260, fixed press 180, fixed release 30, and fixed dead 0, and offers only the opposite RT head value (149 ↔ 150).</p>
         {snapshot && snapshot.activeMagneticLayer !== 1 && <p className="status" role="status">M2 Space RT Head requires active magnetic layer 1. This snapshot reports layer {snapshot.activeMagneticLayer}; no action is offered.</p>}
         {snapshot && snapshot.activeMagneticLayer === 1 && target === null && <p className="status" role="status">The exact Space record at row 4, column 5 was not found in this M2 snapshot; no action is offered.</p>}
         {target !== null && <>
@@ -520,7 +521,7 @@ function LiveM2SpaceHead({ status, snapshot, recoveryBaseline, m2SpaceHead, onWr
 
 export function LiveSnapshot({
   status, error, snapshot, recoveryBaseline, batch, m2SpaceHead, restorePosition, bank, setBank, firmware, pageCrcs, page, remap, lighting, fpsSpeed, trace,
-  onRead, onReadInfo, onReadPageCrcs, onReadPage, onReadLightingZones, onWriteRemap, onWriteLight, onWriteFpsSpeed, onWriteLightingZone, onWriteBacklightBrightness, onWriteDks, onWriteMode, onWriteType, onDisconnect, onApply, onApplyMagneticBatch, onWriteM2SpaceHead, onRestore, canRestore,
+  onRead, onActivateMagneticBank, onReadInfo, onReadPageCrcs, onReadPage, onReadLightingZones, onWriteRemap, onWriteLight, onWriteFpsSpeed, onWriteLightingZone, onWriteBacklightBrightness, onWriteDks, onWriteMode, onWriteType, onDisconnect, onApply, onApplyMagneticBatch, onWriteM2SpaceHead, onRestore, canRestore,
 }: LiveSnapshotProps) {
   const titleId = useId();
   const [remapLayer, setRemapLayer] = useState<1 | 2 | 3>(1);
@@ -535,6 +536,8 @@ export function LiveSnapshot({
   const [mediaIndex, setMediaIndex] = useState(2);
   const [selected, setSelected] = useState(positionId(su68Matrix[0]));
   const writingBlocked = status === 'reading' || recoveryBaseline !== null;
+  const activeBank = snapshot?.activeMagneticLayer;
+  const magneticTargets = activeBank === 0 ? [2, 3] as const : activeBank === 1 || activeBank === 2 ? [1] as const : [];
   const brightnessTarget = lighting?.brightnessTarget ?? null;
   const lightingStates = lighting?.states ?? null;
   const lightingZoneEntries = lightingStates === null ? null
@@ -576,6 +579,15 @@ export function LiveSnapshot({
           <button className="quiet" type="button" onClick={onDisconnect}>Disconnect</button>
           {snapshot && <button className="quiet" type="button" disabled={status === 'reading'} onClick={() => downloadSnapshot(snapshot)}>Download snapshot JSON</button>}
         </div>
+        <section aria-label="Magnetic bank activation">
+          <p className="muted">Activate a device bank separately from the read picker. Requires the measured Programming 1, FPS 10000, all zones on at brightness 255, and all three original bank images.</p>
+          <p className="status" role="status">{activeBank === 0 || activeBank === 1 || activeBank === 2
+            ? `Active magnetic bank: M${activeBank + 1}.` : 'Read a live snapshot before activating a bank.'}</p>
+          <div className="button-row">
+            {magneticTargets.map(target => <button key={target} className="quiet" type="button" disabled={writingBlocked}
+              onClick={() => onActivateMagneticBank(target)}>Activate M{target}</button>)}
+          </div>
+        </section>
         <p className="status" role="status">{statusText}</p>
         {snapshot?.bank === 2 && <LiveM2SpaceHead {...{ status, snapshot, recoveryBaseline, m2SpaceHead, onWriteM2SpaceHead }} />}
         {page && <p className="muted">Last page read, 0x{page.selector.toString(16)}: {page.fragments} fragments, {page.bytes} advertised bytes{page.candidateBytes !== null ? `, ${page.candidateBytes} candidate bytes` : ''}, first advertised bytes{" "}
