@@ -1,42 +1,50 @@
 // One generic verified-write transaction for J2W68 settings, plus the explicit
 // save step. Both run on one owned, already-open settings handle:
 //
-//   1. read the fresh complete preimage of every image the write could affect,
-//   2. require the target image to equal the caller's base snapshot,
-//   3. build the frame from that fresh preimage with the j2w68_frames encoders,
-//   4. send it exactly once,
-//   5. drain and classify status frames (advisory: only a plausible class is
-//      required, exact bytes are never matched),
-//   6. re-read every image and compare the target with the exact expected
-//      after-image from j2w68_expect.ts and every other image with its preimage.
+//   1. read DEV_INFO and refuse unless the firmware is exactly 1.5.7,
+//   2. read the fresh complete preimage of every image the write could affect,
+//   3. require the target image to equal the caller's base (the image the UI
+//      shows; for a save, every image the command persists),
+//   4. build the frame from that fresh preimage with the j2w68_frames encoders,
+//   5. send it exactly once,
+//   6. collect status frames for a short window. A receipt is recorded when one
+//      arrives; it is never required and its bytes are never matched. Families
+//      differ on hardware: magnetic writes answer `00 c9…`, KEY writes `00 c1…`,
+//      and DEV, LIGHT_CFG, MB and MC writes get no reply frame at all. A frame of
+//      a class the family never produces makes the result unconfirmed,
+//   7. re-read every image. The readback decides: the target must equal the exact
+//      expected after-image from j2w68_expect.ts and every other image its preimage.
 //
 // Any difference after the send yields "unconfirmed": nothing is retried and
 // nothing is rolled back; the caller must tell the user to re-read. Errors
-// thrown before the send (stale base, invalid or unmeasured request) mean that
-// no settings frame was sent.
+// thrown before the send (firmware, stale base, invalid or unmeasured request)
+// mean that no settings frame was sent.
 //
 // Writes change RAM only. They are lost on reconnect or power cycle until the
 // matching save command runs (KEY and MAG CRC per layer or bank, ME CRC, and
 // DRIVER_ED for DEV, LIGHT_CFG, MB, MC and MT). G24_SET saves itself.
 import { decodeJ2w68Input } from './decode_j2w68.ts';
-import { readJ2w68MagneticState, readJ2w68Page, type J2w68Trace, type J2w68Transport } from './read_j2w68.ts';
+import { readJ2w68MagneticState, readJ2w68Page, readJ2w68Version, type J2w68Trace, type J2w68Transport } from './read_j2w68.ts';
 import {
   J2W68_DEV_CFG_FIELDS, J2W68_IMAGE_BYTES, J2W68_LIGHT_CFG_FIELDS, classifyJ2w68Status, j2w68MagRecordOffset,
-  decodeJ2w68KeyRecord, decodeJ2w68ProgrammingPage, requireJ2w68KeyPosition,
+  decodeJ2w68KeyRecord, decodeJ2w68ProgrammingPage, j2w68MbLightOffset, j2w68McLightOffset, requireJ2w68KeyPosition,
   type J2w68DevCfgField, type J2w68LightCfgField, type J2w68Status,
 } from './j2w68_protocol.ts';
 import {
-  encodeJ2w68DevConfig, encodeJ2w68DriverEnd, encodeJ2w68G24Speed, encodeJ2w68KeyDks, encodeJ2w68KeyFn,
-  encodeJ2w68KeyMedia, encodeJ2w68KeyRemap, encodeJ2w68KeyReset, encodeJ2w68KeySave, encodeJ2w68LightConfig,
-  encodeJ2w68MagSave, encodeJ2w68MagSingleSet, encodeJ2w68MbEq, encodeJ2w68MbPreset, encodeJ2w68McMode,
-  encodeJ2w68MixEnterSave, j2w68FrameLogical, type J2w68Frame, type J2w68MbPreset, type J2w68McMode,
+  encodeJ2w68CounterStrafe, encodeJ2w68DevConfig, encodeJ2w68DriverEnd, encodeJ2w68G24Speed, encodeJ2w68KeyDks,
+  encodeJ2w68KeyFn, encodeJ2w68KeyMedia, encodeJ2w68KeyRemap, encodeJ2w68KeyReset, encodeJ2w68KeySave,
+  encodeJ2w68LightConfig, encodeJ2w68MagSave, encodeJ2w68MagSingleSet, encodeJ2w68MbEq, encodeJ2w68MbPreset,
+  encodeJ2w68McMode, encodeJ2w68MixEnterSave, j2w68FrameLogical,
+  type J2w68CounterStrafeMode, type J2w68Frame, type J2w68MbPreset, type J2w68McMode,
 } from './j2w68_frames.ts';
 import {
-  expectJ2w68DevInitAfter, expectJ2w68G24After, expectJ2w68LightConfigAfter, expectJ2w68MagBankAfter,
-  expectJ2w68MixButtomAfter, expectJ2w68MixCircleAfter, expectJ2w68ProgrammingAfter, expectJ2w68TokenAfter,
-  j2w68Crc32,
+  expectJ2w68CounterStrafeAfter, expectJ2w68DevInitAfter, expectJ2w68G24After, expectJ2w68LightConfigAfter,
+  expectJ2w68MagBankAfter, expectJ2w68MixButtomAfter, expectJ2w68MixCircleAfter, expectJ2w68ProgrammingAfter,
+  expectJ2w68TokenAfter, j2w68Crc32,
 } from './j2w68_expect.ts';
-import { j2w68MbLightOffset, j2w68McLightOffset } from './j2w68_protocol.ts';
+
+// The only firmware every verified expectation was measured on.
+export const J2W68_VERIFIED_FIRMWARE = '1.5.7';
 
 // ---------------------------------------------------------------------------
 // Images
@@ -61,10 +69,14 @@ export const J2W68_IMAGE_LENGTHS: Readonly<Record<J2w68ImageKey, number>> = {
   combo: J2W68_IMAGE_BYTES.CBK,
 };
 
+// The five images DRIVER_ED (`08 f2`) persists together.
+export const J2W68_DRIVER_SAVE_KEYS: readonly J2w68ImageKey[] = ['dev', 'light', 'mb', 'mc', 'mt'];
+
 export type J2w68Images = Partial<Record<J2w68ImageKey, Uint8Array>>;
 // LE32 crc_value of each bank as its *_CRC_INIT reply reports it.
 export type J2w68BankTokens = Partial<Record<J2w68BankKey, number>>;
-export type J2w68Scene = { images: J2w68Images; bankTokens: J2w68BankTokens };
+// `firmware` is the DEV_INFO version read on the same handle, when it was read.
+export type J2w68Scene = { images: J2w68Images; bankTokens: J2w68BankTokens; firmware?: string };
 
 const isBankKey = (key: J2w68ImageKey): key is J2w68BankKey => (J2W68_BANK_KEYS as readonly string[]).includes(key);
 
@@ -89,6 +101,14 @@ export class J2w68StaleError extends Error {
   constructor(message: string) {
     super(`${message} Read the keyboard again; no settings frame was sent.`);
     this.name = 'J2w68StaleError';
+  }
+}
+
+// Thrown before any settings frame when DEV_INFO is not the verified firmware.
+export class J2w68FirmwareError extends Error {
+  constructor(version: string | undefined) {
+    super(`Writes and saves are verified only on firmware ${J2W68_VERIFIED_FIRMWARE}; this keyboard reports ${version ?? 'no version'}. No settings frame was sent.`);
+    this.name = 'J2w68FirmwareError';
   }
 }
 
@@ -213,10 +233,12 @@ const randomTail = () => crypto.getRandomValues(new Uint8Array(19));
 
 export async function readJ2w68Scene(
   channel: J2w68Channel, keys: readonly J2w68ImageKey[], { signal, trace }: ReadOptions, late: StatusRecord[] = [],
+  { firmware = false }: { firmware?: boolean } = {},
 ): Promise<J2w68Scene> {
   const transport = readerTransport(channel, late, trace);
-  const images: J2w68Images = {};
-  const bankTokens: J2w68BankTokens = {};
+  const scene: J2w68Scene = { images: {}, bankTokens: {} };
+  if (firmware) scene.firmware = await readJ2w68Version(transport, { signal, trace });
+  const { images, bankTokens } = scene;
   if (keys.some(isBankKey)) {
     // The stock walk reads the startup prefix (including DEV_INIT) and all three banks with their tokens.
     const state = await readJ2w68MagneticState(transport, { signal, trace, randomTail, bank: 3 });
@@ -236,7 +258,15 @@ export async function readJ2w68Scene(
     }
     images[key] = Uint8Array.from(bytes);
   }
-  return { images, bankTokens };
+  return scene;
+}
+
+// The pre-read of a write or save: DEV_INFO first, then the images.
+async function preRead(channel: J2w68Channel, keys: readonly J2w68ImageKey[], options: ReadOptions) {
+  await flushPending(channel, options.signal, options.trace);
+  const scene = await readJ2w68Scene(channel, keys, options, [], { firmware: true });
+  if (scene.firmware !== J2W68_VERIFIED_FIRMWARE) throw new J2w68FirmwareError(scene.firmware);
+  return scene;
 }
 
 // Read-only session over a set of images. Sends only read requests and HAND.
@@ -268,6 +298,12 @@ export const J2W68_DEV_WRITABLE_FIELDS = [
 ] as const satisfies readonly J2w68DevCfgField[];
 export type J2w68DevWritableField = typeof J2W68_DEV_WRITABLE_FIELDS[number];
 
+// LIGHT_CFG fields that are on/off switches: only 0 and 1 are accepted.
+export const J2W68_LIGHT_SWITCH_FIELDS = [
+  'buttomActived', 'topActived', 'enterActived', 'enterUnify', 'circleActived', 'circleSync', 'plateSyncActived',
+  'monitorActived',
+] as const satisfies readonly J2w68LightCfgField[];
+
 type KeyTarget = { layer: 0 | 1 | 2; row: number; col: number };
 type MbFields = Omit<J2w68MbPreset, 'mode'>;
 type McFields = Omit<J2w68McMode, 'mode'>;
@@ -281,6 +317,8 @@ export type J2w68WriteRequest =
   | ({ kind: 'key-dks'; desRow: number; desCol: number; interval: number } & KeyTarget)
   | ({ kind: 'key-fn'; layerNum: 1 | 2 } & KeyTarget)
   | ({ kind: 'key-media'; index: number; data: number } & KeyTarget)
+  // Counter-strafe selector; requires Programming layer 3 active and page 0x13.
+  | { kind: 'counter-strafe'; mode: J2w68CounterStrafeMode }
   | { kind: 'dev'; field: J2w68DevWritableField; value: number }
   | { kind: 'light'; field: J2w68LightCfgField; value: number }
   // Unpatched fields come from the preset's stored record on the fresh page.
@@ -296,8 +334,11 @@ type Plan = {
   family: Family;
   target: J2w68ImageKey;
   reads: readonly J2w68ImageKey[];
-  receipt: J2w68Status['kind'] | null; // the plausible status class, if one is expected
+  receipt: J2w68Status['kind'] | null; // the plausible status class, if the family produces one
+  receiptTimeoutMs?: number; // a family-specific wait for that receipt
   persistence: 'ram' | 'self-saved';
+  // The frame carries fields no readable page reflects (EQ gains): send even
+  // when the expected page equals the preimage.
   alwaysSend: boolean;
   build(scene: J2w68Scene): { frame: J2w68Frame; expected: Uint8Array; matches(actual: Uint8Array): boolean };
 };
@@ -388,6 +429,18 @@ function planJ2w68Write(request: J2w68WriteRequest): Plan {
     }
     case 'key-remap': case 'key-reset': case 'key-dks': case 'key-fn': case 'key-media':
       return keyPlan(request);
+    case 'counter-strafe': {
+      const frame = encodeJ2w68CounterStrafe(request.mode); // validates the mode before any I/O
+      return {
+        // The measured status arrived about two seconds after the frame.
+        family: 'key', target: 'p3', reads: ['dev', 'p3'], receipt: 'key-receipt', receiptTimeoutMs: 6500,
+        persistence: 'ram', alwaysSend: false,
+        build(scene) {
+          requireActiveLayer(scene, 2);
+          return { frame, ...exact(expectJ2w68CounterStrafeAfter(image(scene, 'p3'), frame)) };
+        },
+      };
+    }
     case 'dev': {
       const { field, value } = request;
       if (!(J2W68_DEV_WRITABLE_FIELDS as readonly string[]).includes(field)) {
@@ -399,6 +452,7 @@ function planJ2w68Write(request: J2w68WriteRequest): Plan {
       intIn(field, value, 0, max);
       const reads: J2w68ImageKey[] = field === 'magCfgLayer' ? ['dev', 'm1', 'm2', 'm3'] : ['dev'];
       return {
+        // Hardware: a plain DEV write gets no reply frame.
         family: 'dev', target: 'dev', reads, receipt: null, persistence: 'ram', alwaysSend: false,
         build(scene) {
           const dev = image(scene, 'dev');
@@ -412,7 +466,8 @@ function planJ2w68Write(request: J2w68WriteRequest): Plan {
     case 'light': {
       const index = J2W68_LIGHT_CFG_FIELDS.indexOf(request.field);
       if (index < 0) throw new RangeError('Unknown LIGHT_CFG field');
-      const value = intIn(request.field, request.value, 0, 0xff);
+      const isSwitch = (J2W68_LIGHT_SWITCH_FIELDS as readonly string[]).includes(request.field);
+      const value = intIn(request.field, request.value, 0, isSwitch ? 1 : 0xff);
       return {
         family: 'light', target: 'light', reads: ['light', 'mb'], receipt: null, persistence: 'ram', alwaysSend: false,
         build(scene) {
@@ -503,15 +558,18 @@ export type J2w68TransactionOptions = {
   receiptTimeoutMs?: number;
   // How long to keep collecting status frames after the send or the last frame.
   settleMs?: number;
-  // A scene read on this channel with nothing sent since; replaces the preimage read.
+  // A scene read on this channel (with firmware) and nothing sent since; replaces the pre-read.
   fresh?: J2w68Scene;
 };
 
 export type J2w68WriteResult = {
   // applied: the readback equals the exact expected images (RAM only unless
   //   persistence is 'self-saved'); unchanged: nothing needed to be sent;
-  // unconfirmed: something differed after the send. Re-read before anything else.
-  outcome: 'applied' | 'unchanged' | 'unconfirmed';
+  // sent-unverifiable: the frame was sent once and the readback is unchanged, as
+  //   expected, but no readable field reflects what it carried (EQ gains), so
+  //   nothing confirms it; unconfirmed: something differed after the send.
+  //   Re-read before anything else.
+  outcome: 'applied' | 'unchanged' | 'sent-unverifiable' | 'unconfirmed';
   persistence: 'ram' | 'self-saved' | 'unknown' | null;
   framesSent: number;
   frame: Uint8Array | null; // the logical frame that was (or would have been) sent
@@ -520,11 +578,11 @@ export type J2w68WriteResult = {
   after: J2w68Scene | null;
   expected: Uint8Array;
   statuses: J2w68Status[];
-  receipt: 'plausible' | 'missing' | 'not-expected';
+  receipt: 'present' | 'missing' | 'not-expected';
   problems: string[];
 };
 
-function compareScene(before: J2w68Scene, after: J2w68Scene, target: J2w68ImageKey,
+function compareScene(before: J2w68Scene, after: J2w68Scene, target: J2w68ImageKey | null,
   matches: (actual: Uint8Array) => boolean, targetToken?: { key: J2w68BankKey; token: number }) {
   const problems: string[] = [];
   for (const [key, bytes] of Object.entries(before.images) as [J2w68ImageKey, Uint8Array][]) {
@@ -533,7 +591,7 @@ function compareScene(before: J2w68Scene, after: J2w68Scene, target: J2w68ImageK
     if (key === target) {
       if (!matches(actual)) problems.push(`The ${key} image differs from the exact expected image.`);
     } else if (!sameBytes(actual, bytes)) {
-      problems.push(`The ${key} image changed although the write should not touch it.`);
+      problems.push(`The ${key} image changed although this command should not touch it.`);
     }
   }
   for (const key of J2W68_BANK_KEYS) {
@@ -571,30 +629,33 @@ async function collectStatuses(
 }
 
 function assertBase(scene: J2w68Scene, base: Uint8Array | undefined, key: J2w68ImageKey) {
-  if (!(base instanceof Uint8Array)) throw new RangeError(`A base ${key} image is required.`);
+  if (!(base instanceof Uint8Array)) throw new RangeError(`A shown ${key} image is required as the base.`);
   if (!sameBytes(image(scene, key), base)) throw new J2w68StaleError(`The keyboard's ${key} image no longer matches the image shown.`);
 }
 
 export async function runJ2w68Write(
   channel: J2w68Channel, request: J2w68WriteRequest, base: Uint8Array, options: J2w68TransactionOptions,
 ): Promise<J2w68WriteResult> {
-  const { signal, trace, receiptTimeoutMs = 1000, settleMs = 150 } = options;
+  const { signal, trace, settleMs = 150 } = options;
   const plan = planJ2w68Write(request);
+  const receiptTimeoutMs = plan.receiptTimeoutMs ?? options.receiptTimeoutMs ?? 1000;
   let before: J2w68Scene;
-  if (options.fresh && plan.reads.every(key => options.fresh!.images[key])) {
-    before = options.fresh;
+  const fresh = options.fresh;
+  if (fresh && plan.reads.every(key => fresh.images[key])) {
+    if (fresh.firmware !== J2W68_VERIFIED_FIRMWARE) throw new J2w68FirmwareError(fresh.firmware);
+    before = fresh;
   } else {
-    await flushPending(channel, signal, trace);
-    before = await readJ2w68Scene(channel, plan.reads, { signal, trace });
+    before = await preRead(channel, plan.reads, { signal, trace });
   }
   assertBase(before, base, plan.target);
   const { frame, expected, matches } = plan.build(before);
   const logical = j2w68FrameLogical(frame);
+  const expectsChange = !sameBytes(expected, before.images[plan.target]);
   const result: J2w68WriteResult = {
     outcome: 'unchanged', persistence: null, framesSent: 0, frame: logical, target: plan.target, before, after: null,
     expected, statuses: [], receipt: plan.receipt ? 'missing' : 'not-expected', problems: [],
   };
-  if (!plan.alwaysSend && sameBytes(expected, before.images[plan.target])) return result;
+  if (!plan.alwaysSend && !expectsChange) return result;
   await flushPending(channel, signal, trace);
 
   // From here on the frame may have landed: never throw, never retry.
@@ -609,18 +670,20 @@ export async function runJ2w68Write(
       plan.receipt ? receiptTimeoutMs : settleMs, settleMs, plan.receipt ?? undefined);
     late.push(...drained.statuses);
     if (drained.unknown.length) result.problems.push(`${drained.unknown.length} unrecognized input report(s) followed the write.`);
-    result.after = await readJ2w68Scene(channel, plan.reads, { signal, trace }, late);
+    const readback = await readJ2w68Scene(channel, plan.reads, { signal, trace }, late);
+    // Same handle, same session: the firmware read in the pre-read still applies.
+    result.after = { ...readback, firmware: before.firmware };
   } catch (failure) {
     result.problems.push(`The write or its readback did not complete: ${failure instanceof Error ? failure.message : String(failure)}`);
   }
   result.statuses = late.map(record => record.status);
   const implausible = result.statuses.filter(status => status.kind !== plan.receipt);
   if (implausible.length) result.problems.push(`Unexpected status frame class: ${implausible.map(status => status.kind).join(', ')}.`);
-  if (plan.receipt && result.statuses.some(status => status.kind === plan.receipt)) result.receipt = 'plausible';
+  if (plan.receipt && result.statuses.some(status => status.kind === plan.receipt)) result.receipt = 'present';
   if (result.after) result.problems.push(...compareScene(before, result.after, plan.target, matches));
   if (result.problems.length === 0) {
-    result.outcome = 'applied';
-    result.persistence = plan.persistence === 'self-saved' && result.receipt !== 'plausible' ? 'unknown' : plan.persistence;
+    result.outcome = expectsChange ? 'applied' : 'sent-unverifiable';
+    result.persistence = plan.persistence === 'self-saved' && result.receipt !== 'present' ? 'unknown' : plan.persistence;
   }
   return result;
 }
@@ -632,22 +695,24 @@ export type J2w68SaveRequest =
   | { kind: 'key'; layer: 0 | 1 | 2 }
   | { kind: 'mag'; bank: 0 | 1 | 2 }
   | { kind: 'mix-enter' }
-  // DRIVER_ED: DEV, LIGHT_CFG, MB, MC and MT together.
+  // DRIVER_ED: DEV, LIGHT_CFG, MB, MC and MT together; all five must be shown.
   | { kind: 'driver' };
-
-export const J2W68_DRIVER_SAVE_KEYS: readonly J2w68ImageKey[] = ['dev', 'light', 'mb', 'mc', 'mt'];
 
 export type J2w68SaveOptions = J2w68TransactionOptions & { saveEndTimeoutMs?: number };
 
 export type J2w68SaveResult = {
-  // saved: SAVE_END arrived and the readback is the saved image with the new token;
-  // persistence-unknown: no SAVE_END in time, readback otherwise as expected;
-  // unconfirmed: the readback differed or did not complete. Never resent.
+  // saved: SAVE_END arrived and the readback is the saved image with the new
+  //   token (or unchanged, for DRIVER_ED); persistence-unknown: no SAVE_END,
+  //   readback otherwise as expected; unconfirmed: the readback differed, did
+  //   not complete, or a status frame of another class arrived. Never resent.
   outcome: 'saved' | 'persistence-unknown' | 'unconfirmed';
   framesSent: number;
   frame: Uint8Array;
   token: number | null;
   previousToken: number | null;
+  // The readback cannot tell the save from no save (DRIVER_ED carries no token,
+  // or the new token equals the old one): the result rests on SAVE_END alone.
+  restsOnSaveEnd: boolean;
   saveEnd: boolean;
   before: J2w68Scene;
   after: J2w68Scene | null;
@@ -659,26 +724,27 @@ function tokenOf(page: Uint8Array) {
   return new DataView(page.buffer, page.byteOffset, page.byteLength).getUint32(0, true);
 }
 
+// Token location per family, measured with arbitrary new tokens across a restart
+// (claude-o-persist4, claude-r-restart, claude-s-tokens-*): MAG in the bank's
+// *_CRC_INIT reply, KEY and MixEnter in bytes 0–3 of pages 0x02/0x04/0x13/0x08.
 export async function runJ2w68Save(
   channel: J2w68Channel, request: J2w68SaveRequest, base: J2w68Images, options: J2w68SaveOptions,
 ): Promise<J2w68SaveResult> {
   const { signal, trace, settleMs = 150, saveEndTimeoutMs = 3000 } = options;
   let reads: readonly J2w68ImageKey[];
-  let compared: J2w68ImageKey[];
   let target: J2w68ImageKey | null = null;
   switch (request.kind) {
-    case 'key': target = j2w68ProgrammingKey(intIn('Programming layer', request.layer, 0, 2)); reads = ['dev', target]; compared = [target]; break;
-    case 'mag': target = j2w68BankKey(intIn('magnetic bank', request.bank, 0, 2)); reads = ['dev', 'm1', 'm2', 'm3']; compared = [target]; break;
-    case 'mix-enter': target = 'me'; reads = ['me']; compared = ['me']; break;
-    case 'driver':
-      reads = J2W68_DRIVER_SAVE_KEYS;
-      compared = J2W68_DRIVER_SAVE_KEYS.filter(key => base[key]);
-      if (compared.length === 0) throw new RangeError('Read the device settings or lighting before saving them.');
-      break;
+    case 'key': target = j2w68ProgrammingKey(intIn('Programming layer', request.layer, 0, 2)); reads = ['dev', target]; break;
+    case 'mag': target = j2w68BankKey(intIn('magnetic bank', request.bank, 0, 2)); reads = ['dev', 'm1', 'm2', 'm3']; break;
+    case 'mix-enter': target = 'me'; reads = ['me']; break;
+    case 'driver': reads = J2W68_DRIVER_SAVE_KEYS; break;
     default: throw new RangeError('Unknown J2W68 save request');
   }
-  await flushPending(channel, signal, trace);
-  const before = await readJ2w68Scene(channel, reads, { signal, trace });
+  // Every image the command persists must be shown: the target, or all five for DRIVER_ED.
+  const compared = target ? [target] : J2W68_DRIVER_SAVE_KEYS;
+  const missing = compared.filter(key => !(base[key] instanceof Uint8Array));
+  if (missing.length) throw new RangeError(`Read ${missing.join(', ')} before saving; no save command was sent.`);
+  const before = await preRead(channel, reads, { signal, trace });
   for (const key of compared) assertBase(before, base[key], key);
 
   let frame: J2w68Frame;
@@ -710,7 +776,8 @@ export async function runJ2w68Save(
   await flushPending(channel, signal, trace);
 
   const result: J2w68SaveResult = {
-    outcome: 'unconfirmed', framesSent: 0, frame: j2w68FrameLogical(frame), token, previousToken, saveEnd: false,
+    outcome: 'unconfirmed', framesSent: 0, frame: j2w68FrameLogical(frame), token, previousToken,
+    restsOnSaveEnd: token === null || token === previousToken, saveEnd: false,
     before, after: null, statuses: [], problems: [],
   };
   const late: StatusRecord[] = [];
@@ -721,19 +788,21 @@ export async function runJ2w68Save(
     await channel.send(frame.reportId, frame.data, signal);
     const drained = await collectStatuses(channel, { signal, trace }, saveEndTimeoutMs, settleMs, 'save-end');
     late.push(...drained.statuses);
-    result.saveEnd = drained.seenStop;
     if (drained.unknown.length) result.problems.push(`${drained.unknown.length} unrecognized input report(s) followed the save.`);
-    result.after = await readJ2w68Scene(channel, reads, { signal, trace }, late);
+    const readback = await readJ2w68Scene(channel, reads, { signal, trace }, late);
+    result.after = { ...readback, firmware: before.firmware };
   } catch (failure) {
     result.problems.push(`The save or its readback did not complete: ${failure instanceof Error ? failure.message : String(failure)}`);
   }
   result.statuses = late.map(record => record.status);
-  if (!result.saveEnd && result.statuses.some(status => status.kind === 'save-end')) result.saveEnd = true; // arrived late
+  // A SAVE_END that arrives during the readback still counts.
+  result.saveEnd = result.statuses.some(status => status.kind === 'save-end');
+  const implausible = result.statuses.filter(status => status.kind !== 'save-end');
+  if (implausible.length) result.problems.push(`Unexpected status frame class: ${implausible.map(status => status.kind).join(', ')}.`);
   if (result.after) {
     const matches = (actual: Uint8Array) => sameBytes(actual, expectedTarget!);
     const tokenCheck = request.kind === 'mag' ? { key: target as J2w68BankKey, token: token! } : undefined;
-    result.problems.push(...compareScene(before, result.after, target ?? 'dev',
-      target ? matches : (actual => sameBytes(actual, before.images.dev)), tokenCheck));
+    result.problems.push(...compareScene(before, result.after, target, matches, tokenCheck));
   }
   if (result.problems.length === 0) result.outcome = result.saveEnd ? 'saved' : 'persistence-unknown';
   return result;
@@ -754,24 +823,36 @@ export function runJ2w68SaveOnOpenHidDevice(
   return withJ2w68HidChannel(device, options.signal, channel => runJ2w68Save(channel, request, base, options));
 }
 
-// Several magnetic records of one bank, each its own verified transaction on
-// the same handle. The readback of one write is the fresh preimage of the next.
-// Stops at the first result that is not 'applied' or 'unchanged'.
-export async function runJ2w68MagBatchOnOpenHidDevice(
-  device: J2w68HidDevice, bank: 0 | 1 | 2, edits: readonly { row: number; col: number; patch: Partial<J2w68MagFields> }[],
-  base: Uint8Array, options: J2w68TransactionOptions,
+// Verified writes in order on one handle; each is its own transaction with its
+// own base. The readback of one is the fresh preimage of the next when it covers
+// the next one's images. Stops at the first result that is not 'applied' or
+// 'unchanged'. Results are pushed into `results` as they complete, so a caller
+// keeps them even if the session fails afterwards.
+export async function runJ2w68WritesOnOpenHidDevice(
+  device: J2w68HidDevice, steps: readonly { request: J2w68WriteRequest; base: Uint8Array | ((scene: J2w68Scene | undefined) => Uint8Array) }[],
+  options: J2w68TransactionOptions, results: J2w68WriteResult[] = [],
 ) {
   return withJ2w68HidChannel(device, options.signal, async channel => {
-    const results: J2w68WriteResult[] = [];
-    let current = base;
     let fresh: J2w68Scene | undefined;
-    for (const edit of edits) {
-      const result = await runJ2w68Write(channel, { kind: 'mag', bank, ...edit }, current, { ...options, fresh });
+    for (const { request, base } of steps) {
+      const result = await runJ2w68Write(channel, request, typeof base === 'function' ? base(fresh) : base, { ...options, fresh });
       results.push(result);
-      if (result.outcome === 'unconfirmed') break;
-      fresh = result.after ?? result.before;
-      current = fresh.images[j2w68BankKey(bank)]!;
+      if (result.outcome !== 'applied' && result.outcome !== 'unchanged') break;
+      const scene = result.after ?? result.before;
+      fresh = fresh ? { ...scene, images: { ...fresh.images, ...scene.images }, bankTokens: { ...fresh.bankTokens, ...scene.bankTokens } } : scene;
     }
     return results;
   });
+}
+
+// Several magnetic records of one bank, each its own verified transaction.
+export function runJ2w68MagBatchOnOpenHidDevice(
+  device: J2w68HidDevice, bank: 0 | 1 | 2, edits: readonly { row: number; col: number; patch: Partial<J2w68MagFields> }[],
+  base: Uint8Array, options: J2w68TransactionOptions, results: J2w68WriteResult[] = [],
+) {
+  const key = j2w68BankKey(bank);
+  return runJ2w68WritesOnOpenHidDevice(device, edits.map((edit, i) => ({
+    request: { kind: 'mag', bank, ...edit } as J2w68WriteRequest,
+    base: i === 0 ? base : (scene: J2w68Scene | undefined) => scene!.images[key]!,
+  })), options, results);
 }

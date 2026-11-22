@@ -4,7 +4,7 @@ import { bases, cases, programmingTokens } from './fixtures/j2w68-hardware.mjs';
 import { createFakeSu68 } from './fixtures/fake-su68-hid.mjs';
 import { j2w68Crc32 } from '../tools/j2w68_expect.ts';
 import {
-  J2w68StaleError, readJ2w68ImagesOnOpenHidDevice, runJ2w68MagBatchOnOpenHidDevice, runJ2w68SaveOnOpenHidDevice,
+  J2w68FirmwareError, J2w68StaleError, readJ2w68ImagesOnOpenHidDevice, runJ2w68MagBatchOnOpenHidDevice, runJ2w68SaveOnOpenHidDevice,
   runJ2w68WriteOnOpenHidDevice,
 } from '../tools/j2w68_transaction.ts';
 
@@ -77,7 +77,7 @@ test('magnetic: an M3 record is written from active M1 and verified against all 
   assert.equal(result.framesSent, 1);
   assert.equal(hex(result.frame), c.frames[0]);
   assert.deepEqual(fake.log.writes, c.frames);
-  assert.equal(result.receipt, 'plausible');
+  assert.equal(result.receipt, 'present');
   assert.deepEqual(result.statuses.map(s => s.kind), ['mag-receipt']);
   assert.deepEqual(fake.pages[0x1b], withPatch(bases.magBank, c.afterPatch));
   assert.deepEqual(result.after.images.m3, withPatch(bases.magBank, c.afterPatch));
@@ -224,8 +224,21 @@ test('MB EQ is always sent and verified only on its readable configuration bytes
   const result = await write(fake, {
     kind: 'mb-eq', mode: 2, backMode: 5, backSpeed: 0x01f4, specStyle: 1, mainGain: 0x47, specGains: [1, 2, 3, 4, 5, 6],
   }, unhex(bases.mb));
-  assert.equal(result.outcome, 'applied');
+  assert.equal(result.outcome, 'applied', 'the switch to EQ is readable on page 0x06[0]');
   assert.equal(hex(result.frame), byName('mb eq distinctive gains').frames[0]);
+});
+
+test('MB EQ with no readable change is "sent, not verifiable", never applied', async () => {
+  // EQ already active with the same configuration: only the unreadable gains differ.
+  const page = withPatch(bases.mb, [[0, 1]]);
+  const fake = await device({ 0x06: page }, { onWrite: fixtureWrites(['mb eq default gains']) });
+  const result = await write(fake, {
+    kind: 'mb-eq', mode: 2, backMode: 5, backSpeed: 0x01f4, specStyle: 1, mainGain: 0x46, specGains: [0, 0, 0, 0, 0, 0],
+  }, page);
+  assert.equal(result.outcome, 'sent-unverifiable');
+  assert.equal(result.framesSent, 1);
+  assert.equal(hex(result.frame), byName('mb eq default gains').frames[0]);
+  assert.deepEqual(result.after.images.mb, page);
 });
 
 test('MC: a measured MixCircle mode is verified on page 0x09', async () => {
@@ -318,13 +331,31 @@ test('save: Programming save requires the active layer and writes the new token 
   assert.equal(fake.log.writes.length, 1);
 });
 
-test('save: DRIVER_ED saves the DEV and lighting group and requires them unchanged', async () => {
+const driverBase = () => ({
+  dev: unhex(bases.devInit), light: unhex(bases.lightCfg), mb: unhex(bases.mb), mc: unhex(mcPage), mt: new Uint8Array(750),
+});
+
+test('save: DRIVER_ED saves the DEV and lighting group and requires all five shown images unchanged', async () => {
   const fake = await device();
-  const result = await save(fake, { kind: 'driver' }, { dev: unhex(bases.devInit), light: unhex(bases.lightCfg), mb: unhex(bases.mb) });
+  const result = await save(fake, { kind: 'driver' }, driverBase());
   assert.equal(result.outcome, 'saved');
+  assert.equal(result.restsOnSaveEnd, true, '08 f2 carries no token');
   assert.equal(hex(result.frame), pad('08f2'));
   assert.deepEqual(Object.keys(result.after.images).sort(), ['dev', 'light', 'mb', 'mc', 'mt']);
-  await assert.rejects(save(fake, { kind: 'driver' }, {}), RangeError);
+  assert.equal(fake.log.writes.length, 1);
+});
+
+test('save: DRIVER_ED refuses a partial base and a stale MT page before any frame', async () => {
+  const fake = await device();
+  for (const missing of ['dev', 'light', 'mb', 'mc', 'mt']) {
+    const base = driverBase();
+    delete base[missing];
+    await assert.rejects(save(fake, { kind: 'driver' }, base), new RegExp(`Read ${missing}`));
+  }
+  const stale = driverBase();
+  stale.mt[100] = 1;
+  await assert.rejects(save(fake, { kind: 'driver' }, stale), /mt image no longer matches/);
+  assert.deepEqual(fake.log.writes, []);
 });
 
 test('save: a missing SAVE_END is "persistence unknown" and the save is never resent', async () => {
@@ -380,3 +411,173 @@ test('the read-only session sends only read requests and HAND', async () => {
   assert.deepEqual(scene.images.mc, unhex(mcPage));
   assert.equal(scene.bankTokens.m1, 0xdac516f4);
 });
+
+test('firmware gate: anything but 1.5.7 refuses writes and saves with zero frames sent', async () => {
+  for (const firmware of [[1, 5, 6], [1, 5, 8], [2, 0, 0]]) {
+    const fake = createFakeSu68({ firmware, pages: { 0x01: bases.devInit, 0x19: bases.magBank, 0x1a: bases.magBank, 0x1b: bases.magBank } });
+    await fake.device.open();
+    await assert.rejects(write(fake, { kind: 'dev', field: 'isWinLock', value: 1 }, unhex(bases.devInit)), J2w68FirmwareError);
+    await assert.rejects(write(fake, { kind: 'mag', bank: 0, row: 0, col: 0, patch: { fixDownValue: 1 } }, unhex(bases.magBank)), /firmware 1\.5\.7/);
+    await assert.rejects(save(fake, { kind: 'mag', bank: 0 }, { m1: unhex(bases.magBank) }), J2w68FirmwareError);
+    assert.deepEqual(fake.log.writes, []);
+    assert.equal(fake.log.versionReads, 3);
+  }
+});
+
+test('receipts are optional: an omitted magnetic receipt is recorded as missing and the readback still decides', async () => {
+  const fake = await device({}, { omitReceipts: true });
+  const result = await write(fake, { kind: 'mag', bank: 2, row: 4, col: 5, patch: { fixDownValue: 190 } }, unhex(bases.magBank));
+  assert.equal(result.outcome, 'applied');
+  assert.equal(result.receipt, 'missing');
+});
+
+test('stale base and collateral changes for MB, MC and DEV writes', async () => {
+  const cases = [
+    { request: { kind: 'mb', mode: 2, patch: { r: 1 } }, base: bases.mb, other: [0x11, 0] },
+    { request: { kind: 'mc', mode: 7, patch: { r: 1 } }, base: mcPage, other: [0x11, 0] },
+    { request: { kind: 'dev', field: 'isFnAltSwap', value: 1 }, base: bases.devInit, other: [0x01, 13] },
+  ];
+  for (const { request, base, other } of cases) {
+    const stale = await device();
+    const changed = withPatch(base, [[3, unhex(base)[3] ^ 1]]);
+    await assert.rejects(write(stale, request, changed), J2w68StaleError, request.kind);
+    assert.deepEqual(stale.log.writes, [], request.kind);
+
+    const collateral = await device({}, {
+      onWrite(logical, f) {
+        // Apply the stored fields, then disturb one byte the write must not touch.
+        if (logical[1] === 0x05) f.pages[0x06].set(logical.subarray(9, 12), 8 + 3);
+        if (logical[1] === 0x0b) { f.pages[0x09][0] = logical[3]; f.pages[0x09].set(logical.subarray(9, 12), 2 + 8 * 6 + 1); }
+        if (logical[1] === 0x02) f.pages[0x01].set(logical.subarray(2, 15), 0);
+        f.pages[other[0]][other[1]] ^= 1;
+        return [];
+      },
+    });
+    const result = await write(collateral, request, unhex(base));
+    assert.equal(result.outcome, 'unconfirmed', request.kind);
+    assert.equal(result.framesSent, 1);
+    assert.equal(collateral.log.writes.length, 1);
+  }
+});
+
+test('G24 without SAVE_END is applied with persistence unknown', async () => {
+  const fake = await device({}, { onWrite: (logical, f) => { f.pages[0x0f][0] = logical[2]; return []; } });
+  const result = await write(fake, { kind: 'g24', speed: 4 }, unhex(bases.g24));
+  assert.equal(result.outcome, 'applied');
+  assert.equal(result.persistence, 'unknown');
+  assert.equal(result.receipt, 'missing');
+});
+
+test('save: hardware SAVE_END delays are waited for, and a SAVE_END during the readback still counts', async () => {
+  const fake = await device({}, { hardwareTimings: true });
+  const timed = await save(fake, { kind: 'mag', bank: 0 }, { m1: unhex(bases.magBank) }, { saveEndTimeoutMs: 3000 });
+  assert.equal(timed.outcome, 'saved');
+  assert.deepEqual(timed.statuses.map(s => s.kind), ['save-end']);
+
+  // No reply within the window; SAVE_END lands while the readback bank walk runs.
+  let saved = false;
+  let injected = false;
+  const late = await device({}, {
+    onWrite(logical, f) {
+      if (logical[1] !== 0xc9) return undefined;
+      f.bankTokens[0] = new DataView(logical.buffer).getUint32(3, true);
+      saved = true;
+      return [];
+    },
+    onRequest(logical, f) {
+      if (saved && !injected && logical[0] === 0x08 && logical[1] === 0 && logical[2] === 0x0f) {
+        injected = true;
+        f.emit(f.saveEnd());
+      }
+    },
+  });
+  const result = await save(late, { kind: 'mag', bank: 0 }, { m1: unhex(bases.magBank) }, { saveEndTimeoutMs: 5 });
+  assert.equal(result.outcome, 'saved');
+  assert.equal(result.saveEnd, true);
+  assert.equal(late.log.writes.length, 1);
+});
+
+test('save: KEY saves on layers 1 and 3 with the matching layer byte and hardware timing', async () => {
+  for (const [layer, key, selector, id] of [[0, 'p1', 0x02, '08c100'], [2, 'p3', 0x13, '08c802']]) {
+    const fake = await device({ dev: devWith(2, layer) }, { hardwareTimings: true });
+    const page = Uint8Array.from(fake.pages[selector]);
+    const result = await save(fake, { kind: 'key', layer }, { [key]: page }, { saveEndTimeoutMs: 3000 });
+    const token = j2w68Crc32(page.subarray(4));
+    assert.equal(result.outcome, 'saved', key);
+    assert.equal(hex(result.frame).slice(0, 6), id);
+    assert.equal(new DataView(fake.pages[selector].buffer).getUint32(0, true), token);
+    assert.equal(result.restsOnSaveEnd, false);
+  }
+});
+
+test('save: MixEnter writes the new token into page 0x08 bytes 0-3 (claude-s-tokens set-me)', async () => {
+  const me = new Uint8Array(612);
+  me.set(unhex('c16f02ef'), 0);
+  me[20] = 7;
+  const fake = await device({ 0x08: me }, { hardwareTimings: true });
+  const result = await save(fake, { kind: 'mix-enter' }, { me }, { saveEndTimeoutMs: 3000 });
+  const token = j2w68Crc32(me.subarray(4));
+  assert.equal(result.outcome, 'saved');
+  assert.equal(result.previousToken, 0xef026fc1);
+  const le = Buffer.alloc(4);
+  le.writeUInt32LE(token);
+  assert.equal(hex(result.frame), pad('08c500' + le.toString('hex')));
+  assert.deepEqual(result.after.images.me.subarray(4), me.subarray(4));
+});
+
+test('save: an unexpected status class is not confirmed; an unchanged token rests on SAVE_END alone', async () => {
+  const odd = await device({}, {
+    onWrite(logical, f) {
+      if (logical[1] !== 0xc9) return undefined;
+      f.bankTokens[0] = new DataView(logical.buffer).getUint32(3, true);
+      return [f.status([1, 0xc9], [12, 0xff]), f.saveEnd()];
+    },
+  });
+  const a = await save(odd, { kind: 'mag', bank: 0 }, { m1: unhex(bases.magBank) });
+  assert.equal(a.outcome, 'unconfirmed');
+  assert.match(a.problems.join(' '), /Unexpected status frame class: mag-receipt/);
+
+  const bank = unhex(bases.magBank);
+  const same = createFakeSu68({ pages: { 0x01: bases.devInit, 0x19: bases.magBank, 0x1a: bases.magBank, 0x1b: bases.magBank },
+    bankTokens: [j2w68Crc32(bank), 2, 3] });
+  await same.device.open();
+  const b = await save(same, { kind: 'mag', bank: 0 }, { m1: bank });
+  assert.equal(b.outcome, 'saved');
+  assert.equal(b.token, b.previousToken);
+  assert.equal(b.restsOnSaveEnd, true);
+});
+
+test('counter-strafe: a verified KEY transaction on page 0x13 with layer 3 active', async () => {
+  const fake = await device({ dev: devWith(2, 2) });
+  const page = Uint8Array.from(fake.pages[0x13]);
+  const snap = await write(fake, { kind: 'counter-strafe', mode: 'snap' }, page);
+  assert.equal(snap.outcome, 'applied');
+  assert.equal(hex(snap.frame), pad('08030b'));
+  assert.deepEqual(diffOffsets(page, snap.after.images.p3), [1992, 2120]);
+  const off = await write(fake, { kind: 'counter-strafe', mode: 'off' }, snap.after.images.p3);
+  assert.equal(off.outcome, 'applied');
+  assert.deepEqual(off.after.images.p3, page);
+  // Layer 1 active: refused before sending.
+  const other = await device();
+  await assert.rejects(write(other, { kind: 'counter-strafe', mode: 'wasdDks' }, Uint8Array.from(other.pages[0x13])), J2w68StaleError);
+  await assert.rejects(write(other, { kind: 'counter-strafe', mode: 'bogus' }, page), RangeError);
+  assert.deepEqual(other.log.writes, []);
+});
+
+test('cancellation inside the send window ends as not confirmed, with one frame sent', async () => {
+  const fake = await device({}, { sendDelayMs: logical => (logical[1] === 0x02 ? 200 : 0) });
+  const controller = new AbortController();
+  setTimeout(() => controller.abort(new Error('cancelled')), 50);
+  const result = await runJ2w68WriteOnOpenHidDevice(fake.device, { kind: 'dev', field: 'isWinLock', value: 1 },
+    unhex(bases.devInit), { signal: controller.signal, ...fast });
+  assert.equal(result.outcome, 'unconfirmed');
+  assert.equal(result.framesSent, 1);
+  assert.equal(result.after, null);
+  assert.match(result.problems.join(' '), /did not complete: cancelled/);
+});
+
+function diffOffsets(a, b) {
+  const out = [];
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) out.push(i);
+  return out;
+}

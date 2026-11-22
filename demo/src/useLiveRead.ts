@@ -203,6 +203,10 @@ export function useLiveRead() {
           return;
         }
         if (result.after) adoptScene(result.after);
+        if (result.outcome === 'sent-unverifiable') {
+          setWriteNote({ tone: 'alert', text: `${label}: sent once, but no readable field can confirm it. The readback is unchanged as expected; EQ gains cannot be read back or restored. ${ramOnlyNote}` });
+          return;
+        }
         setWriteNote({ tone: 'status', text: result.persistence === 'self-saved'
           ? `${label}: applied and verified. G24_SET is self-saving: the keyboard saved it itself.`
           : result.persistence === 'unknown'

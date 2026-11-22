@@ -3,6 +3,11 @@
 // shapes, paced by HAND, and applies settings frames through a small model of
 // the measured firmware behaviour (or a test-supplied `onWrite`).
 //
+// Options: onWrite(logical, api) → status frames or undefined for the model;
+// omitReceipts drops every non-SAVE_END reply; hardwareTimings delays SAVE_END
+// by the measured amounts; saveEndDelayMs overrides that delay; sendDelayMs
+// (logical) → ms keeps sendReport pending. init.firmware sets DEV_INFO.
+//
 // The function is self-contained (no imports, no outer references) so browser
 // smoke tests can inject `createFakeSu68.toString()` into a page.
 export function createFakeSu68(init = {}, options = {}) {
@@ -26,7 +31,8 @@ export function createFakeSu68(init = {}, options = {}) {
   }
   const bankTokens = Array.from(init.bankTokens ?? [0x11111111, 0x22222222, 0x33333333]);
   const programmingSelectors = [0x02, 0x04, 0x13];
-  const log = { writes: [], requests: [], hands: 0, statuses: [] };
+  const log = { writes: [], requests: [], hands: 0, statuses: [], versionReads: 0 };
+  const firmware = Array.from(init.firmware ?? [1, 5, 7]);
   let pending = [];
 
   const reports = [{ reportId: 4, items: [{ reportSize: 8, reportCount: 20 }] }];
@@ -45,14 +51,41 @@ export function createFakeSu68(init = {}, options = {}) {
         return;
       }
       if (pending.length) throw new Error('Fake SU68: request before the previous page finished');
+      options.onRequest?.(logical, api);
       if (logical[0] === 0x08 && logical[1] === 0x00) return read(logical[2]);
-      if (logical[0] === 0x10) return emit(Uint8Array.of(0x10, 0, 0, 0, 0, 0, 0, 0, 1, 5, 7, ...new Array(9).fill(0)));
+      if (logical[0] === 0x10) {
+        log.versionReads++;
+        return emit(Uint8Array.of(0x10, 0, 0, 0, 0, 0, 0, 0, ...firmware, ...new Array(9).fill(0)));
+      }
       log.writes.push(toHex(logical));
       let statuses = options.onWrite?.(logical, api);
       if (statuses === undefined) statuses = model(logical);
-      for (const status of statuses) emit(bytesOf(status));
+      if (options.omitReceipts) statuses = statuses.filter(s => bytesOf(s)[1] === 0xfe);
+      for (const status of statuses) {
+        const bytes = bytesOf(status);
+        const delay = replyDelay(logical, bytes);
+        if (delay > 0) setTimeout(() => emit(bytes), delay);
+        else emit(bytes);
+      }
+      const sendDelay = options.sendDelayMs?.(logical) ?? 0;
+      if (sendDelay > 0) await new Promise(resolve => setTimeout(resolve, sendDelay));
     },
   });
+
+  // Measured SAVE_END delays on firmware 1.5.7 (claude-* captures), used when
+  // `hardwareTimings` is set: magnetic ~170 ms, KEY ~615 ms, MixEnter ~340 ms,
+  // DRIVER_ED ~380 ms, G24_SET ~180 ms. Receipts arrive at once.
+  function replyDelay(logical, status) {
+    if (options.saveEndDelayMs !== undefined && status[1] === 0xfe) return options.saveEndDelayMs;
+    if (!options.hardwareTimings || status[1] !== 0xfe) return 0;
+    const command = logical[1];
+    if (command >= 0xc9 && command <= 0xcb) return 170;
+    if ([0xc1, 0xc2, 0xc8].includes(command)) return 615;
+    if (command === 0xc5) return 340;
+    if (command === 0xf2) return 380;
+    if (command === 0x0f) return 180;
+    return 0;
+  }
 
   function emit(logical) {
     const frame = new Uint8Array(20);
@@ -106,6 +139,14 @@ export function createFakeSu68(init = {}, options = {}) {
       return [status([1, 0xc9 + dev()[11]], [12, 0xff])];
     }
     if (command === 0x02) { dev().set(logical.subarray(2, 15), 0); return []; }
+    if (command === 0x03 && [0x09, 0x0a, 0x0b].includes(logical[2])) {
+      // Counter-strafe selectors: key_t.mode of W/A/S/D (or A/D for SNAP) on the active layer.
+      const page = pages[programmingSelectors[dev()[2]]];
+      const value = { 0x09: 4, 0x0a: 0, 0x0b: 5 }[logical[2]];
+      const keys = logical[2] === 0x0b ? [[2, 1], [2, 3]] : [[1, 2], [2, 1], [2, 2], [2, 3]];
+      for (const [row, col] of keys) page[8 + 64 * (row * 15 + col)] = value;
+      return [status([1, [0xc1, 0xc2, 0xc8][dev()[2]]], [8, 0xff], [12, 0xff], [14, 0xff])];
+    }
     if (command === 0x11) { pages[0x11].set(logical.subarray(2, 20), 0); return []; }
     if (command === 0x0f) { pages[0x0f][0] = logical[2]; return [saveEnd()]; }
     if (command === 0xf2) return [saveEnd()];
@@ -119,6 +160,6 @@ export function createFakeSu68(init = {}, options = {}) {
     throw new Error(`Fake SU68 has no model for ${toHex(logical)}`);
   }
 
-  const api = { pages, bankTokens, log, status, saveEnd, device };
+  const api = { pages, bankTokens, log, status, saveEnd, device, emit: frame => emit(bytesOf(frame)) };
   return api;
 }

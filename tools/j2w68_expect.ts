@@ -230,6 +230,37 @@ export function expectJ2w68ProgrammingAfter(
   };
 }
 
+// Counter-strafe on page 0x13 (layer 3 active). WASD DKS and Off set key_t.mode
+// of W (1,2), A (2,1), S (2,2) and D (2,3) to 4 or 0; SNAP sets A and D to 5.
+// Measured only from consistent preimages: W = S in {0, 4} and A = D in {W, 5}.
+const counterStrafeKeys = { w: [1, 2], a: [2, 1], s: [2, 2], d: [2, 3] } as const;
+const modeAt = (row: number, col: number) => j2w68KeyRecordOffset(row, col) + J2W68_KEY_FIELD.mode;
+
+export function readJ2w68CounterStrafe(page: Uint8Array): 'off' | 'wasdDks' | 'snap' | 'mixed' | null {
+  requireImage(page, J2W68_IMAGE_BYTES.PROGRAMMING, 'Programming page');
+  const [w, a, s, d] = (['w', 'a', 's', 'd'] as const).map(key => page[modeAt(counterStrafeKeys[key][0], counterStrafeKeys[key][1])]);
+  if (w !== s || a !== d) return null;
+  if (w === 0 && a === 0) return 'off';
+  if (w === J2W68_KEY_MODE.DKS && a === J2W68_KEY_MODE.DKS) return 'wasdDks';
+  if ((w === 0 || w === J2W68_KEY_MODE.DKS) && a === J2W68_KEY_MODE.SNAP) return w === 0 ? 'snap' : 'mixed';
+  return null;
+}
+
+export function expectJ2w68CounterStrafeAfter(page: Uint8Array, frame: J2w68Frame) {
+  const logical = logicalOf(frame, J2W68_MASTER_CMD.KEY, 'KEY');
+  if (readJ2w68CounterStrafe(page) === null) throw new RangeError('The counter-strafe markers of this page were not measured');
+  const values: Record<number, [number, readonly (readonly [number, number])[]]> = {
+    [J2W68_PROG_CMD.WASD_DKS_SNAP_SET_OFF]: [0, Object.values(counterStrafeKeys)],
+    [J2W68_PROG_CMD.WASD_DKS_SET_ON]: [J2W68_KEY_MODE.DKS, Object.values(counterStrafeKeys)],
+    [J2W68_PROG_CMD.SNAP_TAB_SET_ON]: [J2W68_KEY_MODE.SNAP, [counterStrafeKeys.a, counterStrafeKeys.d]],
+  };
+  const entry = values[logical[2]];
+  if (!entry || logical.subarray(3).some(byte => byte !== 0)) throw new RangeError('Not a measured counter-strafe frame');
+  const after = Uint8Array.from(page);
+  for (const [row, col] of entry[1]) after[modeAt(row, col)] = entry[0];
+  return after;
+}
+
 // KEY_M1/M2/M3_SEQ_INIT block for one record: LE16 intervals, then types,
 // columns, one-based rows, mouse buttons and states, one byte per step each.
 // The page holds the blocks of all macro records in record order. Before a

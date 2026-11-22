@@ -146,6 +146,20 @@ export function encodeJ2w68KeyReset(address: J2w68KeyReset) {
   return settingsFrame(keyFrame(J2W68_PROG_CMD.PROG_SINGE_RESET, address));
 }
 
+// Counter-strafe selectors: the bare KEY frames WASD_DKS_SET_ON (`08 03 09`),
+// WASD_DKS_SNAP_SET_OFF (`08 03 0a`) and SNAP_TAB_SET_ON (`08 03 0b`), measured
+// with Programming layer 3 active (page 0x13); see expectJ2w68CounterStrafeAfter.
+export type J2w68CounterStrafeMode = 'off' | 'wasdDks' | 'snap';
+const counterStrafeCommands: Record<J2w68CounterStrafeMode, number> = {
+  off: J2W68_PROG_CMD.WASD_DKS_SNAP_SET_OFF, wasdDks: J2W68_PROG_CMD.WASD_DKS_SET_ON, snap: J2W68_PROG_CMD.SNAP_TAB_SET_ON,
+};
+
+export function encodeJ2w68CounterStrafe(mode: J2w68CounterStrafeMode) {
+  const command = Object.hasOwn(counterStrafeCommands, mode) ? counterStrafeCommands[mode] : undefined;
+  if (command === undefined) throw new RangeError('Unknown counter-strafe mode');
+  return settingsFrame(Uint8Array.of(J2W68_HEAD.MASTER_PROC, J2W68_MASTER_CMD.KEY, command));
+}
+
 // ---------------------------------------------------------------------------
 // Macro: one KEY header with KEY_MODE = PROG, then one KEY_SEQ pack per step.
 // `allStep` is the page's new total step count including this record's steps.
