@@ -30,6 +30,12 @@ is at the end. Headline results:
 - Six single-MCU sibling images share the SU68's host protocol and are
   XOR-only, so their command dispatchers are now readable. They are evidence by
   analogy, not SU68 firmware.
+- Their key handlers are [read in full](#sibling-key-processing-analogy-only-not-su68-evidence).
+  QC61/QC64/C62 have per-key SNAP (last input) and cancel (neutral) pairs.
+  JW75 and A68, whose 64-byte records match the SU68's, hard-code SNAP to A/D.
+  No sibling has tap-hold, OKS or toggle keys. The section lists candidate
+  SU68 frames, with predictions and risks, and a predicted `all_step`
+  side effect of the counter-strafe selectors.
 
 ## Image inventory
 
@@ -326,10 +332,192 @@ branches. This sibling's `08` dispatcher has no case for `08 0f` (AirRate)
 or for the saves `08 c5`, `08 c8` and `08 cb`, all of which the SU68 accepts
 on hardware. Its save cases cover only the first two banks and layers
 (`c1`/`c2`, `c9`/`ca`). Its feature set is therefore smaller than the
-SU68's. The per-handler semantics (key-mode switch, `DEV` fields,
-SOCD/snap/cancel handling) were **not** analysed here. They are the next step,
-and the `QC61`/`QC64` images (which declare `snap_key_t`/`cancel_key_t`) are
-the better place to look for SOCD-style features.
+SU68's. The `KEY` handler, the key-mode switch and the SNAP/cancel logic are
+analysed in the next section; the `DEV` fields are not.
+
+## Sibling key processing (analogy only, not SU68 evidence)
+
+**Everything in this section was read from sibling firmware, not from the SU68.**
+The SU68 application image is still encrypted. These are the closest readable
+implementations of the same `08 03` protocol. They predict SU68 behaviour by
+analogy only, and nothing here was sent to a keyboard.
+
+Listings were regenerated with each image's own global pointer, taken from its
+startup code (`auipc gp` + `addi`): QC61 `0x20003e18`, QC64 `0x200040f8`,
+C62 `0x20003dc8`, JW75 and A68 `0x20002f08`. The earlier `sib_jw75/jw75-2.lst`
+annotated `gp`-relative accesses with the bridge's `gp` (`0x200008a8`), so its
+RAM annotations are wrong; its code addresses are unaffected. Addresses below
+are listing addresses (file offset + `0x8000`); the code executes at these
+addresses.
+
+### Handlers and layouts
+
+| Image (USB name) | Matrix, `key_t` size, layer stride | Key table (RAM) | `08 03` handler | Sub-command table (entries) | Mode-store table (entries) | Runtime |
+| --- | --- | --- | --- | --- | --- | --- |
+| `qc61-2` (M61Lite+) | 5 × 14, **68 B**, `0x12a0` | `0x20005518` | `0x0b454` | `0x16ec4` (13) | `0x16ef8` (7) | Event loop `0x0d1da`, mode switch at `0x0d2a8`; report filter `0x10736`–`0x1081a` calls SNAP `0x0abdc` and cancel `0x0ac88` |
+| `qc64-2` (M6 Lite+), `c62-2` (M61Lite+) | as QC61 | — | `0x0b4fa`, `0x0b4ba` | `0x16e60`, `0x174a0` (13) | `0x16e94`, `0x174d4` (7) | Jump tables only; runtime not read separately |
+| `jw75-2` (JW68) | 6 × 15, **64 B**, `0x1688` | `0x2000488c` | `0x0b880` | `0x156cc` (12) | `0x156fc` (5) | Per-key mode table `0x157b4` (6) at `0x0d95c`; A/D SNAP filter `0x0fcfc`–`0x0fd6a`; press stamps `0x0fa4c`–`0x0fa6e` |
+| `A68-2` (no product string) | 5 × 15, **64 B**, `0x12c8` (the SU68's 4,808-byte page) | `0x20004634` | `0x0b778` | `0x155a4` (12) | `0x155d4` (5) | Per-key mode table `0x15624`; A/D SNAP filter `0x0fa5e`–`0x0fac8`; press stamps `0x0f7a8`–`0x0f7d0` |
+
+In every image a layer image is `u4 crc, u4 all_step, key_t[rows][cols]`, as on
+the SU68. The QC family's 68-byte `key_t` is the J2W68 record followed by
+`snap_key_t {row, col}` at `+64` and `cancel_key_t {row, col}` at `+66`, which
+matches the QC61/QC64 metadata. JW75 and A68 have the J2W68's 64-byte record
+with no pair fields. A68's import order (68 coordinates at `0x158c8`) is the
+SU68's stock key list except for two positions: `(3,11)` instead of `(3,1)` and
+`(4,6)` instead of `(4,5)`.
+
+### The `08 03` handler (all six images)
+
+Common to all six images:
+
+- **Byte 2 is masked to its low nibble** (`& 0x0f`) before the switch, so
+  `08 03 11` would act as sub-command 1.
+- **Set (including import answers), reset and the bare selectors 9, 10, 11
+  (and 12 in the QC family) store frame bytes 4–5 into the layer's
+  `all_step`.** Only the lock-toggle path and sub-command 5 leave it alone.
+  The active layer comes from the `DEV` `key_layer` byte. `KEY_MEM` (byte 3) is
+  ignored except by sub-command 5.
+- **Receipt.** Sub-commands 1, 2, 9, 10, 11 and 12 end in one two-byte status
+  frame, `00 c1` or `00 c2` depending on the active layer (JW75 `0x0b82c`,
+  QC61 `0x0b40a`). This matches the SU68's `00 c1/c2/c8` KEY receipts.
+
+| Byte 2 (`PROG_CMD`) | QC61/QC64/C62 | JW75/A68 |
+| --- | --- | --- |
+| 1 `PROG_SINGE_SET`, 3 `PROG_ALL_SET` | Same code (below). Sub 3 then counts keys and requests the next one instead of sending the receipt | Same |
+| 2 `PROG_SINGE_RESET` | Record to its default (helper `0x0b2f6`), `all_step` from bytes 4–5, receipt | Same (helper `0x0b738` / `0x0b630`) |
+| 5 `PROG_ALL_DATA_START` | Byte 3 becomes the active key layer. The counter resets, and the device sends `00 03 06 <layer> 00 00 <row> <col>` (template from the `.data` image) for the first key in its table | Same; 81 keys (JW75), 68 keys (A68), 61 (QC61) |
+| 0, 4 `PROG_ALL_RESET`, 6 `PROG_ALL_DATA_GET`, 7 `APPLY_TO_ALL`, 8 | No-op, no reply | No-op, no reply |
+| 9 `WASD_DKS_SET_ON` | W, A, S, D: record to its default, then `mode` 4 | Same |
+| 10 `WASD_DKS_SNAP_SET_OFF` | W, A, S, D: record to its default, `mode` 0 | Same |
+| 11 `SNAP_TAB_SET_ON` | A and D only: record to default, `mode` 5, A `snap = (3,3)`, D `snap = (3,1)` (one-based row) | A and D only: record to default, `mode` 5 (no pair field exists) |
+| 12 `AD_CANCEL_SET_ON` | A and D only: record to default, `mode` 6, A `cancel = (3,3)`, D `cancel = (3,1)` | Outside the table: no-op, no reply |
+
+The `00 03 06 … <row> <col>` request confirms the import layout that
+[MMPanel's receiver](MMPanel_STATIC_ANALYSIS.md#bulk-transfer-j2w68k-j2w68c-and-combo-clear)
+implies. MMPanel answers each request with a subtype-3 record, which the device
+applies like a single set.
+
+**Single set (subs 1 and 3).** The record is addressed by bytes 6 and 7
+(zero-based row and column) on the active layer.
+
+1. If the frame's lock bit (`byte 8 >> 4`) differs from `key_t.locked`, only
+   `locked` changes, followed by the receipt.
+2. Otherwise the firmware resets `media` to `{1, 0}`, `layer_num` to `0xff`,
+   `mod_key_t` to `{0, row+1, col, 0…}` and `dks_key_t` to its default.
+   `all_step` comes from bytes 4–5.
+3. `mode` becomes `byte 8 & 0x0f`, and the mode-store table is indexed by it.
+   Neither family touches the `prog_key_t` count and flags, which matches the
+   SU68 [set-over-macro behaviour](PROTOCOL.md#studio-hardware-rounds). The
+   QC set path also leaves `snap`/`cancel` alone. Only a reset
+   (`0x0b2f6`) returns them to the key itself.
+
+The default DKS pair is the key itself, except W ↔ S and A ↔ D (QC61 helper
+`0x0b294`), as on the SU68.
+
+| Mode | Fields stored (frame byte → record offset) | Images |
+| --- | --- | --- |
+| 0 MOD | 9 → `mod.type` (+8). Type 0: 10, 11 → `key_row`, `key_col` (+9, +10). Type 1: 10 → `ms_button` (+11), 11–12 → `ms_x`, 13–14 → `ms_y`, 15 → `ms_wheel` (+16). Then 16 → `mod.mode` (+17), 17–18 → `mod.interval` (+18) | All |
+| 1 macro | 9–14 → `step`, `is_roll`, `is_combo`, `roll_delay` (+20…+25). Byte 15 (`KEY_CAN_BREAK` in the A68/JW75/QC metadata) is not read | All |
+| 2 media | 9, 10 → `media.index`, `media.data` | All |
+| 3 FN | 9 → `layer_num` | All |
+| 4 DKS | 9 → `dks.type` (+52). Type 0: 10, 11 → `dks.key_row`, `key_col`. Type 1: mouse fields as for MOD at +55…+60. 17–18 → `dks.interval` (+62); with **byte 19 = 1** the interval goes to every record of the active layer instead. QC61 raises an interval below 10 to 10; JW75 stores it unchanged | All |
+| 5 SNAP | QC: 10, 11 → `snap.row`, `snap.col` (+64, +65). JW75/A68: **no case**: the mode byte stays 5, then the handler **returns without a receipt** | All |
+| 6 CANCEL | QC: 10, 11 → `cancel.row`, `cancel.col` (+66, +67) | QC only |
+| ≥ 7 (QC), ≥ 5 (JW75/A68) | Mode byte stored, no further field, **no receipt** | — |
+
+### Runtime behaviour
+
+- **MOD `mod.mode`.** The runtime compares it only with 1: values ≤ 1 are a
+  plain binding, ≥ 2 repeats the key at `mod.interval` (rapid fire, already
+  measured on the SU68). No image has a tap-hold, mod-tap, one-shot (OKS),
+  toggle or focus-key path. No `key_mode_t` value, `mod.mode` test or record
+  field implements one.
+- **DKS (mode 4)** emits the DKS pair, as measured on the SU68.
+- **QC SNAP (mode 5): per-key last-input priority.** Each key gets a 32-bit
+  press-order stamp when it goes down (`0x20007c90[row × 14 + col]`, from a
+  running counter, `0x1024a`–`0x10260`). The report filter calls `0x0abdc` for
+  every held key whose record is mode 5. If that key's stamp is newer than or
+  equal to its `snap` partner's, the filter clears the partner's bit in the
+  outgoing NKRO report. Releasing the newer key restores the older held one.
+  Any pair can be configured through bytes 10–11.
+- **QC CANCEL (mode 6): neutral.** `0x0ac88`: if the `cancel` partner is also
+  held (`0x20008ce0` row bitmaps), the filter clears both keys' bits, so A+D
+  together report neither.
+- **JW75/A68 SNAP: hard-coded to A/D.** The per-key mode table sends mode 5 to
+  the ordinary binding path (`0x0d8c6` → `0x0aff2`), so a mode-5 key types
+  normally. Separately, the filter checks two fixed records and two 8-bit
+  press stamps. When the A record is mode 5 and A's stamp is newer than D's,
+  it clears **report bit 3 (usage D)**. When the D record is mode 5 and D's
+  stamp is newer, it clears **bit 0 (usage A)**. The stamps are the low byte
+  of a global counter (`0x2000285c`), which the scan loop copies when it sees
+  the physical keys `(3,1)`/`(3,3)` (JW75) pressed. The rule acts on the
+  output usages A/D, not on the records' bindings. Each half works alone:
+  mode 5 on A only gives A priority over D, not the reverse. Modes above 5
+  fall outside the per-key table (`bltu 5 < mode → skip`), so such a key sends
+  nothing.
+- **A68 inconsistency.** A68's sub-command 11 writes mode 5 to `(2,1)`/`(2,3)`
+  (layer offsets `0x7c8`/`0x848`). Its filter and press stamps use row 3
+  (`0xb88`/`0xc08`, `row == 3`, columns 1/3), the JW75 positions. As read,
+  stock A68 SNAP would not engage. This was not resolved further.
+
+The SU68 measurements fit the JW75/A68 model. `08 03 0b` changes only the A and
+D mode bytes, with no pair bytes. SNAP reports only the last-pressed of A/D and
+falls back to the other held key. W/S stay as they were. The SU68 page has no
+room for `snap`/`cancel` fields (4,808 bytes = 8 + 75 × 64).
+
+### Metadata versus handlers
+
+| Declared by J2W68 metadata | Stock J2W68 UI sends it | Sibling handler |
+| --- | --- | --- |
+| `key_mode_t.SNAP = 5` as a `KEY_MODE` value | No (only via `08 03 0b`; the import answer has no mode-5 case) | QC: pair set; JW75/A68: mode stored, no receipt |
+| `PROG_ALL_SET = 3` | Only as import answers | Same as single set + next-key request |
+| `PROG_ALL_RESET = 4`, `PROG_ALL_DATA_GET = 6`, `APPLY_TO_ALL = 7` | No (6 is the device's request) | No-op |
+| `KEY_DKS_INTERVAL_TO_ALL` (byte 19) | Yes (DKS "apply to all"); Studio always sends 0 | Interval to every record of the layer |
+| `MODE`/`KEY_HOT_INTERVAL` (16–18) | Yes (rapid fire) | `mod.mode ≥ 2` repeats |
+| Not declared by J2W68: `key_mode_t.CANCEL = 6`, `PROG_CMD 12 AD_CANCEL_SET_ON`, `snap_key_t`, `cancel_key_t`, `KEY_CAN_BREAK` | — | QC only (`KEY_CAN_BREAK` is declared by A68/JW75/QC but read by none) |
+
+### Candidate SU68 frames (predictions by analogy)
+
+Frames are logical (before the report-ID-4 mask), 20 bytes, sent while the
+target Programming layer is active. `S0 S1` is the active page's current
+`all_step` (page bytes 4–5, little-endian). The siblings overwrite `all_step`
+with these bytes, so they must be copied from the preimage. Offsets are full
+page offsets (`8 + 64 × (row × 15 + col)` + field). SU68 positions: W `(1,2)`,
+A `(2,1)` → 1992, S `(2,2)` → 2056, D `(2,3)` → 2120, F `(2,4)` → 2184,
+↑ `(3,13)`, ← `(4,12)` → 4616, ↓ `(4,13)`, → `(4,14)` → 4744. Every candidate
+is RAM-only until a Programming save. Each one starts from default W/A/S/D
+(and target) records. None of them is offered by Studio.
+
+| # | Candidate | Frame | Predicted page change | Expected behaviour | Risk and undo | Confidence |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | One SNAP half on A | `08 03 01 00 S0 S1 02 01 05 00 00 00 00 00 00 00 00 00 00 00` | `[1992]` → `05` only (JW75/A68: A record reset first, so no other byte if it was default) | A pressed after D suppresses D. D pressed after A gives A+D. The same frame on D (`… 02 03 05 …`, `[2120]`) completes SNAP, byte-equal to `08 03 0b` from Off | JW75/A68 send **no receipt** for mode 5: any wait times out and readback decides. Bytes 10–11 stay 0: in a QC-like layout the SNAP pair at `+64/+65` would land on S's `mode`/`locked`. Undo `08 03 02 00 S0 S1 02 01` (and `02 03`), or `08 03 0a` | Page: medium (SU68's `08 03 0b` writes the same bytes). Receipt: low-medium |
+| 2 | Generic-SNAP probe on ←/→ | `08 03 01 00 S0 S1 04 0c 05 00 00 00 …` and `… 04 0e 05 …` | `[4616]`, `[4744]` → `05` | JW75/A68 model: both keys type normally, with no SNAP, because the filter is fixed to A/D usages. Last-input priority on ←/→ would instead show SU68 SNAP to be per-key. The default DKS pair of ←/→ is the opposite key, the only pair source a 64-byte record has | Low. Physical test needed. Undo `08 03 02 00 S0 S1 04 0c` / `04 0e` | Prediction "no SNAP": medium |
+| 3 | Mode 6 (QC cancel) on A | `08 03 01 00 S0 S1 02 01 06 00 03 03 00 00 00 00 00 00 00 00` | JW75/A68: `[1992]` → `06` only. QC-like overflow would also set S `media` `[2058,2059]` → `03 03` (harmless while S is mode 0, so it serves as a detector) | JW75/A68: **A sends nothing** (mode outside the per-key table). QC: A+D neutral | Dead A on that layer until undone. Other keys and the vendor channel are unaffected. No receipt expected. Undo `08 03 02 00 S0 S1 02 01` (and `… 02 02` if S changed) | Dead key: medium. Neutral SOCD on SU68: low |
+| 4 | AD cancel preset | `08 03 0c 00 S0 S1 00 00 00 00 00 00 00 00 00 00 00 00 00 00` | JW75/A68: none (no-op), except possibly `all_step` (keep `S0 S1`). QC-like: `[1992]`, `[2120]` → `06`, plus overflow onto S `[2058,2059]` = `03 03` and F `[2186,2187]` = `03 01` | JW75/A68: nothing. QC: A+D held reports neither | Not in the J2W68 enum. Undo `08 03 0a` and single resets of S/F if changed | No-op: medium. Feature present: low |
+| 5 | DKS interval to all keys | DKS on `(r,c)` with pair `(pr,pc)` (one-based row): `08 03 01 00 S0 S1 r c 04 00 pr pc 00 00 00 00 00 I0 I1 01` | The target's DKS fields, and `dks.interval` (record `+62/+63`) of **all 75 records** of the active page = `I` | Every DKS key on that layer uses the new pulse length | Low; the stock UI sends this byte. QC61 raises values below 10 to 10; JW75/A68 store as sent. Undo: same frame with the old interval (the default is 20), then a single reset of the target | Medium-high |
+| 6 | Modes ≥ 7 | `08 03 01 00 S0 S1 r c 07 …` | Mode byte only | Key sends nothing (as #3) | As #3 | Medium |
+
+**No candidate exists for tap-hold, mod-tap, OKS or toggle keys.** None of the
+six images implements them. The `08 03` handler has no field for them, and the
+runtime has no branch for them.
+
+**A hazard in the existing counter-strafe frames.** In every sibling, the bare
+selectors `08 03 09/0a/0b` copy bytes 4–5 into `all_step`. Stock MMPanel and
+Studio send them with zeros. All SU68 counter-strafe measurements ran on
+layers whose `all_step` was 0, so this is untested. If the SU68 does the same,
+a selector on a layer that holds macro steps would zero that layer's
+`all_step`. Studio's exact-page check would then report the write
+unconfirmed, but RAM would already be changed. Until this is measured,
+refuse counter-strafe when the page's `all_step` is non-zero.
+
+**Safety notes.** None of these frames touches firmware, the bootloader,
+calibration or flash. A Programming save commits the result, and a reboot
+without a save discards it. The two sibling models differ in the receipt and in
+whether bytes past the 64-byte record are written. A test should therefore read
+the complete page before and after a single frame, without retry. It should not
+depend on a receipt for modes ≥ 5. Physical SOCD tests need the operator, under
+[the physical-input procedure](WINDOWS_CAPTURE.md).
 
 ## Answers to the four analysis questions
 
@@ -357,15 +545,20 @@ handle.
 | --- | --- | --- |
 | **NKRO** | **Always advertised** (Confirmed) | Report ID 1 is a 112-bit bitmap (usages `0x04`–`0x73`). No 6KRO collection exists. A host NKRO toggle, if any, would act on the application MCU. |
 | Wired polling rate | **Fixed 8 kHz schedule** (Confirmed for descriptors) | All seven endpoints have `bInterval=1` at high speed, byte-exact and matching the live hub query. No code rewrites the descriptor or re-enumerates on command. |
-| SOCD, tap-hold, OKS, focus keys | **Undetermined for SU68** | Key processing is under the ECB layer. Sibling `QC61`/`QC64` metadata declares snap/cancel key types, which is a lead, not SU68 evidence. |
+| SOCD, tap-hold, OKS, focus keys | **Undetermined for SU68**; siblings read | Key processing is under the ECB layer. In the siblings, QC61/QC64/C62 have per-key SNAP (last input) and cancel (neutral) pairs in 68-byte records. JW75/A68 have A/D-only SNAP. None has tap-hold, OKS or toggle keys. See [sibling key processing](#sibling-key-processing-analogy-only-not-su68-evidence). |
 | `pfm_mode` / `dev_mode` / `trans_mode` / FPS-Enhance | **Undetermined for SU68** | `DEV` handling is under the ECB layer. |
 
-No exact trigger frame can be given for an unexposed SU68 feature.
+No exact trigger frame can be given from SU68 firmware for an unexposed SU68
+feature. The [candidate frames](#candidate-su68-frames-predictions-by-analogy)
+are sibling predictions to be tested.
 
 ### 4. Key-processing mode bytes
 
 **Not recoverable from SU68 firmware**, for the same reason. The host metadata
-values 0–5 stand, unconfirmed against device code.
+values 0–5 stand, unconfirmed against device code. All six siblings implement
+0–4 as the SU68 measurements show. Mode 5 is a per-key SNAP pair in the QC
+family, and an A/D-only SNAP flag in JW75/A68. Mode 6 (cancel) exists only in
+the QC family.
 
 ## Reproduction
 
@@ -389,6 +582,8 @@ locally in WSL, not installed system-wide).
 | `keytest2.py`, `keytest_sm4.py`, `keytest3.py` | `482988c5…`, `7feb11a8…`, `07b4c945…` | Bounded vendor-material key tests |
 | `usbdesc.py`, `hidrd.py` | `65e003d8…`, `1dc2e83b…` | USB and HID descriptor parse |
 | `casetree.py` | `c00e4ed56d1306bf3868b52ba90ac1e36f3c06e1489317ad6f79047c9cd79bdf` | Walk a compare/branch dispatch tree in a listing |
+| `siblst.py` | `2765f8bdbfa601849f9ddacc1426656e42f657f6fd1d2e716ce8993691f8521e` | RV32IMC + XW listing of one image with its own `gp` (`siblst.py <image> <out> <gp>`) |
+| `jumptab.py`, `datainit.py`, `pairs.py` | `d5569a83…`, `693279c6…`, `31af366c…` | Dump a jump table, a `.data` initial value, and a (row, col) table |
 
 Key outputs:
 
@@ -399,7 +594,11 @@ Key outputs:
 - `j2w68-2.exact.bin` and its RISC-V listing `exact/j2w68-2.exact.lst`.
 - `X2/`: unmasked images of every ROM. The `j2w68-1` 4.64 inner image is
   `1e531eaf…`.
-- `sib_jw75/jw75-2.lst`: the sibling's RISC-V listing.
+- `sib_jw75/jw75-2.lst`: the first JW75 listing (wrong `gp` annotations).
+- `sib/{qc61,qc64,c62,jw75,A68}.lst`: listings of the 4.64 `app_*-2.bin.X`
+  images with their own `gp`. Image SHA-256 prefixes are `42814c90` (QC61),
+  `a813a9a6` (QC64), `ab74affd` (C62), `0b7d9aa4` (JW75) and `bb5570af` (A68).
+  The `qc64-22` image (`47c3f9c7`) was not read.
 
 The superseded many-time-pad tools (`tools/mtp.py`, `tools/fixkey.py`) and
 `key_cur.bin` are kept for history only.
@@ -417,4 +616,9 @@ The superseded many-time-pad tools (`tools/mtp.py`, `tools/fixkey.py`) and
 | The inner key is not any vendor-material candidate tested | High for the tested set; says nothing about other keys |
 | Sibling images (A68/JW75/QC61/QC64) share the SU68 host protocol enums | High (metadata) |
 | Sibling dispatcher table describes SU68 behaviour | Low (analogy only; SU68 handles commands the sibling lacks) |
-| SOCD/tap-hold/OKS/focus/`pfm`/`dev`/`trans`/FPS in SU68 firmware | Undetermined |
+| Sibling `08 03` handlers: sub-command table, set/reset semantics, mode-store fields, QC per-key SNAP (last input) and cancel (neutral), JW75/A68 SNAP fixed to A/D usages | High for the sibling images (code read directly) |
+| No sibling implements tap-hold, mod-tap, OKS or toggle keys | High for the six images |
+| SU68 SNAP follows the JW75/A68 model (A/D only, no pair fields) | Medium (fits every SU68 measurement; analogy only) |
+| SU68 `08 03` selectors overwrite `all_step` with bytes 4–5 | Low-medium (true in all six siblings; untested on the SU68) |
+| Candidate frames #1–#6 behave as predicted on the SU68 | Low to medium-high per row (see the candidate table) |
+| SOCD beyond A/D SNAP, tap-hold/OKS/focus, `pfm`/`dev`/`trans`/FPS in SU68 firmware | Undetermined |
