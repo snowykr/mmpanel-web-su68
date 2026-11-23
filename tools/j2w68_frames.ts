@@ -407,6 +407,39 @@ export function encodeJ2w68McModeFromPage(page: Uint8Array, mode: number) {
 }
 
 // ---------------------------------------------------------------------------
+// MT (`08 08 01 <col> <row> <actived> <mode> <a> <r> <g> <b>`): one MixTop record
+// (single set; the all-data start 7 is not encoded). No reply frame. actived is
+// 0, 1 or ff (ff resets both colours). ME (`08 09 01 00 00 <col> <row> <locked>
+// <mode> <follow> <custom> <r> <g> <b>`): one MixEnter record, answered by a
+// `00 c5` receipt. Columns and rows are zero-based; the tables are column-major
+// (record col × 5 + row). Which fields a frame stores is in j2w68_expect.ts.
+// MT and MC/MB are saved by DRIVER_ED, ME by ME_CRC.
+
+export type J2w68MixTopFrame = { row: number; col: number; actived: number; mode: number; a: number; r: number; g: number; b: number };
+
+export function encodeJ2w68MixTop({ row, col, actived, mode, a, r, g, b }: J2w68MixTopFrame) {
+  requireJ2w68KeyPosition(row, col);
+  if (actived !== 0 && actived !== 1 && actived !== 0xff) throw new RangeError('Invalid MixTop actived byte (0, 1 or ff)');
+  const logical = new Uint8Array(20);
+  logical.set([J2W68_HEAD.MASTER_PROC, J2W68_MASTER_CMD.MT, 0x01, col, row, actived, u8('MixTop mode', mode),
+    u8('alpha', a), u8('red', r), u8('green', g), u8('blue', b)]);
+  return settingsFrame(logical);
+}
+
+export type J2w68MixEnterFrame = {
+  row: number; col: number; locked: number; mode: number; follow?: number; custom: number; r: number; g: number; b: number;
+};
+
+export function encodeJ2w68MixEnter({ row, col, locked, mode, follow = 0, custom, r, g, b }: J2w68MixEnterFrame) {
+  requireJ2w68KeyPosition(row, col);
+  const logical = new Uint8Array(20);
+  logical.set([J2W68_HEAD.MASTER_PROC, J2W68_MASTER_CMD.ME, 0x01, 0, 0, col, row, flag('MixEnter locked flag', locked),
+    u8('MixEnter mode', mode), u8('MixEnter follow byte', follow), flag('MixEnter custom RGB flag', custom),
+    u8('red', r), u8('green', g), u8('blue', b)]);
+  return settingsFrame(logical);
+}
+
+// ---------------------------------------------------------------------------
 // CBK (`08 0d`): Combo slot 0–9. Keys use one-based row and zero-based column;
 // unused pairs are sent as ff ff. Each command is answered by SAVE_END after
 // ~170 ms. The physical effect of a combo has not been tested.

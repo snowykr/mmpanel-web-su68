@@ -20,6 +20,8 @@ export const J2W68_MASTER_CMD = {
   KEY: 0x03,
   KEY_SEQ: 0x04,
   MB: 0x05,
+  MT: 0x08,
+  ME: 0x09,
   MC: 0x0b,
   CBK: 0x0d,
   G24_SET: 0x0f,
@@ -510,6 +512,68 @@ export function decodeJ2w68MixCircle(page: Uint8Array) {
 }
 
 // ---------------------------------------------------------------------------
+// MT_INIT (0x07) and ME_INIT (0x08): the per-key lighting tables. Both are
+// COLUMN-MAJOR: record i = col × 5 + row (zero-based), unlike the row-major KEY
+// and MAG tables (claude-k-auxlight, claude-x-auxmap-20261123t073307z).
+//
+// MixTop: 75 × mt_led { actived, mode, mt_light normally, mt_light breath } with
+// mt_light { a, r, g, b }. MixEnter: mix_enter_t { u4 crc, u2 pad, unifyMode,
+// unifyCustomRGB, unifyR/G/B, one unnamed } then 75 × me_key_t { locked, mode,
+// is_follow, pad, is_custom_rgb, r, g, b }. Physically (claude-phys4-*), MixTop is
+// a per-key resting backlight layer and MixEnter a per-key press-reactive effect;
+// both need LIGHT_CFG top_actived / enter_actived on.
+
+export const J2W68_MT_RECORD_BYTES = 10;
+export const J2W68_ME_RECORD_BYTES = 8;
+export const J2W68_ME_HEADER_BYTES = 12;
+
+// MT_MODE_CMD and ME_MODE_CMD (vendor names). MixTop GRADIENT and mode 0 have
+// no measured effect; MixEnter AREA, LAZER and CUSTOM were stored but not seen.
+export const J2W68_MT_MODE = { NORMALLY: 1, BREATH: 2, GRADIENT: 3 } as const;
+export const J2W68_ME_MODE = { SINGLE: 1, AREA: 2, LAZER: 3, RIPPLE: 4, CUSTOM: 5 } as const;
+
+export function j2w68AuxRecordIndex(row: number, col: number) {
+  requireJ2w68KeyPosition(row, col);
+  return col * J2W68_ROWS + row;
+}
+
+export function j2w68MtRecordOffset(row: number, col: number) {
+  return J2W68_MT_RECORD_BYTES * j2w68AuxRecordIndex(row, col);
+}
+
+export function j2w68MeRecordOffset(row: number, col: number) {
+  return J2W68_ME_HEADER_BYTES + J2W68_ME_RECORD_BYTES * j2w68AuxRecordIndex(row, col);
+}
+
+export function decodeJ2w68MixTopRecord(page: Uint8Array, row: number, col: number) {
+  requireImage(page, J2W68_IMAGE_BYTES.MT, 'MT_INIT page');
+  const offset = j2w68MtRecordOffset(row, col);
+  const light = (at: number) => ({ a: page[at], r: page[at + 1], g: page[at + 2], b: page[at + 3] });
+  return {
+    row, col, index: j2w68AuxRecordIndex(row, col), offset,
+    active: page[offset], mode: page[offset + 1], normally: light(offset + 2), breath: light(offset + 6),
+  };
+}
+
+export function decodeJ2w68MixEnterRecord(page: Uint8Array, row: number, col: number) {
+  requireImage(page, J2W68_IMAGE_BYTES.ME, 'ME_INIT page');
+  const offset = j2w68MeRecordOffset(row, col);
+  return {
+    row, col, index: j2w68AuxRecordIndex(row, col), offset,
+    locked: page[offset], mode: page[offset + 1], follow: page[offset + 2], reserved: page[offset + 3],
+    custom: page[offset + 4], r: page[offset + 5], g: page[offset + 6], b: page[offset + 7],
+  };
+}
+
+export function decodeJ2w68MixEnterHeader(page: Uint8Array) {
+  const view = requireImage(page, J2W68_IMAGE_BYTES.ME, 'ME_INIT page');
+  return {
+    tokenValue: view.getUint32(0, true), reserved: [page[4], page[5]], unifyMode: page[6], unifyCustomRgb: page[7],
+    unifyR: page[8], unifyG: page[9], unifyB: page[10], unnamed: page[11],
+  };
+}
+
+// ---------------------------------------------------------------------------
 // CBK_M1_INIT (0x0d): 10 × combo_key_t. Pairs are (one-based row, zero-based
 // column); 0xff 0xff marks an unused pair. Physical combo behaviour is unverified.
 
@@ -558,11 +622,19 @@ export function decodeJ2w68G24Config(page: Uint8Array) {
 // The Fn release's own unsolicited SAVE_END is byte-identical to any other
 // SAVE_END of that session, so it can only be recognised as an extra or
 // unexpected status, never by its bytes.
+//
+// MixEnter receipt  00 c5 <xx> 14 01 ff 01 ff ff 01 18×8 01 00, about 1 ms after an
+// `08 09 01` record frame, byte 2 varying (4c, 55, 57, 5c, 5f, 61, 64); frames
+// with mode 5 got no reply (claude-x-auxmap/-memap-20261123t07*). It is
+// classified by class (byte 1 = ME_CRC id) and its other bytes are kept as
+// `tail` without being matched, so a variant after a Fn release (not captured)
+// is still recognised as this class.
 
 export type J2w68Status =
   | { kind: 'save-end'; keyId: number | null; magId: number | null; hookId: number | null; flags: boolean }
   | { kind: 'key-receipt'; keyId: number; magId: number | null; flags: boolean; tail: number[] }
-  | { kind: 'mag-receipt'; magId: number; flags: boolean; tail: number[] };
+  | { kind: 'mag-receipt'; magId: number; flags: boolean; tail: number[] }
+  | { kind: 'me-receipt'; tail: number[] };
 
 const keyIds: readonly number[] = J2W68_KEY_CRC_IDS;
 const magIds: readonly number[] = J2W68_MAG_CRC_IDS;
@@ -598,6 +670,7 @@ export function classifyJ2w68Status(logical: Uint8Array): J2w68Status | null {
         flag !== logical[12] || (flag !== 0 && flag !== 0xff) || (magId !== 0 && !magIds.includes(magId))) return null;
     return { kind: 'key-receipt', keyId: id, magId: magId || null, flags: flag === 0xff, tail: Array.from(logical.subarray(16)) };
   }
+  if (id === J2W68_MASTER_CMD.ME_CRC) return { kind: 'me-receipt', tail: Array.from(logical.subarray(2)) };
   return null;
 }
 

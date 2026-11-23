@@ -24,6 +24,8 @@
 // delays a reply that carries saved steps. A macro write gets new firmware words
 // sized by its step count unless it fits the record's allocation of this session. init.steps = { [layer]: { [record]: steps } }
 // seeds saved steps (rows one-based). CBK frames are answered by SAVE_END.
+// MixTop (`08 08 01`) and MixEnter (`08 09 01`) record frames follow the
+// column-major rules of claude-x-auxmap/-memap (see mixTop and mixEnter below).
 // stickyFlags starts with the ff flags a Fn release leaves on every later status
 // frame; api.fnRelease() emits the Fn release's SAVE_END and turns them on.
 //
@@ -311,6 +313,35 @@ export function createFakeSu68(init = {}, options = {}) {
     return undefined;
   }
 
+  // Per-key lighting (claude-x-auxmap/-memap-20261123t07*, claude-phys4-*). Both
+  // tables are column-major: record col × 5 + row. MixTop: actived ff resets the
+  // two colours to ff ff 00 ff / 00 ff 00 ff and keeps active and mode; otherwise
+  // active and mode are stored, mode 1 stores normally A,R,G,B, mode 2 breath R,G,B
+  // (not A), mode 0 nothing else. No reply. MixEnter: a frame whose locked equals
+  // the record's stores mode, custom and R,G,B; one that differs stores only
+  // locked; follow is never stored. Answered by 00 c5 … except for mode 5.
+  const meReceipt = () => hex('00c5641401ff01ffff0118181818181818180100');
+  function mixTop(logical) {
+    const [col, row, actived, mode] = logical.subarray(3, 7);
+    if (col > 14 || row > 4) throw new Error(`Fake SU68: MixTop frame outside the matrix ${toHex(logical)}`);
+    const record = pages[0x07].subarray((col * 5 + row) * 10, (col * 5 + row) * 10 + 10);
+    if (actived === 0xff) { record.set([0xff, 0xff, 0x00, 0xff, 0x00, 0xff, 0x00, 0xff], 2); return []; }
+    record[0] = actived;
+    record[1] = mode;
+    if (mode === 1) record.set(logical.subarray(7, 11), 2);
+    if (mode === 2) record.set(logical.subarray(8, 11), 7);
+    return [];
+  }
+  function mixEnter(logical) {
+    const [col, row, locked, mode, , custom] = logical.subarray(5, 11);
+    if (col > 14 || row > 4) throw new Error(`Fake SU68: MixEnter frame outside the matrix ${toHex(logical)}`);
+    const o = 12 + (col * 5 + row) * 8;
+    const record = pages[0x08];
+    if (locked !== record[o]) record[o] = locked;
+    else { record[o + 1] = mode; record[o + 4] = custom; record.set(logical.subarray(11, 14), o + 5); }
+    return mode === 5 ? [] : [meReceipt()];
+  }
+
   // The measured effects, enough for the generic transaction. KEY frames are
   // left to the test (`onWrite`) because their page effects are fixture data.
   function model(logical) {
@@ -344,6 +375,8 @@ export function createFakeSu68(init = {}, options = {}) {
       return [status([1, [0xc1, 0xc2, 0xc8][dev()[2]]], [8, 0xff], [12, 0xff], [14, 0xff])];
     }
     if (command === 0x11) { pages[0x11].set(logical.subarray(2, 20), 0); return []; }
+    if (command === 0x08 && logical[2] === 0x01) return mixTop(logical);
+    if (command === 0x09 && logical[2] === 0x01) return mixEnter(logical);
     if (command === 0x0f) { pages[0x0f][0] = logical[2]; return [saveEnd()]; }
     if (command === 0xf2) return [saveEnd()];
     const token = new DataView(logical.buffer, logical.byteOffset).getUint32(3, true);
@@ -361,6 +394,6 @@ export function createFakeSu68(init = {}, options = {}) {
   // A Fn release on the keyboard: from now on statuses carry the ff flags, and the
   // keyboard sends its own SAVE_END (byte-identical to any other in this session).
   const fnRelease = () => { sticky = true; emit(saveEnd(true)); };
-  const api = { pages, bankTokens, log, status, saveEnd, keyReceipt, steps, dirty, device, fnRelease, emit: frame => emit(bytesOf(frame)) };
+  const api = { pages, bankTokens, log, status, saveEnd, keyReceipt, meReceipt, steps, dirty, device, fnRelease, emit: frame => emit(bytesOf(frame)) };
   return api;
 }

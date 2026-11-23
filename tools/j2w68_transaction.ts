@@ -10,7 +10,8 @@
 //   6. collect status frames for a short window. A receipt is recorded when one
 //      arrives; it is never required and its bytes are never matched. Families
 //      differ on hardware: magnetic writes answer `00 c9…`, KEY writes `00 c1…`,
-//      and DEV, LIGHT_CFG, MB and MC writes get no reply frame at all. A frame of
+//      MixEnter record writes `00 c5…` (not after mode 5), and DEV, LIGHT_CFG,
+//      MB, MC and MixTop writes get no reply frame at all. A frame of
 //      a class the family never produces, or a second status of its class up
 //      to the end of the readback, makes the result unconfirmed: a Fn release's
 //      SAVE_END is byte-identical to a real one and is caught only that way,
@@ -36,7 +37,8 @@
 // Writes change RAM only. They are lost on reconnect or power cycle until the
 // matching save command runs (KEY and MAG CRC per layer or bank, ME CRC, and
 // DRIVER_ED for DEV, LIGHT_CFG, MB, MC and MT). G24_SET and the Combo (CBK)
-// frames save themselves.
+// frames save themselves. A Fn release on the keyboard runs the DRIVER_ED save
+// itself (so it also saves MixTop), but not ME CRC.
 import { decodeJ2w68Input } from './decode_j2w68.ts';
 import {
   readJ2w68MagneticState, readJ2w68Page, readJ2w68SequencePage, readJ2w68Version, type J2w68Trace, type J2w68Transport,
@@ -44,7 +46,8 @@ import {
 import {
   J2W68_COMBO_PAIRS, J2W68_COMBO_SLOTS, J2W68_DEV_CFG_FIELDS, J2W68_IMAGE_BYTES, J2W68_KEY_MODE, J2W68_LIGHT_CFG_FIELDS,
   J2W68_MACRO_INTERVAL_MAX, J2W68_MACRO_MAX_STEPS, J2W68_SEQUENCE_SELECTORS, classifyJ2w68Status, j2w68MagRecordOffset,
-  decodeJ2w68ComboPage, decodeJ2w68KeyRecord, decodeJ2w68ProgrammingPage, isJ2w68MacroOrComboKey, j2w68MbLightOffset,
+  J2W68_ME_MODE, J2W68_MT_MODE, decodeJ2w68ComboPage, decodeJ2w68KeyRecord, decodeJ2w68MixEnterRecord,
+  decodeJ2w68MixTopRecord, decodeJ2w68ProgrammingPage, isJ2w68MacroOrComboKey, isJ2w68StockKey, j2w68MbLightOffset,
   j2w68McLightOffset, requireJ2w68KeyPosition,
   type J2w68DevCfgField, type J2w68LightCfgField, type J2w68Status,
 } from './j2w68_protocol.ts';
@@ -53,13 +56,14 @@ import {
   encodeJ2w68DevConfig, encodeJ2w68DriverEnd, encodeJ2w68G24Speed, encodeJ2w68KeyDks,
   encodeJ2w68KeyFn, encodeJ2w68KeyMedia, encodeJ2w68KeyRemap, encodeJ2w68KeyReset, encodeJ2w68KeySave,
   encodeJ2w68LightConfig, encodeJ2w68Macro, encodeJ2w68MagSave, encodeJ2w68MagSingleSet, encodeJ2w68MbEq, encodeJ2w68MbPreset,
-  encodeJ2w68McMode, encodeJ2w68MixEnterSave, j2w68FrameLogical,
+  encodeJ2w68McMode, encodeJ2w68MixEnter, encodeJ2w68MixEnterSave, encodeJ2w68MixTop, j2w68FrameLogical,
   type J2w68ComboKey, type J2w68CounterStrafeMode, type J2w68Frame, type J2w68MacroStep, type J2w68MbPreset, type J2w68McMode,
 } from './j2w68_frames.ts';
 import {
   expectJ2w68ComboAfter, expectJ2w68CounterStrafeAfter, expectJ2w68DevInitAfter, expectJ2w68G24After,
   expectJ2w68LayerSequence, expectJ2w68LightConfigAfter,
-  expectJ2w68MagBankAfter, expectJ2w68MixButtomAfter, expectJ2w68MixCircleAfter, expectJ2w68ProgrammingAfter,
+  expectJ2w68MagBankAfter, expectJ2w68MixButtomAfter, expectJ2w68MixCircleAfter, expectJ2w68MixEnterAfter,
+  expectJ2w68MixTopAfter, expectJ2w68ProgrammingAfter,
   expectJ2w68TokenAfter, isJ2w68KeyRecordDefault, isJ2w68KeyRecordMacro, j2w68Crc32, type J2w68MacroStepValue,
 } from './j2w68_expect.ts';
 
@@ -360,9 +364,24 @@ export type J2w68WriteRequest =
   // commands 1–5 keys, stock-labelled keys other than Fn, no repeats.
   | { kind: 'combo-trigger'; slot: number; keys: readonly J2w68ComboKey[] }
   | { kind: 'combo-command'; slot: number; keys: readonly J2w68ComboKey[] }
-  | { kind: 'combo-reset'; slot: number };
+  | { kind: 'combo-reset'; slot: number }
+  // One MixTop record (page 0x07) of a stock-labelled key, zero-based row and
+  // column. static: on, mode 1, normally A,R,G,B; breath: mode 2, breath R,G,B
+  // (only on a record that is already on); off: actived 0 with mode 1 and the
+  // stored static colour; reset-colours: actived ff with the record's own mode.
+  | { kind: 'mt-static'; row: number; col: number; a: number; r: number; g: number; b: number }
+  | { kind: 'mt-breath'; row: number; col: number; r: number; g: number; b: number }
+  | { kind: 'mt-off'; row: number; col: number }
+  | { kind: 'mt-reset-colours'; row: number; col: number }
+  // One MixEnter record (page 0x08); unpatched fields come from the fresh record.
+  // A change of `locked` stores nothing else, so it is refused together with an
+  // effect change (mode, custom, r, g, b); the frame then carries the fresh effect.
+  | { kind: 'me'; row: number; col: number; patch: Partial<J2w68MixEnterFields> };
 
-type Family = 'mag' | 'key' | 'dev' | 'light' | 'mb' | 'mc' | 'g24' | 'combo';
+export type J2w68MixEnterFields = { locked: number; mode: number; custom: number; r: number; g: number; b: number };
+export const J2W68_MIX_ENTER_FIELDS: readonly (keyof J2w68MixEnterFields)[] = ['locked', 'mode', 'custom', 'r', 'g', 'b'];
+
+type Family = 'mag' | 'key' | 'dev' | 'light' | 'mb' | 'mc' | 'mt' | 'me' | 'g24' | 'combo';
 
 // KEY receipts usually arrive within 1–2 ms, but a KEY frame that followed
 // sequence-page reads was answered ~1.7 s late (claude-w-limits-save-*). The
@@ -593,8 +612,81 @@ function comboPlan(request: Extract<J2w68WriteRequest, { kind: `combo-${string}`
   };
 }
 
+function auxKey(row: number, col: number) {
+  requireJ2w68KeyPosition(row, col);
+  if (!isJ2w68StockKey(row, col)) throw new RangeError('Per-key lighting is written only on stock-labelled keys');
+}
+
+function mixTopPlan(request: Extract<J2w68WriteRequest, { kind: `mt-${string}` }>): Plan {
+  const { row, col } = request;
+  auxKey(row, col);
+  if (request.kind === 'mt-static') for (const name of ['a', 'r', 'g', 'b'] as const) intIn(`MixTop ${name}`, request[name], 0, 0xff);
+  if (request.kind === 'mt-breath') for (const name of ['r', 'g', 'b'] as const) intIn(`MixTop ${name}`, request[name], 0, 0xff);
+  return {
+    // Hardware: no reply frame to any `08 08 01` frame (claude-x-auxmap, claude-phys4).
+    family: 'mt', target: 'mt', reads: ['mt', 'light'], receipt: null, persistence: 'ram', alwaysSend: false,
+    build(scene) {
+      const page = image(scene, 'mt');
+      const record = decodeJ2w68MixTopRecord(page, row, col);
+      const normally = record.normally;
+      const address = { row, col };
+      let frame: J2w68Frame;
+      switch (request.kind) {
+        case 'mt-static':
+          frame = encodeJ2w68MixTop({ ...address, actived: 1, mode: J2W68_MT_MODE.NORMALLY, a: request.a, r: request.r, g: request.g, b: request.b });
+          break;
+        case 'mt-breath':
+          if (record.active !== 1) throw new RangeError('Breathing was measured only on a key whose MixTop layer is on: set a static colour first');
+          // The breath A byte is not written; send the stored one.
+          frame = encodeJ2w68MixTop({ ...address, actived: 1, mode: J2W68_MT_MODE.BREATH, a: record.breath.a, r: request.r, g: request.g, b: request.b });
+          break;
+        case 'mt-off':
+          frame = encodeJ2w68MixTop({ ...address, actived: 0, mode: J2W68_MT_MODE.NORMALLY, ...normally });
+          break;
+        case 'mt-reset-colours':
+          frame = encodeJ2w68MixTop({ ...address, actived: 0xff, mode: record.mode, ...normally });
+          break;
+      }
+      return { frame, ...exact(expectJ2w68MixTopAfter(page, frame)) };
+    },
+  };
+}
+
+function mixEnterPlan(request: Extract<J2w68WriteRequest, { kind: 'me' }>): Plan {
+  const { row, col, patch } = request;
+  auxKey(row, col);
+  for (const [field, value] of Object.entries(patch ?? {})) {
+    if (!(J2W68_MIX_ENTER_FIELDS as readonly string[]).includes(field)) throw new RangeError(`Unknown MixEnter field ${field}`);
+    if (field === 'mode') intIn('MixEnter mode', value, J2W68_ME_MODE.SINGLE, J2W68_ME_MODE.CUSTOM);
+    else intIn(`MixEnter ${field}`, value, 0, field === 'locked' || field === 'custom' ? 1 : 0xff);
+  }
+  return {
+    // Hardware: `00 c5 …` about 1 ms after the frame, none after mode-5 frames
+    // (claude-x-auxmap, claude-x-memap): optional, at most one.
+    family: 'me', target: 'me', reads: ['me', 'light'], receipt: 'me-receipt', persistence: 'ram', alwaysSend: false,
+    build(scene) {
+      const page = image(scene, 'me');
+      const { locked, mode, custom, r, g, b } = decodeJ2w68MixEnterRecord(page, row, col);
+      const fresh: J2w68MixEnterFields = { locked, mode, custom, r, g, b };
+      const next = { ...fresh, ...patch };
+      const effectChanged = (['mode', 'custom', 'r', 'g', 'b'] as const).some(name => next[name] !== fresh[name]);
+      if (next.locked !== fresh.locked && effectChanged) {
+        throw new RangeError('A MixEnter frame with a different locked flag stores only that flag: change the lock and the effect separately');
+      }
+      // A lock change carries the fresh effect fields; follow is never stored and is sent as 0.
+      const fields = next.locked !== fresh.locked ? { ...fresh, locked: next.locked } : next;
+      const frame = encodeJ2w68MixEnter({ row, col, follow: 0, ...fields });
+      return { frame, ...exact(expectJ2w68MixEnterAfter(page, frame)) };
+    },
+  };
+}
+
 function planJ2w68Write(request: J2w68WriteRequest): Plan {
   switch (request.kind) {
+    case 'mt-static': case 'mt-breath': case 'mt-off': case 'mt-reset-colours':
+      return mixTopPlan(request);
+    case 'me':
+      return mixEnterPlan(request);
     case 'mag': {
       const { bank, row, col, patch } = request;
       intIn('magnetic bank', bank, 0, 2);

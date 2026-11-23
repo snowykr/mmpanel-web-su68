@@ -11,8 +11,9 @@ import {
   J2W68_CBK_CMD, J2W68_COMBO_PAIRS, J2W68_COMBO_RECORD_BYTES, J2W68_DEV_CFG_FIELDS, J2W68_IMAGE_BYTES, J2W68_KEY_FIELD,
   J2W68_KEY_MODE, J2W68_KEY_RECORD_BYTES, J2W68_MACRO_WORD_BYTES, J2W68_MACRO_WORD_COUNT, J2W68_MACRO_WORD_MAX,
   J2W68_MACRO_WORD_MIN, J2W68_MASTER_CMD, J2W68_PROGRAMMING_HEADER_BYTES, J2W68_SEQUENCE_BYTES_PER_STEP,
-  J2W68_MB_LIGHTS, J2W68_MB_MODE, J2W68_MC_LIGHTS, J2W68_PROG_CMD, J2W68_SEQ_CMD, j2w68FactoryKeyRecord,
-  j2w68KeyRecordOffset, j2w68MagRecordOffset, j2w68MbLightOffset, j2w68McLightOffset, type J2w68DevCfgField,
+  J2W68_MB_LIGHTS, J2W68_MB_MODE, J2W68_MC_LIGHTS, J2W68_ME_MODE, J2W68_ME_RECORD_BYTES, J2W68_MT_MODE, J2W68_MT_RECORD_BYTES,
+  J2W68_PROG_CMD, J2W68_SEQ_CMD, j2w68FactoryKeyRecord, j2w68KeyRecordOffset, j2w68MagRecordOffset, j2w68MbLightOffset,
+  j2w68McLightOffset, j2w68MeRecordOffset, j2w68MtRecordOffset, type J2w68DevCfgField,
   type J2w68MbLightName, type J2w68McLightName,
 } from './j2w68_protocol.ts';
 
@@ -475,6 +476,97 @@ export function expectJ2w68MixCircleAfter(page: Uint8Array, frame: J2w68Frame) {
     if (field === 'rgb') after.set(logical.subarray(9, 12), offset + 1);
     if (field === 'speed1') after.set(logical.subarray(4, 6), offset + 4);
   }
+  return after;
+}
+
+// ---------------------------------------------------------------------------
+// MT_INIT (0x07), one `08 08 01` frame (claude-x-auxmap-20261123t073307z, record
+// E; claude-k-auxlight, claude-phys4-20261123t073518z). Record = actived, mode,
+// normally A,R,G,B, breath A,R,G,B; index col × 5 + row. Measured:
+//   actived 1, mode 1: active 1, mode 1, normally A,R,G,B as sent;
+//   actived 0, mode 1: active 0, mode 1 (measured with the stored normally
+//     colour in the frame; other colours are refused);
+//   actived 1, mode 2 on an active record: mode 2, breath R,G,B as sent, the
+//     breath A byte is not written (an inactive record was not measured);
+//   actived 1, mode 0: active 1, mode 0, colours unchanged;
+//   actived ff with the record's own mode: active and mode kept, normally and
+//     breath reset to ff ff 00 ff / 00 ff 00 ff whatever colours the frame carries.
+// Anything else throws. Only the target record changes.
+
+export const J2W68_MT_DEFAULT_NORMALLY = [0xff, 0xff, 0x00, 0xff] as const;
+export const J2W68_MT_DEFAULT_BREATH = [0x00, 0xff, 0x00, 0xff] as const;
+
+export function expectJ2w68MixTopAfter(page: Uint8Array, frame: J2w68Frame) {
+  requireImage(page, J2W68_IMAGE_BYTES.MT, 'MT_INIT page');
+  const logical = logicalOf(frame, J2W68_MASTER_CMD.MT, 'MT');
+  if (logical[2] !== 0x01 || logical.subarray(11).some(byte => byte !== 0)) throw new RangeError('Only the MixTop single-record frame was measured');
+  const [col, row, actived, mode] = logical.subarray(3, 7);
+  const offset = j2w68MtRecordOffset(row, col);
+  const record = page.subarray(offset, offset + J2W68_MT_RECORD_BYTES);
+  if ((record[0] !== 0 && record[0] !== 1) || record[1] > J2W68_MT_MODE.BREATH) {
+    throw new RangeError('This MixTop record holds an unmeasured active or mode value');
+  }
+  const after = Uint8Array.from(page);
+  if (actived === 0xff) {
+    if (mode !== record[1]) throw new RangeError('A MixTop colour reset was measured only with the record\'s own mode');
+    after.set(J2W68_MT_DEFAULT_NORMALLY, offset + 2);
+    after.set(J2W68_MT_DEFAULT_BREATH, offset + 6);
+    return after;
+  }
+  if (actived !== 0 && actived !== 1) throw new RangeError('Unmeasured MixTop actived byte');
+  if (mode === J2W68_MT_MODE.NORMALLY) {
+    if (actived === 0 && !sameBytes(logical.subarray(7, 11), record.subarray(2, 6))) {
+      throw new RangeError('Turning MixTop off was measured only with the stored static colour');
+    }
+    after[offset] = actived;
+    after[offset + 1] = mode;
+    after.set(logical.subarray(7, 11), offset + 2);
+    return after;
+  }
+  if (mode === J2W68_MT_MODE.BREATH) {
+    if (actived !== 1 || record[0] !== 1) throw new RangeError('A MixTop breathing colour was measured only on an active record');
+    after[offset + 1] = mode;
+    after.set(logical.subarray(8, 11), offset + 7);
+    return after;
+  }
+  if (mode === 0 && actived === 1) {
+    after[offset] = 1;
+    after[offset + 1] = 0;
+    return after;
+  }
+  throw new RangeError('This MixTop mode has no measured effect');
+}
+
+// ---------------------------------------------------------------------------
+// ME_INIT (0x08), one `08 09 01` frame (claude-x-memap-20261123t073414z, record
+// E; claude-x-auxmap, claude-k-auxlight). Record = locked, mode, is_follow, pad,
+// custom, R, G, B at 12 + 8 × (col × 5 + row). Measured: when the frame's locked
+// equals the record's, mode (1–5), custom (0/1) and R,G,B are stored as sent;
+// when it differs, only locked changes. The follow byte is never stored.
+
+export function expectJ2w68MixEnterAfter(page: Uint8Array, frame: J2w68Frame) {
+  requireImage(page, J2W68_IMAGE_BYTES.ME, 'ME_INIT page');
+  const logical = logicalOf(frame, J2W68_MASTER_CMD.ME, 'ME');
+  if (logical[2] !== 0x01 || logical[3] !== 0 || logical[4] !== 0 || logical.subarray(14).some(byte => byte !== 0)) {
+    throw new RangeError('Only the MixEnter single-record frame was measured');
+  }
+  const [col, row, locked, mode, , custom] = logical.subarray(5, 11);
+  const offset = j2w68MeRecordOffset(row, col);
+  const record = page.subarray(offset, offset + J2W68_ME_RECORD_BYTES);
+  if (record[0] > 1 || record[1] < J2W68_ME_MODE.SINGLE || record[1] > J2W68_ME_MODE.CUSTOM || record[4] > 1) {
+    throw new RangeError('This MixEnter record holds an unmeasured locked, mode or custom value');
+  }
+  if (locked > 1 || custom > 1 || mode < J2W68_ME_MODE.SINGLE || mode > J2W68_ME_MODE.CUSTOM) {
+    throw new RangeError('Unmeasured MixEnter locked, mode or custom value');
+  }
+  const after = Uint8Array.from(page);
+  if (locked !== record[0]) {
+    after[offset] = locked;
+    return after;
+  }
+  after[offset + 1] = mode;
+  after[offset + 4] = custom;
+  after.set(logical.subarray(11, 14), offset + 5);
   return after;
 }
 
