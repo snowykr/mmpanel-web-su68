@@ -230,9 +230,49 @@ test('MixTop write on A changes column-major record 7 only; Fn is a stock key, u
   assert.equal(fake.log.writes.length, writes);
 });
 
+test('MixTop mode-only controls: mode 0 and gradient (3) are sent with on, mode 4 with the stored on/off state; only those bytes change', async () => {
+  // claude-x-mtreset: actived 1 + mode 0 stores active 1 and mode 0 only;
+  // claude-x-gaps2: actived 1 + mode 3 stores active and mode, mode 4 the mode only.
+  const fake = await device();
+  const zero = await write(fake, { kind: 'mt-mode', ...E, mode: 0 }, mt());
+  assert.equal(zero.outcome, 'applied');
+  assert.equal(zero.receipt, 'not-expected');
+  assert.equal(fake.log.writes[0], pad('08080103010100ffff00ff'), 'actived 1, mode 0, the stored static colour');
+  assert.deepEqual(changed(mt(), zero.after.images.mt), [[160, 1], [161, 0]]);
+  assert.deepEqual(Object.keys(zero.after.images).sort(), ['light', 'mt']);
+
+  const gradient = await write(fake, { kind: 'mt-mode', ...E, mode: 3 }, zero.after.images.mt);
+  assert.equal(gradient.outcome, 'applied');
+  assert.equal(fake.log.writes[1], pad('08080103010103ffff00ff'));
+  assert.deepEqual(changed(zero.after.images.mt, gradient.after.images.mt), [[161, 3]]);
+
+  // Mode 4 keeps the on/off state: on a record that is off it is sent with 0 and stays off.
+  const off = await device();
+  const four = await write(off, { kind: 'mt-mode', ...E, mode: 4 }, mt());
+  assert.equal(four.outcome, 'applied');
+  assert.equal(off.log.writes[0], pad('08080103010004ffff00ff'));
+  assert.deepEqual(changed(mt(), four.after.images.mt), [[161, 4]]);
+  // From gradient on an active record: sent with 1, only the mode byte changes.
+  const fourOn = await write(fake, { kind: 'mt-mode', ...E, mode: 4 }, gradient.after.images.mt);
+  assert.equal(fourOn.outcome, 'applied');
+  assert.equal(fake.log.writes[2], pad('08080103010104ffff00ff'));
+  assert.deepEqual(changed(gradient.after.images.mt, fourOn.after.images.mt), [[161, 4]]);
+  // The same mode again sends nothing.
+  const again = await write(fake, { kind: 'mt-mode', ...E, mode: 4 }, fourOn.after.images.mt);
+  assert.equal(again.outcome, 'unchanged');
+  assert.equal(fake.log.writes.length, 3);
+  // Static colour returns the key to mode 1.
+  const back = await write(fake, { kind: 'mt-static', ...E, a: 0xff, r: 0xff, g: 0, b: 0xff }, fourOn.after.images.mt);
+  assert.equal(back.outcome, 'applied');
+  assert.deepEqual([...back.after.images.mt.subarray(160, 162)], [1, 1]);
+  // Mode 0 with actived 0 was not measured: a mode-0 frame is always sent with on.
+  assert.throws(() => expectJ2w68MixTopAfter(mt(), raw('0808010301000011223344')), RangeError);
+  assert.throws(() => j2w68WriteTarget({ kind: 'mt-mode', ...E, mode: 2 }), /modes 0, 3 and 4/);
+});
+
 test('MixTop refusals send nothing: an unmeasured record or mode, a stale base, other firmware', async () => {
   const fake = await device();
-  await assert.rejects(write(fake, { kind: 'mt-mode', ...E, mode: 5 }, mt()), /modes 3 and 4/);
+  await assert.rejects(write(fake, { kind: 'mt-mode', ...E, mode: 5 }, mt()), /modes 0, 3 and 4/);
   const odd = mt();
   odd[161] = 5; // no measured mode
   const oddFake = await device({ 0x07: odd });
@@ -375,7 +415,7 @@ test('a per-key batch runs one transaction per key and stops at the first refusa
   const refused = keys.map((key, i) => ({ request: { kind: 'mt-mode', ...key, mode: 7 }, base: i === 0 ? mt() : scene => scene.images.mt }));
   const onE = await device();
   const partial = [];
-  await assert.rejects(runJ2w68WritesOnOpenHidDevice(onE.device, refused, { signal: signal(), ...fast }, partial), /modes 3 and 4/);
+  await assert.rejects(runJ2w68WritesOnOpenHidDevice(onE.device, refused, { signal: signal(), ...fast }, partial), /modes 0, 3 and 4/);
   assert.deepEqual(partial, []);
   assert.deepEqual(onE.log.writes, []);
 

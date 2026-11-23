@@ -374,6 +374,22 @@ export async function applyOwnedSu68Edit(
   return { result, snapshot, original };
 }
 
+// The MAG_CFG single reset of one record of the snapshot's bank: the firmware
+// default record, verified like an edit. `original` is the record before it, so
+// "Restore previous record" can write it back with a type-1 frame.
+export async function resetOwnedSu68MagneticRecord(
+  hid: LiveHid, baseline: LiveSnapshot, row: number, column: number, signal: AbortSignal,
+  { trace }: { trace?: J2w68Trace } = {},
+) {
+  const original = baseline.records.find(r => r.row === row && r.column === column);
+  if (!original) throw new Error('The selected record is not in the snapshot.');
+  const bank = (baseline.bank - 1) as 0 | 1 | 2;
+  const result = await writeOwnedSu68(hid, signal, { kind: 'mag-reset', bank, row, col: column },
+    baseline.rawBank, baseline, { trace });
+  const snapshot = result.after && result.outcome !== 'unconfirmed' ? snapshotFromScene(result.after, baseline.bank) : null;
+  return { result, snapshot, original };
+}
+
 const stockMatrixPositions = new Set(su68Matrix.map(({ row, column }) => `${row},${column}`));
 
 // One field on several stock matrix records of the snapshot's bank. Each record

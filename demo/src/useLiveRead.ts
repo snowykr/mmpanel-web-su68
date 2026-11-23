@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  activateOwnedSu68MagneticBank, applyOwnedSu68Edit, applyOwnedSu68MagneticBatch, readOwnedSu68Info,
+  activateOwnedSu68MagneticBank, applyOwnedSu68Edit, applyOwnedSu68MagneticBatch, resetOwnedSu68MagneticRecord, readOwnedSu68Info,
   readOwnedSu68Layer1Macro, readOwnedSu68Page, readOwnedSu68PageCrcs, readOwnedSu68Scene, readOwnedSu68Session,
   runOwnedSu68Steps, saveOwnedSu68, setOwnedSu68FpsEnhance, Su68BatchEditError, writeOwnedSu68, writeOwnedSu68Steps,
   type J2w68ImageKey, type J2w68SaveRequest, type J2w68WriteRequest, type LiveHid, type LiveScene, type MagneticRecord, type Su68BatchChange,
@@ -401,6 +401,29 @@ export function useLiveRead() {
     );
   }
 
+  // MAG_CFG single reset of one record: the firmware default, not a restoration.
+  function resetMagnetic(row: number, column: number) {
+    const baseline = liveRef.current.snapshot;
+    if (!baseline) return;
+    setWriteNote(null);
+    const where = `M${baseline.bank} row ${row}, column ${column} reset to the firmware default`;
+    const reads: J2w68ImageKey[] = ['dev', 'm1', 'm2', 'm3'];
+    return task(
+      (hid, signal) => resetOwnedSu68MagneticRecord(hid, baseline, row, column, signal, { trace: record }),
+      outcome => {
+        let note: LiveNote | undefined;
+        setLive(state => { const next = afterMagneticEdit(state, outcome, baseline.bank, where, false); note = next.note; return next.state; });
+        setWriteNote(note ?? null);
+      },
+      failure => {
+        let error: string | undefined;
+        setLive(state => { const next = afterFailure(state, failure, `The ${where}`, reads); error = next.error; return next.state; });
+        return error;
+      },
+      { families: [j2w68BankKey(baseline.bank - 1)], label: where, owner: baseline },
+    );
+  }
+
   function applyMagneticBatch(positions: readonly { row: number; column: number }[], change: Su68BatchChange) {
     const baseline = liveRef.current.snapshot;
     if (!baseline) return;
@@ -506,7 +529,7 @@ export function useLiveRead() {
     restorePosition: canRestore && previous ? { row: previous.record.row, column: previous.record.column } : null,
     onRead: read, onActivateMagneticBank: activateMagneticBank, onReadInfo: readInfo, onReadPageCrcs: readPageCrcs,
     onReadPage: readPage, onReadLayer1Macro: () => readPage(0x02, true), onReadScene: readScene, onWrite: write,
-    onSave: save, onWriteBatch: writeBatch, onSetFpsEnhance: setFpsEnhance, fpsEnhanceConfirmation: (value: 0 | 1) => fpsEnhanceConfirmation(live, value), onWriteCounterStrafe: writeCounterStrafe, onDisconnect: disconnect, onApply, onRestore, canRestore,
+    onSave: save, onWriteBatch: writeBatch, onSetFpsEnhance: setFpsEnhance, fpsEnhanceConfirmation: (value: 0 | 1) => fpsEnhanceConfirmation(live, value), onWriteCounterStrafe: writeCounterStrafe, onDisconnect: disconnect, onApply, onResetMagnetic: resetMagnetic, onRestore, canRestore,
     onApplyMagneticBatch: applyMagneticBatch };
 }
 

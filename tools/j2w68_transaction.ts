@@ -56,7 +56,7 @@ import {
   encodeJ2w68CounterStrafe, encodeJ2w68DevConfig, encodeJ2w68DriverEnd, encodeJ2w68G24Speed, encodeJ2w68KeyDks,
   encodeJ2w68KeyDksMouse, encodeJ2w68KeyFn, encodeJ2w68KeyLock, encodeJ2w68KeyMedia, encodeJ2w68KeyMouseRemap, encodeJ2w68KeyRemap,
   encodeJ2w68KeyReset, encodeJ2w68KeySave,
-  encodeJ2w68LightConfig, encodeJ2w68Macro, encodeJ2w68MagSave, encodeJ2w68MagSingleSet, encodeJ2w68MbEq, encodeJ2w68MbPreset,
+  encodeJ2w68LightConfig, encodeJ2w68Macro, encodeJ2w68MagSave, encodeJ2w68MagSingleReset, encodeJ2w68MagSingleSet, encodeJ2w68MbEq, encodeJ2w68MbPreset,
   encodeJ2w68McMode, encodeJ2w68MixEnter, encodeJ2w68MixEnterReset, encodeJ2w68MixEnterSave, encodeJ2w68MixEnterUnify,
   encodeJ2w68MixTop, isJ2w68MouseStep, j2w68FrameLogical,
   J2W68_MB_MODE_ONLY, J2W68_MC_MODE_ONLY,
@@ -346,6 +346,9 @@ type McFields = Omit<J2w68McMode, 'mode'>;
 export type J2w68WriteRequest =
   // One mag_key_cfg_t of bank 0–2, active or not; unpatched fields come from the fresh bank.
   | { kind: 'mag'; bank: 0 | 1 | 2; row: number; col: number; patch: Partial<J2w68MagFields> }
+  // MAG_CFG single reset (`08 31 02`) of one stock-labelled record of bank 0–2:
+  // the firmware default record (J2W68_MAG_RESET_DEFAULT), not a restoration.
+  | { kind: 'mag-reset'; bank: 0 | 1 | 2; row: number; col: number }
   // KEY frames act on the active Programming layer; `layer` must be that layer.
   // `rapidFire`: remap mode 2 with that interval (stock 15–499, i.e. 30–1 clicks/s;
   // stock default 20), measured with interval 20 (claude-x-key2-20261123t150743z).
@@ -396,9 +399,10 @@ export type J2w68WriteRequest =
   // colours default; claude-x-mtreset-20261123t160417z).
   | { kind: 'mt-static'; row: number; col: number; a: number; r: number; g: number; b: number }
   | { kind: 'mt-breath'; row: number; col: number; r: number; g: number; b: number }
-  // mode 3 (sent with actived 1: active 1, mode 3) or 4 (the record's own on/off
+  // mode 0 (sent with actived 1: active 1, mode 0; claude-x-mtreset-20261123t160417z),
+  // 3 (sent with actived 1: active 1, mode 3) or 4 (the record's own on/off
   // state: mode only); no colour is stored (claude-x-gaps2-20261123t144238z).
-  | { kind: 'mt-mode'; row: number; col: number; mode: 3 | 4 }
+  | { kind: 'mt-mode'; row: number; col: number; mode: 0 | 3 | 4 }
   | { kind: 'mt-off'; row: number; col: number }
   | { kind: 'mt-reset'; row: number; col: number }
   // One MixEnter record (page 0x08); unpatched fields come from the fresh record.
@@ -730,7 +734,7 @@ function auxKey(row: number, col: number) {
 function mixTopPlan(request: Extract<J2w68WriteRequest, { kind: `mt-${string}` }>): Plan {
   const { row, col } = request;
   auxKey(row, col);
-  if (request.kind === 'mt-mode' && request.mode !== 3 && request.mode !== 4) throw new RangeError('Only MixTop modes 3 and 4 have a measured mode-only frame');
+  if (request.kind === 'mt-mode' && ![0, 3, 4].includes(request.mode)) throw new RangeError('Only MixTop modes 0, 3 and 4 have a measured mode-only frame');
   if (request.kind === 'mt-static') for (const name of ['a', 'r', 'g', 'b'] as const) intIn(`MixTop ${name}`, request[name], 0, 0xff);
   if (request.kind === 'mt-breath') for (const name of ['r', 'g', 'b'] as const) intIn(`MixTop ${name}`, request[name], 0, 0xff);
   return {
@@ -752,7 +756,8 @@ function mixTopPlan(request: Extract<J2w68WriteRequest, { kind: `mt-${string}` }
           frame = encodeJ2w68MixTop({ ...address, actived: record.active, mode: J2W68_MT_MODE.BREATH, a: record.breath.a, r: request.r, g: request.g, b: request.b });
           break;
         case 'mt-mode':
-          frame = encodeJ2w68MixTop({ ...address, actived: request.mode === 3 ? 1 : record.active, mode: request.mode, ...normally });
+          // Modes 0 and 3 were measured with actived 1, mode 4 with the record's own state.
+          frame = encodeJ2w68MixTop({ ...address, actived: request.mode === 4 ? record.active : 1, mode: request.mode, ...normally });
           break;
         case 'mt-off':
           frame = encodeJ2w68MixTop({ ...address, actived: 0, mode: J2W68_MT_MODE.NORMALLY, ...normally });
@@ -852,6 +857,21 @@ function planJ2w68Write(request: J2w68WriteRequest): Plan {
             rtRelease: next.rtUpValue, fixedPress: next.fixDownValue, fixedRelease: next.fixUpValue, fixedDead: next.fixDeadValue,
           });
           return { frame, ...exact(expectJ2w68MagBankAfter(bank, request.bank, frame)) };
+        },
+      };
+    }
+    case 'mag-reset': {
+      const { bank, row, col } = request;
+      intIn('magnetic bank', bank, 0, 2);
+      requireJ2w68KeyPosition(row, col);
+      if (!isJ2w68StockKey(row, col)) throw new RangeError('A magnetic reset is sent only to a stock-labelled key');
+      const target = j2w68BankKey(bank);
+      return {
+        // Hardware: `00 c9` about 1 ms after the frame (M1 active), the class of the type-1 receipt.
+        family: 'mag', target, reads: ['dev', 'm1', 'm2', 'm3'], receipt: 'mag-receipt', persistence: 'ram', alwaysSend: false,
+        build(scene) {
+          const frame = encodeJ2w68MagSingleReset(bank, row, col);
+          return { frame, ...exact(expectJ2w68MagBankAfter(image(scene, target), bank, frame)) };
         },
       };
     }

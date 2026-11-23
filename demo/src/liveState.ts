@@ -14,7 +14,7 @@ import {
 import {
   J2W68_DEV_CFG_FIELDS, J2W68_MB_LIGHTS, J2W68_MB_MODE, J2W68_MC_LIGHTS, decodeJ2w68MixButtom, decodeJ2w68MixCircle,
 } from '../../tools/j2w68_protocol.ts';
-import { J2W68_MC_STORED_FIELDS } from '../../tools/j2w68_expect.ts';
+import { J2W68_MC_MODE_ONLY_MODES, J2W68_MC_STORED_FIELDS } from '../../tools/j2w68_expect.ts';
 import type { J2w68MacroStep } from '../../tools/j2w68_frames.ts';
 
 export const disconnectedNote = 'The keyboard disconnected. Unsaved RAM edits on it are gone, except device settings and lighting saved by a Fn release; read it again.';
@@ -153,7 +153,7 @@ function releaseUnsavedDevice(state: LiveState): LiveState {
 // The table a verified write leaves unsaved; AirRate and Combo save themselves.
 export function unsavedFamilyOf(request: J2w68WriteRequest): UnsavedFamily | null {
   switch (request.kind) {
-    case 'mag': return j2w68BankKey(request.bank);
+    case 'mag': case 'mag-reset': return j2w68BankKey(request.bank);
     case 'key-remap': case 'key-mouse': case 'key-reset': case 'key-dks': case 'key-dks-mouse': case 'key-fn': case 'key-media':
     case 'key-macro': case 'key-lock':
       return j2w68ProgrammingKey(request.layer);
@@ -273,7 +273,7 @@ export function sessionDisconnected(state: LiveState, inFlight: InFlightTask | n
 
 // The shown image a write is verified against.
 export function writeBase(state: LiveState, request: J2w68WriteRequest, target: J2w68ImageKey) {
-  if (request.kind === 'mag' && state.snapshot?.bank === request.bank + 1) return state.snapshot.rawBank;
+  if ((request.kind === 'mag' || request.kind === 'mag-reset') && state.snapshot?.bank === request.bank + 1) return state.snapshot.rawBank;
   return state.scene?.images[target];
 }
 
@@ -292,19 +292,24 @@ export function pickedOrDevice(pick: DevicePick, page: Uint8Array | undefined, d
   return offered === undefined || offered.includes(device) ? device : fallback;
 }
 
-// The backlight presets Studio offers (EQ and every non-EQ preset) and the
-// preset its select shows: the active one from page 0x06 byte 0.
-export const backlightPresetModes: readonly number[] = [J2W68_MB_MODE.EQ, ...J2W68_MB_LIGHTS.map(({ mode }) => mode)];
+// The backlight presets Studio offers (EQ, every non-EQ preset, and NONE,
+// Associate and DARK, which change only the active preset byte; claude-x-gaps)
+// and the preset its select shows: the active one from page 0x06 byte 0.
+export const backlightModeOnlyPresets: readonly number[] = [J2W68_MB_MODE.NONE, J2W68_MB_MODE.ASSOCIATE, J2W68_MB_MODE.DARK];
+export const backlightPresetModes: readonly number[] = [J2W68_MB_MODE.EQ, ...J2W68_MB_LIGHTS.map(({ mode }) => mode), ...backlightModeOnlyPresets];
 export function shownBacklightPreset(pick: DevicePick, mb: Uint8Array | undefined) {
   return pickedOrDevice(pick, mb, mb ? decodeJ2w68MixButtom(mb).mode : NaN, backlightPresetModes, J2W68_MB_MODE.FPS);
 }
 
-// The measured MixCircle modes (breath, apm_gradient, normally) and the mode
-// its select shows: the active one from page 0x09 byte 0 when it is offered.
+// The MixCircle modes with a record (all 13 mapped natively, claude-x-gaps2),
+// the modes 0, 14 and 15 that store only the mode byte, and the mode the select
+// shows: the active one from page 0x09 byte 0 when it is offered.
 export const measuredMixCircleModes: readonly number[] = J2W68_MC_LIGHTS
   .filter(({ name }) => J2W68_MC_STORED_FIELDS[name]).map(({ mode }) => mode);
+export const mixCircleModeOnlyModes: readonly number[] = J2W68_MC_MODE_ONLY_MODES;
+export const offeredMixCircleModes: readonly number[] = [...measuredMixCircleModes, ...mixCircleModeOnlyModes];
 export function shownMixCircleMode(pick: DevicePick, mc: Uint8Array | undefined) {
-  return pickedOrDevice(pick, mc, mc ? decodeJ2w68MixCircle(mc).mode : NaN, measuredMixCircleModes, measuredMixCircleModes[0]);
+  return pickedOrDevice(pick, mc, mc ? decodeJ2w68MixCircle(mc).mode : NaN, offeredMixCircleModes, measuredMixCircleModes[0]);
 }
 
 // The shown images a save requires, or the missing keys.

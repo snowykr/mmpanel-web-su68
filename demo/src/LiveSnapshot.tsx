@@ -28,6 +28,10 @@ type MatrixPosition = { row: number; column: number };
 type MatrixRecord = MatrixPosition & KeyPatch;
 type Snapshot = BankSnapshot;
 
+// What a MAG_CFG single reset writes (J2W68_MAG_RESET_DEFAULT in tools/j2w68_expect.ts).
+const magResetDefault: KeyPatch = { rtFlag: 1, rtHead: 50, rtPress: 30, rtRelease: 30, fixedPress: 180, fixedRelease: 30, fixedDead: 0 };
+export const magResetLabel = 'Reset to firmware default (RT on, head 50, press 30, release 30, fixed press 180, release 30, dead 0)';
+
 type LiveSnapshotProps = {
   status: 'idle' | 'reading' | 'ready' | 'error';
   error: string | null;
@@ -51,6 +55,8 @@ type LiveSnapshotProps = {
   onApplyMagneticBatch: (positions: readonly MatrixPosition[], change: Su68BatchChange) => void;
   onRestore: () => void;
   canRestore: boolean;
+  // MAG_CFG single reset of one record (08 31 02): the firmware default, not a restoration.
+  onResetMagnetic?: (row: number, column: number) => void;
   // Verified-write panels; absent when the component is mounted without a live device.
   scene?: LiveWritesProps['scene'];
   writeNote?: { text: string; tone: 'status' | 'alert' } | null;
@@ -297,21 +303,21 @@ const capabilityRows = [
   ['Every write', 'fresh complete preimage must equal the shown image; one frame; complete readback must equal the exact expected image, other read images unchanged; otherwise unconfirmed (no retry, no rollback)'],
   ['Persistence', 'writes are RAM only (lost on reconnect or power cycle) until the matching save; AirRate and Combo slots save themselves; any Fn release on the keyboard also saves device settings and lighting'],
   ['Read M1/M2/M3 matrix', 'verified here'],
-  ['Magnetic records', 'all seven raw fields of any record in M1, M2 or M3, active or not; verified against all three banks and DEV_INIT; save per bank'],
+  ['Magnetic records', 'all seven raw fields of any record in M1, M2 or M3, active or not; the stock single-key reset to the firmware default record (RT on, 50/30/30/180/30/0; not a restoration; measured natively, not yet through Studio on hardware); verified against all three banks and DEV_INIT; save per bank'],
   ['Magnetic bank activation', 'any bank; one-field DEV write verified against DEV_INIT and all three banks'],
   ['Programming', 'remap (to a key or a stock mouse target, optionally rapid fire), DKS (to a key or a mouse button), FN (layer_num 0–3), named media commands, lock/unlock (the stock "disable" flag) and single reset of any key on the active layer; a set replaces another assignment and ends a macro (its count and flags stay until a reset); complete-page readback; save per layer; stale macro words can be cleaned (macro, remap over it, reset); mouse targets, rapid fire, DKS mouse button, named media and lock verified on the real keyboard, physical effects not observed'],
   ['Counter-strafe', 'Off, WASD DKS and SNAP; verifies the full layer 3 page'],
-  ['Lighting', 'all 18 LIGHT_CFG fields; backlight presets with their stored fields; EQ configuration (gains sent, not readable back); the 13 MixCircle modes with a record'],
-  ['Per-key lighting', 'MixTop (resting per-key layer): static colour, breathing colour, off, reset to the default record; MixEnter (press effect): effect mode 1–5, custom colour, locked (stock "disable") flag, key reset, and the unify header with its reset (verified on the real keyboard; effect not observed); one key or a checked-key batch; verified against the complete page 0x07 or 0x08; MixTop saved with device settings and lighting, MixEnter with Save MixEnter; every single-key action, the checked-key batch and both saves verified on the real keyboard (operator-observed effects except MixEnter CUSTOM and the locked flag)'],
+  ['Lighting', 'all 18 LIGHT_CFG fields (switch fields 0/1, or any raw value behind an explicit control); backlight presets with their stored fields, and NONE, Associate and DARK (mode byte only); EQ configuration (gains sent, not readable back); all 16 MixCircle modes (13 with a record, 0/14/15 mode byte only); the additions are measured natively, not yet through Studio on hardware'],
+  ['Per-key lighting', 'MixTop (resting per-key layer): static colour, breathing colour, off, reset to the default record, and the mode-only frames mode 0, gradient (3) and mode 4 (measured natively, not yet through Studio on hardware, effect not observed); MixEnter (press effect): effect mode 1–5, custom colour, locked (stock "disable") flag, key reset, and the unify header with its reset (verified on the real keyboard; effect not observed); one key or a checked-key batch; verified against the complete page 0x07 or 0x08; MixTop saved with device settings and lighting, MixEnter with Save MixEnter; every single-key action, the checked-key batch and both saves verified on the real keyboard (operator-observed effects except MixEnter CUSTOM and the locked flag)'],
   ['Device settings', 'Windows-key lock, wireless sleep, sleep delays, fast sleep, Fn/Alt swap, Combo flag; raw values; each written and undone on the real keyboard; Win lock suppresses the Win key, Fn/Alt swap showed no effect on a wired Windows host, other effects and delay units unverified'],
   ['FPS Enhance', 'separate confirmed action: one DEV frame that saves DEV_INIT and reboots the keyboard (every other unsaved edit is lost); verified by reading DEV_INIT after the keyboard returns; physical effect unmeasured; off and on verified on the real keyboard'],
-  ['2.4 GHz AirRate', 'raw 1–4 (1 and 4 through Studio on hardware, 2 and 3 natively); self-saving; the SU68 is wired-only'],
+  ['2.4 GHz AirRate', 'raw 1–4 (1 and 4 through Studio on hardware, 2 and 3 stored as sent natively); self-saving; the SU68 is wired-only, so no value has an expected effect'],
   ['Profile apply', 'writes a saved single-bank profile to M1, M2 or M3: one verified type-1 write per differing record, stops at the first unconfirmed, optional Save Mx; verified on the real keyboard'],
   ['Full-device backup and restore', 'backup of all 14 images, tokens, firmware and known macro steps; restore planned from a fresh full read with only the verified writes above, every unrestorable item listed, optional saves per table; verified on the real keyboard, also with lock, mouse, rapid-fire, DKS mouse, disabled Combo and unify-header records'],
   ['Macros', 'set, edit and clear a macro (1–300 balanced key or mouse-button steps; keys are stock keys, not Fn) on the active layer; repeat while held and press-and-hold may both be on; the page is verified, the steps only after "Save Programming layer" reads them back; macros up to 40 steps, mouse steps and both playback flags verified on the real keyboard (layers 1–3; a 40-step Set takes about 12 s), longer macros on the simulated keyboard only (300 steps measured natively)'],
   ['Combo slots', 'set trigger keys (2–5), command keys (1–5) and reset of slots 1–10, enable/disable a slot (is_actived) and clear all slots; each write saves itself; set and reset verified on the real keyboard (slots 1 and 10), enable/disable and clear all verified on the real keyboard too (a disabled slot is never reset or cleared)'],
   ['Macro descriptors', 'read-only listing'],
-  ['MixTop gradient and mode 0, dev/transport/performance modes, Fn as a macro or Combo key', 'no device controls in this build (Fn has no HID code and its release saves the 08 f2 group)'],
+  ['dev/transport/performance modes, Fn as a macro or Combo key', 'no device controls in this build (Fn has no HID code and its release saves the 08 f2 group)'],
   ['Firmware update, bootloader, factory reset, calibration, lag test, apply-to-all', 'excluded by the safety gates'],
 ] as const;
 
@@ -371,7 +377,7 @@ function LiveKeyMap({ snapshot, selected, onSelect }: { snapshot: Snapshot | nul
   );
 }
 
-function LiveKeyEditor({ status, snapshot, restorePosition, onApply, onRestore, canRestore, selected, setSelected }: Pick<LiveSnapshotProps, 'status' | 'snapshot' | 'restorePosition' | 'onApply' | 'onRestore' | 'canRestore'> & { selected: string; setSelected: (position: string) => void }) {
+function LiveKeyEditor({ status, snapshot, restorePosition, onApply, onRestore, canRestore, onResetMagnetic, selected, setSelected }: Pick<LiveSnapshotProps, 'status' | 'snapshot' | 'restorePosition' | 'onApply' | 'onRestore' | 'canRestore' | 'onResetMagnetic'> & { selected: string; setSelected: (position: string) => void }) {
   const [draft, setDraft] = useState<{ snapshot: Snapshot | null; position: string; values: KeyDraft }>({ snapshot, position: selected, values: {} });
   const isCurrentDraft = draft.snapshot === snapshot && draft.position === selected;
   if (!isCurrentDraft) setDraft({ snapshot, position: selected, values: {} });
@@ -383,6 +389,9 @@ function LiveKeyEditor({ status, snapshot, restorePosition, onApply, onRestore, 
   const editDisabled = reading || !snapshot;
   const fieldsDisabled = editDisabled || !record || unsupportedFlag;
   const patch = !fieldsDisabled && record ? changedPatch(record, values) : null;
+  const reserved = record && snapshot ? snapshot.rawBank[14 * (record.row * 15 + record.column) + 1] : undefined;
+  const isResetDefault = !!record && rawFields.every(({ key }) => record[key] === magResetDefault[key]);
+  const resetBlocked = editDisabled || !record || reserved !== 0 || isResetDefault;
 
   return (
     <details open>
@@ -416,6 +425,10 @@ function LiveKeyEditor({ status, snapshot, restorePosition, onApply, onRestore, 
           }}>Apply key edit</button>
           <button className="quiet" type="button" disabled={reading || !canRestore} onClick={onRestore}>Restore previous record</button>
         </div>
+        {onResetMagnetic && <div className="button-row">
+          <button className="quiet" type="button" disabled={resetBlocked} onClick={() => { if (record) onResetMagnetic(record.row, record.column); }}>{magResetLabel}</button>
+          <span className="muted">The stock single-key reset (08 31 02) of this record of {snapshot ? `M${snapshot.bank}` : 'the bank'}: the firmware writes its own default record, so this is not a restoration of an earlier value (the stock app's own reset literals 0/50/50/50/200/100/10 are not what the firmware applies). Measured natively on M3 Space (claude-m-subcommands), whose other fields already held these values, so only the RT flag changed 0 → 1; on a record with other values the prediction sets all seven fields and the complete readback decides (any other result is reported as not confirmed). RAM only until "Save {snapshot ? `M${snapshot.bank}` : 'Mx'}"; "Restore previous record" then writes the record shown before the reset.{isResetDefault ? ' This record already holds the default.' : reserved !== undefined && reserved !== 0 ? " Not offered: this record's reserved byte is not 0 (unmeasured)." : ''}</span>
+        </div>}
       </div>
     </details>
   );
@@ -579,7 +592,7 @@ function DeviceSettingsReadback({ config }: { config: NonNullable<LivePageSummar
 export function LiveSnapshot({
   status, error, snapshot, batch, restorePosition, bank, setBank, firmware, pageCrcs, page, trace,
   onRead, onActivateMagneticBank, onReadInfo, onReadPageCrcs, onReadPage, onReadLayer1Macro, onDisconnect, onApply,
-  onApplyMagneticBatch, onRestore, canRestore, scene = null, writeNote = null, unsaved = [], macroSteps = {}, selfSavedUnknown = [], onReadScene, onWrite, onSave, onWriteCounterStrafe,
+  onApplyMagneticBatch, onRestore, canRestore, onResetMagnetic, scene = null, writeNote = null, unsaved = [], macroSteps = {}, selfSavedUnknown = [], onReadScene, onWrite, onSave, onWriteCounterStrafe,
   onWriteBatch, onSetFpsEnhance, fpsEnhanceConfirmation, progress = null, fullFirmware = null, onReadAll, backupFile, onRunPlan,
   sessionMacroSteps = [],
 }: LiveSnapshotProps) {
@@ -676,7 +689,7 @@ export function LiveSnapshot({
             <LiveKeyMap snapshot={snapshot} selected={selected} onSelect={setSelected} />
           </div>
         </details>
-        <LiveKeyEditor {...{ status, snapshot, restorePosition, onApply, onRestore, canRestore, selected, setSelected }} />
+        <LiveKeyEditor {...{ status, snapshot, restorePosition, onApply, onRestore, canRestore, onResetMagnetic, selected, setSelected }} />
         <LiveMagneticBatch {...{ status, snapshot, batch, onApplyMagneticBatch }} />
         {writes && <LiveWrites busy={status === 'reading'} scene={scene} unsaved={unsaved} macroSteps={macroSteps} selfSavedUnknown={selfSavedUnknown} progress={progress} {...writes} />}
         <LiveProfiles snapshot={snapshot} reading={status === 'reading'} scene={scene} onReadScene={onReadScene} onRunPlan={onRunPlan} progress={progress} />

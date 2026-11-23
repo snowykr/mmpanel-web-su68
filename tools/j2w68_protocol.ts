@@ -104,8 +104,10 @@ export const J2W68_KEY_MODE = {
   SNAP: 5,
 } as const;
 
-// MAG_CFG (`08 31`) byte 2. Only the single-key set was sent.
-export const J2W68_MAG_CFG_CMD = { SINGLE_SET: 0x01 } as const;
+// MAG_CFG (`08 31`) byte 2: the single-key set and the single-key reset
+// (`08 31 02 <bank> <row> <col>`, claude-m-subcommands-20261122t194424z). The
+// apply-to-all aggregate (7) stays forbidden.
+export const J2W68_MAG_CFG_CMD = { SINGLE_SET: 0x01, SINGLE_RESET: 0x02 } as const;
 
 // KEY_SEQ (`08 04`) byte 2. The vendor name of this value was not recovered.
 export const J2W68_SEQ_CMD = { SET: 0x01 } as const;

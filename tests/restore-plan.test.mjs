@@ -232,6 +232,15 @@ test('restore lighting, Combo, AirRate, MixTop, MixEnter and DEV: measured write
   assert.deepEqual(writes(noEq).map(step => step.request.mode), [2], 'Normal (the keyboard\'s own active preset) keeps it active');
 });
 
+test('restore reproduces a MixTop record the Studio mode-0 control made (active 1, mode 0, colours kept)', () => {
+  const backupShown = shownFrom(pages());
+  backupShown.images.mt.set([1, 0], (3 * 5 + 1) * 10); // E: on, mode 0 (claude-x-mtreset)
+  const plan = planDeviceRestore(backupOf(backupShown), shownFrom(pages()), { families: ['mt'] });
+  assert.equal(plan.refused, null);
+  assert.deepEqual(writes(plan).map(step => step.request), [{ kind: 'mt-mode', row: 1, col: 3, mode: 0 }]);
+  assert.equal(reasonFor(plan, /MixTop/), '');
+});
+
 test('clean stale macro words on the active layer: macro, remap over it, reset, and the assignment again', () => {
   const p = pages();
   p[0x02].set([0x68, 0x35, 0, 0x20, 1, 1, 1, 1], record(1, 4) + 28); // R: default record with stale words

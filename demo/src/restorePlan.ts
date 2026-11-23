@@ -663,13 +663,15 @@ function planMixTop(sim: Simulation, target: Uint8Array, out: NotRestored[]) {
       // actived ff returns the whole record to the default (claude-x-mtreset-20261123t160417z):
       // one frame reaches it from any state, and it is a clean start for the other sequences.
       const reset = [{ kind: 'mt-reset', ...at } as J2w68WriteRequest, `${item}: reset to the default record`] as const;
-      const mode = (m: 3 | 4) => [{ kind: 'mt-mode', ...at, mode: m } as J2w68WriteRequest, `${item}: mode ${m}`] as const;
+      const mode = (m: 0 | 3 | 4) => [{ kind: 'mt-mode', ...at, mode: m } as J2w68WriteRequest, `${item}: mode ${m}`] as const;
       let bases: (readonly (readonly [J2w68WriteRequest, string])[])[] = [];
       if (t.active === 1 && t.mode === 1) bases = [[st], [st, br, st]];
       else if (t.active === 1 && t.mode === 2) bases = [[br], [st, br]];
       else if (t.active === 0 && t.mode === 1) bases = [[off], [st, off], [st, br, st, off]];
       else if (t.active === 0 && t.mode === 2) bases = [[off, br], [st, off, br]];
       else if (t.active === 1 && t.mode === 3) bases = [[mode(3)], [st, mode(3)], [st, br, mode(3)]];
+      // actived 1 + mode 0 stores on and mode 0 only (claude-x-mtreset-20261123t160417z).
+      else if (t.active === 1 && t.mode === 0) bases = [[mode(0)], [st, mode(0)], [st, br, mode(0)]];
       else if (t.mode === 4) bases = t.active === 1 ? [[mode(4)], [st, mode(4)], [st, br, mode(4)]] : [[mode(4)], [off, mode(4)], [st, off, mode(4)], [off, br, mode(4)], [st, off, br, mode(4)]];
       if (!bases.length) {
         out.push({ family, item, reason: `active ${t.active}, mode ${t.mode} in the backup: no measured MixTop frame produces it` });

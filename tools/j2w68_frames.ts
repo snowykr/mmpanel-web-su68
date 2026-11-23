@@ -9,7 +9,7 @@ import { decodeJ2w68Output, frameJ2w68Output } from './decode_j2w68.ts';
 import { encodeJ2w68KeyEdit } from './encode_j2w68_edit.ts';
 import {
   J2W68_CBK_CMD, J2W68_COLUMNS, J2W68_COMBO_PAIRS, J2W68_COMBO_SLOTS, J2W68_DEV_CFG_FIELDS, J2W68_FORBIDDEN_MASTER_CMD,
-  J2W68_FORBIDDEN_SUBTYPE, J2W68_HEAD, J2W68_IMAGE_BYTES, J2W68_KEY_CRC_IDS, J2W68_KEY_MODE, J2W68_MAG_CRC_IDS,
+  J2W68_FORBIDDEN_SUBTYPE, J2W68_HEAD, J2W68_IMAGE_BYTES, J2W68_KEY_CRC_IDS, J2W68_KEY_MODE, J2W68_MAG_CFG_CMD, J2W68_MAG_CRC_IDS,
   J2W68_MASTER_CMD, J2W68_MB_LIGHTS, J2W68_MB_MODE, J2W68_PROG_CMD, J2W68_ROWS, J2W68_SEQ_CMD, j2w68MbLightOffset,
   j2w68McLightOffset, J2W68_KEY_LOCK_BIT, J2W68_KEY_TYPE, J2W68_ME_CMD, J2W68_ME_UNIFY_ADDRESS, J2W68_RAPID_FIRE_MAX_INTERVAL,
   J2W68_RAPID_FIRE_MIN_INTERVAL, J2W68_REMAP_MODE, J2W68_STEP_TYPE, j2w68MouseActionOf,
@@ -63,6 +63,16 @@ function writeU16(logical: Uint8Array, offset: number, value: number) {
 // (0 = M1, 1 = M2, 2 = M3) independently of the active bank; verified on the
 // Space record for all three banks, active and inactive.
 export const encodeJ2w68MagSingleSet: typeof encodeJ2w68KeyEdit = encodeJ2w68KeyEdit;
+
+// MAG_CFG single reset (`08 31 02 <bank> <row> <col>`, nothing after byte 5):
+// the stock "reset" of one key (claude-m-subcommands-20261122t194424z, M3 Space,
+// receipt `00 c9` with M1 active). It is not a restoration: it writes the
+// firmware default record (see expectJ2w68MagBankAfter).
+export function encodeJ2w68MagSingleReset(bank: 0 | 1 | 2, row: number, col: number) {
+  requireJ2w68KeyPosition(row, col);
+  return settingsFrame(Uint8Array.of(J2W68_HEAD.MASTER_PROC, J2W68_MASTER_CMD.MAG_CFG, J2W68_MAG_CFG_CMD.SINGLE_RESET,
+    layerIndex('magnetic bank', bank), row, col));
+}
 
 // ---------------------------------------------------------------------------
 // KEY (`08 03`). The source key is (KEY_ROW, KEY_COL), both zero-based. KEY_MEM

@@ -47,13 +47,37 @@ function sameBytes(a: Uint8Array, b: Uint8Array) {
 // Magnetic bank: MAG_CFG single set. The frame's bank byte must name the bank
 // whose image is supplied; the reserved byte and all other records are kept.
 
+// The firmware default a MAG_CFG single reset writes: rt_on 1, head 50, down
+// (RT press) 30, up (RT release) 30, fix_down 180, fix_up 30, dead 0 — not the
+// host MagCfgReset literals 0/50/50/50/200/100/10. Measured on M3 Space
+// (claude-m-subcommands-20261122t194424z): from the factory record
+// `00 00 | 50 30 30 180 30 0` only rt_on changed 0 → 1, so the six LE16 fields
+// were already these values. The prediction writes all seven fields; on a record
+// holding other values that is the inference from the stock defaults, and the
+// transaction's complete readback decides (a different result is unconfirmed).
+// The reserved byte (record byte 1) was 0 and is kept; a record with another
+// reserved value is refused.
+export const J2W68_MAG_RESET_DEFAULT = {
+  rtOn: 1, rtHeadValue: 50, rtDownValue: 30, rtUpValue: 30, fixDownValue: 180, fixUpValue: 30, fixDeadValue: 0,
+} as const;
+
 export function expectJ2w68MagBankAfter(bank: Uint8Array, bankIndex: 0 | 1 | 2, frame: J2w68Frame) {
   requireImage(bank, J2W68_IMAGE_BYTES.MAG_BANK, 'Magnetic bank');
   const logical = logicalOf(frame, J2W68_MASTER_CMD.MAG_CFG, 'MAG_CFG');
-  if (logical[2] !== 0x01) throw new RangeError('Only the MAG_CFG single set has a measured effect');
+  if (logical[2] !== 0x01 && logical[2] !== 0x02) throw new RangeError('Only the MAG_CFG single set and single reset have a measured effect');
   if (logical[3] !== bankIndex) throw new RangeError('The frame targets a different magnetic bank');
   const offset = j2w68MagRecordOffset(logical[4], logical[5]);
   const after = Uint8Array.from(bank);
+  if (logical[2] === 0x02) {
+    if (logical.subarray(6).some(byte => byte !== 0)) throw new RangeError('The measured MAG_CFG reset carries nothing after the column');
+    if (bank[offset + 1] !== 0) throw new RangeError('A MAG_CFG reset was measured only on a record whose reserved byte is 0');
+    const d = J2W68_MAG_RESET_DEFAULT;
+    after[offset] = d.rtOn;
+    const view = new DataView(after.buffer, after.byteOffset, after.byteLength);
+    [d.rtHeadValue, d.rtDownValue, d.rtUpValue, d.fixDownValue, d.fixUpValue, d.fixDeadValue]
+      .forEach((value, i) => view.setUint16(offset + 2 + 2 * i, value, true));
+    return after;
+  }
   after[offset] = logical[6];
   after.set(logical.subarray(7, 19), offset + 2);
   return after;

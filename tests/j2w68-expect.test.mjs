@@ -5,16 +5,17 @@ import { frameJ2w68Output } from '../tools/decode_j2w68.ts';
 import {
   encodeJ2w68ComboCommand, encodeJ2w68ComboTrigger, encodeJ2w68DevConfig, encodeJ2w68KeyDks, encodeJ2w68KeyFn, encodeJ2w68KeyMedia,
   encodeJ2w68KeyRemap, encodeJ2w68KeyReset, encodeJ2w68Macro, encodeJ2w68MacroHeader, encodeJ2w68MbPreset, encodeJ2w68McMode, encodeJ2w68McModeFromPage,
-  j2w68FrameLogical,
+  encodeJ2w68MagSingleReset, j2w68FrameLogical,
 } from '../tools/j2w68_frames.ts';
 import {
-  J2W68_MB_STORED_FIELDS, J2W68_MC_STORED_FIELDS, diffJ2w68Images, expectJ2w68MixCircleAfter, expectJ2w68TokenAfter, j2w68Crc32, expectJ2w68ComboAfter, expectJ2w68DevInitAfter, expectJ2w68G24After,
+  J2W68_MAG_RESET_DEFAULT, J2W68_MB_STORED_FIELDS, J2W68_MC_STORED_FIELDS, diffJ2w68Images, expectJ2w68MixCircleAfter, expectJ2w68TokenAfter, j2w68Crc32, expectJ2w68ComboAfter, expectJ2w68DevInitAfter, expectJ2w68G24After,
   expectJ2w68LightConfigAfter, expectJ2w68MacroSequenceBlock, expectJ2w68MagBankAfter, expectJ2w68MixButtomAfter,
   expectJ2w68ProgrammingAfter, hasJ2w68MacroLeftovers, maskJ2w68MacroWords,
 } from '../tools/j2w68_expect.ts';
 import { J2W68_MB_LIGHTS } from '../tools/j2w68_protocol.ts';
 
 const unhex = text => Uint8Array.from(Buffer.from(text, 'hex'));
+const hex = bytes => Buffer.from(bytes).toString('hex');
 const image = (c, which) => {
   const bytes = unhex(bases[c.base]);
   for (const [offset, value] of c[which]) bytes[offset] = value;
@@ -39,7 +40,34 @@ test('magnetic single set predicts every measured bank image, active and inactiv
   const c = byName('mag inactive M3 fix_down 190');
   assert.throws(() => expectJ2w68MagBankAfter(before(c), 1, sent(c)[0]), RangeError, 'frame names bank M3');
   assert.throws(() => expectJ2w68MagBankAfter(before(c).subarray(0, 1050), 2, sent(c)[0]), RangeError);
-  assert.throws(() => expectJ2w68MagBankAfter(before(c), 2, frameJ2w68Output(unhex('0831020204050000'))), RangeError, 'type-2 reset');
+  assert.throws(() => expectJ2w68MagBankAfter(before(c), 2, frameJ2w68Output(unhex('0831030204050000'))), RangeError, 'type-3 frame');
+});
+
+test('magnetic single reset predicts the firmware default record (claude-m-subcommands)', () => {
+  // `08 31 02 02 04 05` on M3 Space: from the factory record only rt_on changed 0 -> 1 (M3[910]).
+  const c = byName('mag inactive M3 fix_down 190');
+  const bank = before(c);
+  const space = (4 * 15 + 5) * 14;
+  assert.equal(hex(bank.subarray(space, space + 14)), '000032001e001e00b4001e000000', 'the measured preimage');
+  const frame = encodeJ2w68MagSingleReset(2, 4, 5);
+  assert.equal(hex(j2w68FrameLogical(frame)), '0831020204050000000000000000000000000000');
+  const after = expectJ2w68MagBankAfter(bank, 2, frame);
+  assert.deepEqual(diffJ2w68Images(bank, after), [space], 'only rt_on of M3 Space');
+  assert.equal(after[space], 1);
+  // On a record with other values the prediction is all seven fields at the default
+  // (rt_on 1, 50, 30, 30, 180, 30, 0); the reserved byte is kept.
+  const edited = Uint8Array.from(bank);
+  edited.set([0, 0, 60, 0, 40, 0, 40, 0, 190, 0, 31, 0, 5, 0], space);
+  assert.equal(hex(expectJ2w68MagBankAfter(edited, 2, frame).subarray(space, space + 14)), '010032001e001e00b4001e000000');
+  assert.deepEqual(J2W68_MAG_RESET_DEFAULT, { rtOn: 1, rtHeadValue: 50, rtDownValue: 30, rtUpValue: 30, fixDownValue: 180, fixUpValue: 30, fixDeadValue: 0 });
+  // Refused: a reserved byte other than 0 (unmeasured), another bank, a tail after the column.
+  const reserved = Uint8Array.from(bank);
+  reserved[space + 1] = 1;
+  assert.throws(() => expectJ2w68MagBankAfter(reserved, 2, frame), /reserved byte/);
+  assert.throws(() => expectJ2w68MagBankAfter(bank, 1, frame), /different magnetic bank/);
+  assert.throws(() => expectJ2w68MagBankAfter(bank, 2, frameJ2w68Output(unhex('08310202040501'))), /nothing after the column/);
+  assert.throws(() => encodeJ2w68MagSingleReset(3, 4, 5), RangeError);
+  assert.throws(() => encodeJ2w68MagSingleReset(0, 5, 0), RangeError);
 });
 
 test('KEY remap, DKS and single reset predict the complete Programming page on every layer', () => {

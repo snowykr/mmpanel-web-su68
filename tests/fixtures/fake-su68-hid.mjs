@@ -513,6 +513,15 @@ export function createFakeSu68(init = {}, options = {}) {
       bank.set(logical.subarray(7, 19), offset + 2);
       return [status([1, 0xc9 + dev()[11]], [12, 0xff])];
     }
+    if (command === 0x31 && logical[2] === 0x02) {
+      // claude-m-subcommands-20261122t194424z: the firmware default record
+      // (rt_on 1, 50, 30, 30, 180, 30, 0), reserved byte kept; receipt as for a set.
+      const bank = pages[0x19 + logical[3]];
+      const offset = (logical[4] * 15 + logical[5]) * 14;
+      bank[offset] = 1;
+      bank.set([50, 0, 30, 0, 30, 0, 180, 0, 30, 0, 0, 0], offset + 2);
+      return [status([1, 0xc9 + dev()[11]], [12, 0xff])];
+    }
     if (command === 0x02) {
       if (logical[14] !== dev()[12]) { reboot(logical); return []; }
       dev().set(logical.subarray(2, 15), 0);
