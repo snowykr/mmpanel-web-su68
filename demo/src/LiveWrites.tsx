@@ -1,13 +1,14 @@
 import { useState, type ReactNode } from 'react';
 import { su68Labels, su68Matrix } from './su68Matrix';
-import { comboSavedNote, driverRamOnlyNote, fnSaveNote, macroStepsNote, ramOnlyNote, unsavedFamilyLabels, type UnsavedEntry } from './liveState';
+import { comboSavedNote, driverRamOnlyNote, fnSaveNote, macroStepsNote, meRamOnlyNote, ramOnlyNote, unsavedFamilyLabels, type UnsavedEntry, type WriteBatchStep } from './liveState';
 import type { J2w68ImageKey, J2w68SaveRequest, J2w68WriteRequest, LiveScene } from './liveReadSession';
 import { lightEffects } from '../../tools/encode_j2w68_remap';
 import {
   J2W68_COLUMNS, J2W68_COMBO_PAIRS, J2W68_COMBO_SLOTS, J2W68_KEY_MODE, J2W68_LIGHT_CFG_FIELDS, J2W68_MACRO_INTERVAL_MAX,
-  J2W68_MACRO_MAX_STEPS, J2W68_MB_LIGHTS, J2W68_MB_MODE, J2W68_MC_LIGHTS, J2W68_ROWS,
+  J2W68_MACRO_MAX_STEPS, J2W68_MB_LIGHTS, J2W68_MB_MODE, J2W68_MC_LIGHTS, J2W68_ME_MODE, J2W68_MT_MODE, J2W68_ROWS,
   decodeJ2w68ComboPage, decodeJ2w68DevConfig, decodeJ2w68G24Config, decodeJ2w68KeyRecord, decodeJ2w68MixButtom,
-  decodeJ2w68MixCircle, decodeJ2w68ProgrammingPage, isJ2w68MacroOrComboKey, type J2w68LightCfgField,
+  decodeJ2w68MixCircle, decodeJ2w68MixEnterRecord, decodeJ2w68MixTopRecord, decodeJ2w68ProgrammingPage, isJ2w68MacroOrComboKey,
+  type J2w68LightCfgField,
 } from '../../tools/j2w68_protocol';
 import {
   J2W68_MB_STORED_FIELDS, J2W68_MC_STORED_FIELDS, isJ2w68KeyRecordDefault, isJ2w68KeyRecordMacro, isJ2w68KeyRecordResettable,
@@ -29,6 +30,8 @@ export type LiveWritesProps = {
   onWrite: (request: J2w68WriteRequest, label: string) => void;
   onSave: (request: J2w68SaveRequest, label: string) => void;
   onWriteCounterStrafe: (mode: J2w68CounterStrafeMode) => void;
+  // One-record writes of one table on several keys, each its own verified transaction.
+  onWriteBatch: (steps: readonly WriteBatchStep[], label: string) => void;
 };
 
 const programmingKeys = ['p1', 'p2', 'p3'] as const;
@@ -510,6 +513,149 @@ function LightingPanel({ busy, scene, onReadScene, onWrite }: LiveWritesProps) {
 }
 
 // ---------------------------------------------------------------------------
+// Per-key lighting: MixTop (page 0x07) and MixEnter (page 0x08), column-major
+
+const stockKeyOptions = su68Matrix.map((entry, i) => [i, `${entry.label} (row ${entry.row}, column ${entry.column})`] as const);
+const indexE = Math.max(0, su68Matrix.findIndex(entry => entry.row === 1 && entry.column === 3));
+const mtModeText = (mode: number) => mode === J2W68_MT_MODE.NORMALLY ? 'static colour (mode 1)'
+  : mode === J2W68_MT_MODE.BREATH ? 'breathing (mode 2)' : mode === 0 ? 'mode 0 (a stored value with no observed effect)'
+    : mode === J2W68_MT_MODE.GRADIENT ? 'gradient (mode 3, not measured)' : `mode ${mode} (not measured)`;
+const meModes = [
+  [J2W68_ME_MODE.SINGLE, 'SINGLE (1): the pressed key lights while held'],
+  [J2W68_ME_MODE.AREA, 'AREA (2): effect not observed'],
+  [J2W68_ME_MODE.LAZER, 'LAZER (3): effect not observed'],
+  [J2W68_ME_MODE.RIPPLE, 'RIPPLE (4): white ripple to neighbouring keys'],
+  [J2W68_ME_MODE.CUSTOM, 'CUSTOM (5): effect not observed'],
+] as const;
+const meModeText = (mode: number) => meModes.find(([value]) => value === mode)?.[1] ?? `mode ${mode} (not measured)`;
+const bytesText = (...values: number[]) => values.map(value => hex(value, 2)).join(' ');
+type AuxAction = 'mt-static' | 'mt-breath' | 'mt-off' | 'mt-reset-colours' | 'me-effect';
+const auxActionNames: Record<AuxAction, string> = {
+  'mt-static': 'MixTop static colour', 'mt-breath': 'MixTop breathing colour', 'mt-off': 'MixTop off',
+  'mt-reset-colours': 'MixTop colour reset', 'me-effect': 'MixEnter press effect',
+};
+const auxActionOrder: readonly AuxAction[] = ['mt-static', 'mt-breath', 'mt-off', 'mt-reset-colours', 'me-effect'];
+type Colour = { r: number; g: number; b: number };
+
+function ColourFields<T extends Colour>({ prefix, value, alpha, disabled, onChange }: {
+  prefix: string; value: T; alpha?: boolean; disabled?: boolean; onChange: (value: T) => void;
+}) {
+  const names = [...(alpha ? ['a'] : []), 'r', 'g', 'b'] as const;
+  const titles: Record<string, string> = { a: 'A', r: 'red', g: 'green', b: 'blue' };
+  return <>{names.map(name => <NumberField key={name} label={`${prefix} ${titles[name]} (0–255)`} min={0} max={255} disabled={disabled}
+    value={(value as Record<string, number>)[name]} onChange={next => onChange({ ...value, [name]: next })} />)}</>;
+}
+
+const colourValid = (value: Record<string, number>, names: readonly string[]) => names.every(name => valid(value[name], 0, 255));
+
+function PerKeyLightingPanel({ busy, scene, onReadScene, onWrite, onWriteBatch }: LiveWritesProps) {
+  const [position, setPosition] = useState(indexE);
+  const [argb, setArgb] = useState({ a: 255, r: 255, g: 0, b: 0 });
+  const [breath, setBreath] = useState({ r: 0, g: 0, b: 255 });
+  const [effect, setEffect] = useState({ mode: J2W68_ME_MODE.SINGLE as number, custom: 1, r: 255, g: 0, b: 0 });
+  const [checked, setChecked] = useState<readonly number[]>([]);
+  const [action, setAction] = useState<AuxAction>('mt-static');
+  const { row, column: col, label } = su68Matrix[position];
+  const mt = scene?.images.mt;
+  const me = scene?.images.me;
+  const light = scene?.images.light;
+  const top = mt ? decodeJ2w68MixTopRecord(mt, row, col) : null;
+  const enter = me ? decodeJ2w68MixEnterRecord(me, row, col) : null;
+  const topMeasured = top !== null && (top.active === 0 || top.active === 1) && top.mode <= J2W68_MT_MODE.BREATH;
+  const enterMeasured = enter !== null && enter.locked <= 1 && enter.mode >= J2W68_ME_MODE.SINGLE && enter.mode <= J2W68_ME_MODE.CUSTOM && enter.custom <= 1;
+  const argbValid = colourValid(argb, ['a', 'r', 'g', 'b']);
+  const breathValid = colourValid(breath, ['r', 'g', 'b']);
+  const effectValid = colourValid(effect, ['r', 'g', 'b']) && valid(effect.custom, 0, 1);
+  const switchOf = (field: J2w68LightCfgField) => light ? light[J2W68_LIGHT_CFG_FIELDS.indexOf(field)] : null;
+  const topSwitch = switchOf('topActived');
+  const enterSwitch = switchOf('enterActived');
+  const keyText = (at: { row: number; column: number; label: string }) => `${at.label} (row ${at.row}, column ${at.column})`;
+  const target = keyText(su68Matrix[position]);
+  const request = (kind: AuxAction, at: { row: number; column: number }): J2w68WriteRequest => {
+    const where = { row: at.row, col: at.column };
+    switch (kind) {
+      case 'mt-static': return { kind, ...where, ...argb };
+      case 'mt-breath': return { kind, ...where, ...breath };
+      case 'mt-off': case 'mt-reset-colours': return { kind, ...where };
+      case 'me-effect': return { kind: 'me', ...where, patch: { ...effect } };
+    }
+  };
+  const single = (kind: AuxAction) => onWrite(request(kind, su68Matrix[position]), `${auxActionNames[kind]} on ${target}`);
+  const actionReady = (kind: AuxAction) => kind === 'me-effect' ? !!me && effectValid
+    : !!mt && (kind === 'mt-static' ? argbValid : kind === 'mt-breath' ? breathValid : true);
+  const checkedKeys = su68Matrix.filter((_, i) => checked.includes(i));
+  const toggle = (i: number) => setChecked(list => list.includes(i) ? list.filter(j => j !== i) : [...list, i].sort((a, b) => a - b));
+  return (
+    <Section title="Per-key lighting (MixTop and MixEnter)">
+      <p className="muted">MixTop (page 0x07) is a per-key resting backlight layer: a key that is on shows a static or a breathing colour at rest. MixEnter (page 0x08) is a per-key press effect: SINGLE (1) lights the pressed key in its custom colour while it is held (a key with custom colour 0 cycles through a rainbow), RIPPLE (4) sends a white ripple across neighbouring keys and ignores the custom colour; AREA (2), LAZER (3) and CUSTOM (5) are stored, but their effect was not observed (observed on E, claude-phys4). MixTop shows with the Single Light switch (top_actived, page 0x11 byte 6) on and MixEnter with the Enter Light switch (enter_actived, byte 7) on; both were on in that observation and are switched under Lighting.</p>
+      <p className="muted">Each write is one frame built from the fresh complete page and verified against the exact expected page; page 0x11 is read and must stay unchanged. Both tables are column-major (record = column × 5 + row). MixTop writes are saved by "Save device settings and lighting" (08 f2), and any Fn press on the keyboard saves them too. {meRamOnlyNote}</p>
+      <div className="button-row">
+        <button className="quiet" type="button" disabled={busy} onClick={() => onReadScene(['mt', 'me', 'light'])}>Read per-key lighting pages</button>
+      </div>
+      <p className="muted" role="status">{light === undefined ? 'Read the per-key lighting pages to show the Single Light and Enter Light switches.'
+        : `Single Light switch (top_actived): ${topSwitch}. Enter Light switch (enter_actived): ${enterSwitch}.${topSwitch === 0 || enterSwitch === 0 ? ' A switch that is 0 hides that layer.' : ''}`}</p>
+      <SelectField label="Per-key lighting key" value={position} options={stockKeyOptions} onChange={setPosition} />
+      <p className="muted" role="status">{!top ? 'Read the per-key lighting pages to edit MixTop.'
+        : `${target} MixTop record ${top.index} (page 0x07 bytes ${top.offset}–${top.offset + 9}): ${top.active === 1 ? 'on' : top.active === 0 ? 'off' : `active ${top.active}`}, ${mtModeText(top.mode)}; static A,R,G,B ${bytesText(top.normally.a, top.normally.r, top.normally.g, top.normally.b)}; breathing A,R,G,B ${bytesText(top.breath.a, top.breath.r, top.breath.g, top.breath.b)}.${topMeasured ? '' : ' This record holds an unmeasured value; no MixTop write is offered for it.'}`}</p>
+      <div className="two-up">
+        <ColourFields prefix="Static colour" value={argb} alpha onChange={setArgb} />
+      </div>
+      <div className="button-row">
+        <button className="primary" type="button" disabled={busy || !topMeasured || !argbValid} onClick={() => single('mt-static')}>Set static colour</button>
+        <span className="muted">Turns the key's MixTop layer on with mode 1 and stores A, R, G and B.</span>
+      </div>
+      <div className="two-up">
+        <ColourFields prefix="Breathing colour" value={breath} onChange={setBreath} />
+      </div>
+      <div className="button-row">
+        <button className="primary" type="button" disabled={busy || !topMeasured || top?.active !== 1 || !breathValid} onClick={() => single('mt-breath')}>Set breathing colour</button>
+        <span className="muted">Mode 2 with R, G and B; the breathing A byte is not written. Offered only on a key whose MixTop layer is on (measured only there): set a static colour first.</span>
+      </div>
+      <div className="button-row">
+        <button className="quiet" type="button" disabled={busy || !topMeasured} onClick={() => single('mt-off')}>Turn MixTop off</button>
+        <button className="quiet" type="button" disabled={busy || !topMeasured} onClick={() => single('mt-reset-colours')}>Reset MixTop colours</button>
+        <span className="muted">Off sends the measured frame: off, mode 1 and the stored static colour, so a breathing key reads static colour (mode 1) afterwards; its breathing colour is kept. Reset returns both colours to ff ff 00 ff / 00 ff 00 ff and keeps on/off and the mode. Mode 0 and gradient are not offered.</span>
+      </div>
+      <p className="muted" role="status">{!enter ? 'Read the per-key lighting pages to edit MixEnter.'
+        : `${target} MixEnter record ${enter.index} (page 0x08 bytes ${enter.offset}–${enter.offset + 7}): ${meModeText(enter.mode)}; custom colour ${enter.custom}, R,G,B ${bytesText(enter.r, enter.g, enter.b)}; locked flag ${enter.locked}; bytes 2–3 ${bytesText(enter.follow, enter.reserved)}.${enterMeasured ? '' : ' This record holds an unmeasured value; no MixEnter write is offered for it.'}`}</p>
+      <div className="two-up">
+        <SelectField label="Press effect" value={effect.mode} options={meModes} onChange={mode => setEffect({ ...effect, mode })} />
+        <SelectField label="Custom colour" value={effect.custom} options={[[1, 'on (1): use R, G, B'], [0, 'off (0)']]} onChange={custom => setEffect({ ...effect, custom })} />
+        <ColourFields prefix="Press colour" value={effect} onChange={setEffect} />
+      </div>
+      <div className="button-row">
+        <button className="primary" type="button" disabled={busy || !enterMeasured || !effectValid} onClick={() => single('me-effect')}>Set press effect</button>
+        <button className="quiet" type="button" disabled={busy || !enterMeasured}
+          onClick={() => enter && onWrite({ kind: 'me', row, col, patch: { locked: 1 - enter.locked } }, `MixEnter locked flag ${1 - enter.locked} on ${target}`)}>
+          Set MixEnter locked flag to {enter ? 1 - enter.locked : 1}</button>
+        <span className="muted">The effect frame keeps the stored locked flag. The locked flag is a raw stored byte whose physical meaning is unknown; a frame with a different locked value stores only that flag, so the lock and the effect are changed separately. The follow byte is sent as 0 and is never stored.</span>
+      </div>
+      <p className="muted" role="status">Batch keys: {checkedKeys.length ? checkedKeys.map(entry => entry.label).join(', ') : 'none checked'}.</p>
+      <div className="matrix-grid" role="group" aria-label="Per-key lighting batch keys">
+        {su68Labels.flatMap((rowLabels, r) => rowLabels.map((name, c) => {
+          const i = su68Matrix.findIndex(entry => entry.row === r && entry.column === c);
+          if (name === null || i < 0) return <span key={`${r}:${c}`} className="key-cell unbound" aria-hidden="true" />;
+          return <button key={i} type="button" className="key-cell" aria-pressed={checked.includes(i)} disabled={busy}
+            aria-label={`${name}, row ${r}, column ${c}, per-key lighting batch`} onClick={() => toggle(i)}>
+            <span className="key-label">{name}</span>
+          </button>;
+        }))}
+      </div>
+      <div className="button-row">
+        <button className="quiet" type="button" disabled={busy} onClick={() => setChecked(su68Matrix.map((_, i) => i))}>Check all keys</button>
+        <button className="quiet" type="button" disabled={busy || checked.length === 0} onClick={() => setChecked([])}>Clear checked keys</button>
+        <SelectField label="Batch action" value={auxActionOrder.indexOf(action)}
+          options={auxActionOrder.map((kind, i) => [i, `${auxActionNames[kind]} (values above)`] as const)} onChange={i => setAction(auxActionOrder[i])} />
+        <button className="primary" type="button" disabled={busy || checked.length === 0 || !actionReady(action)}
+          onClick={() => onWriteBatch(checkedKeys.map(entry => ({ request: request(action, entry), label: `${auxActionNames[action]} on ${keyText(entry)}` })),
+            `${auxActionNames[action]} on ${checkedKeys.length} checked key(s)`)}>Apply to checked keys ({checked.length})</button>
+      </div>
+      <p className="muted">A batch runs one verified transaction per checked key, in key order on one connection, and stops at the first key that is refused or not confirmed; earlier verified keys stay applied (RAM only) and nothing is retried or rolled back. A key that already holds the values sends nothing.</p>
+    </Section>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Device settings
 
 const devLabels: Record<Exclude<J2w68DevWritableField, 'keyLayer' | 'magCfgLayer'>, [string, number]> = {
@@ -576,7 +722,8 @@ function SavePanel({ busy, scene, unsaved, selfSavedUnknown, onSave, onReadScene
         {unsaved.length === 0 ? <p className="muted" role="status">No verified RAM-only change is recorded in this page session.</p> : <>
           <p className="status" role="status">Unsaved (RAM only) in this page session:</p>
           <ul>{unsaved.map(entry => <li key={entry.family}>{unsavedFamilyLabels[entry.family]}: {entry.changes.join('; ')}
-            {entry.family === 'driver' && <span className="muted"> (may already be saved if Fn was pressed on the keyboard since)</span>}</li>)}</ul>
+            {entry.family === 'driver' && <span className="muted"> (may already be saved if Fn was pressed on the keyboard since)</span>}
+            {entry.family === 'me' && <span className="muted"> (a Fn press does not save MixEnter)</span>}</li>)}</ul>
         </>}
         {selfSavedUnknown.length > 0 && <>
           <p className="status" role="status">Self-saving writes with an unknown outcome (not RAM edits; they may already be saved):</p>
@@ -600,7 +747,7 @@ function SavePanel({ busy, scene, unsaved, selfSavedUnknown, onSave, onReadScene
           onClick={() => onSave({ kind: 'driver' }, 'Save device settings and lighting')}>Save device settings and lighting to keyboard</button>
         {driverMissing.length > 0 && <span className="muted">Needs DEV_INIT, LIGHT_CFG (0x11), presets (0x06), MixCircle (0x09) and MixTop (0x07); missing: {driverMissing.join(', ')}.</span>}
       </div>
-      <p className="muted">The device-settings save (08 f2) persists DEV, LIGHT_CFG, backlight presets, MixCircle and MixTop together, so all five must be read and unchanged. AirRate and Combo slots save themselves.</p>
+      <p className="muted">The device-settings save (08 f2) persists DEV, LIGHT_CFG, backlight presets, MixCircle and MixTop together, so all five must be read and unchanged. AirRate and Combo slots save themselves. MixEnter (per-key press effects) has its own save below, which a Fn press does not run.</p>
       <div className="button-row">
         <button className="quiet" type="button" disabled={busy} onClick={() => onReadScene(['me'])}>Read MixEnter page</button>
         <button className="quiet" type="button" disabled={busy || !scene?.images.me}
@@ -619,6 +766,7 @@ export function LiveWrites(props: LiveWritesProps) {
       <MacroPanel {...props} />
       <ComboPanel {...props} />
       <LightingPanel {...props} />
+      <PerKeyLightingPanel {...props} />
       <DevicePanel {...props} />
       <Section title="Macro descriptors (read-only)">
         <div className="button-row">

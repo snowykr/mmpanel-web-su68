@@ -2,13 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import {
   activateOwnedSu68MagneticBank, applyOwnedSu68Edit, applyOwnedSu68MagneticBatch, readOwnedSu68Info,
   readOwnedSu68Layer1Macro, readOwnedSu68Page, readOwnedSu68PageCrcs, readOwnedSu68Scene, readOwnedSu68Session,
-  saveOwnedSu68, Su68BatchEditError, writeOwnedSu68,
-  type J2w68ImageKey, type J2w68SaveRequest, type J2w68WriteRequest, type LiveHid, type MagneticRecord, type Su68BatchChange,
+  saveOwnedSu68, Su68BatchEditError, writeOwnedSu68, writeOwnedSu68Steps,
+  type J2w68ImageKey, type J2w68SaveRequest, type J2w68WriteRequest, type LiveHid, type LiveScene, type MagneticRecord, type Su68BatchChange,
 } from './liveReadSession';
 import {
-  adoptScene, adoptSnapshot, afterBatch, afterBatchFailure, afterFailure, afterMagneticEdit, afterSave, afterWrite,
+  adoptScene, adoptSnapshot, afterBatch, afterBatchFailure, afterFailure, afterMagneticEdit, afterSave, afterWrite, afterWriteBatch,
   disconnectedNote, driverRamOnlyNote, emptyLiveState, forgetMacroSteps, hidDisconnected, isPreSendFailure, knownMacroSteps, ramOnlyNote, saveBase, savedFamilyOf, sessionDisconnected,
-  unsavedFamilyOf, writeBase, type InFlightTask, type LiveNote, type LiveState,
+  unsavedFamilyOf, writeBase, type InFlightTask, type LiveNote, type LiveState, type WriteBatchStep,
 } from './liveState';
 import { lightPageSelector, readCounterStrakeMode, readProgrammingBindings } from '../../tools/encode_j2w68_remap';
 import { j2w68ComboPageSelector, readJ2w68ComboBaseline, readJ2w68DeviceConfig, readJ2w68MacroDescriptor } from '../../tools/decode_j2w68';
@@ -195,6 +195,36 @@ export function useLiveRead() {
     );
   }
 
+  // Several one-record writes of one family (per-key lighting), each its own
+  // verified transaction on one handle: the first is verified against the shown
+  // image, each later one against the previous readback. Stops at the first
+  // result that is not applied or unchanged, or at the first refusal.
+  function writeBatch(steps: readonly WriteBatchStep[], label: string) {
+    if (steps.length === 0) { setError(`Check at least one key (${label}). No settings frame was sent.`); return; }
+    let targets: ReturnType<typeof j2w68WriteTarget>[];
+    try { targets = steps.map(step => j2w68WriteTarget(step.request)); } catch (failure) { setError(message(failure)); return; }
+    const target = targets[0].target;
+    if (targets.some(entry => entry.target !== target)) { setError('A batch writes one table only. No settings frame was sent.'); return; }
+    const owner = bound();
+    const base = writeBase(liveRef.current, steps[0].request, target);
+    if (!owner || !base) { setError(`Read the keyboard before this write (${label}). No settings frame was sent.`); return; }
+    setWriteNote(null);
+    const runs = steps.map((step, i) => ({
+      request: step.request,
+      base: i === 0 ? base : (scene: LiveScene | undefined) => scene!.images[target]!,
+    }));
+    return task(
+      (hid, signal) => writeOwnedSu68Steps(hid, signal, runs, owner, { trace: record }),
+      outcome => {
+        let note: LiveNote | undefined;
+        setLive(state => { const next = afterWriteBatch(state, steps, outcome, label); note = next.note; return next.state; });
+        setWriteNote(note ?? null);
+      },
+      undefined,
+      { families: [unsavedFamilyOf(steps[0].request)].filter(f => f !== null), label, owner },
+    );
+  }
+
   // Counter-strafe: planned from the shown images before any I/O (liveCounterStrafe.ts).
   function writeCounterStrafe(mode: J2w68CounterStrafeMode) {
     const plan = planCounterStrafe(liveRef.current, mode);
@@ -366,7 +396,7 @@ export function useLiveRead() {
     restorePosition: canRestore && previous ? { row: previous.record.row, column: previous.record.column } : null,
     onRead: read, onActivateMagneticBank: activateMagneticBank, onReadInfo: readInfo, onReadPageCrcs: readPageCrcs,
     onReadPage: readPage, onReadLayer1Macro: () => readPage(0x02, true), onReadScene: readScene, onWrite: write,
-    onSave: save, onWriteCounterStrafe: writeCounterStrafe, onDisconnect: disconnect, onApply, onRestore, canRestore,
+    onSave: save, onWriteBatch: writeBatch, onWriteCounterStrafe: writeCounterStrafe, onDisconnect: disconnect, onApply, onRestore, canRestore,
     onApplyMagneticBatch: applyMagneticBatch };
 }
 

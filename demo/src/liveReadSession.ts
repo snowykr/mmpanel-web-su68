@@ -488,11 +488,13 @@ export async function readOwnedSu68Page(
 }
 
 // Verified writes in order on one handle, each its own transaction with its own
-// shown base (for example the layer-3 selection and then a counter-strafe frame).
+// shown base (for example the layer-3 selection and then a counter-strafe frame),
+// or a base taken from the previous step's readback (a per-key lighting batch).
 // Stops at the first result that is not applied or unchanged. Results that
 // completed are returned even when the session fails afterwards.
 export async function writeOwnedSu68Steps(
-  hid: LiveHid, signal: AbortSignal, steps: readonly { request: J2w68WriteRequest; base: Uint8Array }[], bound: object,
+  hid: LiveHid, signal: AbortSignal,
+  steps: readonly { request: J2w68WriteRequest; base: Uint8Array | ((scene: J2w68Scene | undefined) => Uint8Array) }[], bound: object,
   { trace }: { trace?: J2w68Trace } = {},
 ): Promise<{ results: J2w68WriteResult[]; failure?: unknown }> {
   signal.throwIfAborted();

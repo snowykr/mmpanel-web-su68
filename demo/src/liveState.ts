@@ -8,7 +8,7 @@ import {
   type J2w68WriteResult, type LiveScene, type LiveSnapshot, type MagneticRecord,
 } from './liveReadSession.ts';
 import {
-  J2W68_DRIVER_SAVE_KEYS, J2w68FirmwareError, J2w68StaleError, j2w68BankKey, j2w68ProgrammingKey, type J2w68KnownMacroSteps,
+  J2W68_DRIVER_SAVE_KEYS, J2w68FirmwareError, J2w68StaleError, j2w68BankKey, j2w68ProgrammingKey, j2w68WriteTarget, type J2w68KnownMacroSteps,
   type J2w68StepCheck,
 } from '../../tools/j2w68_transaction.ts';
 import type { J2w68MacroStep } from '../../tools/j2w68_frames.ts';
@@ -17,14 +17,16 @@ export const disconnectedNote = 'The keyboard disconnected. Unsaved RAM edits on
 export const ramOnlyNote = 'Applied (RAM only): lost on reconnect or power cycle until it is saved to the keyboard.';
 // Every Fn release on the keyboard makes the firmware run the 08 f2 save itself
 // (unsolicited SAVE_END, claude-fn-save-* 2026-11-23); banks and layers are not saved.
-export const fnSaveNote = 'Pressing Fn on the keyboard makes the firmware save device settings and lighting (as 08 f2 does), so those edits may already be saved; magnetic and Programming edits are not affected. A Fn press during a Studio read makes it fail, and during a write or save it usually makes it unconfirmed; its SAVE_END looks like any other, so a Combo write or save whose own SAVE_END went missing at that moment rests on its readback alone.';
+export const fnSaveNote = 'Pressing Fn on the keyboard makes the firmware save device settings and lighting, including MixTop (as 08 f2 does), so those edits may already be saved; magnetic, Programming and MixEnter edits are not affected. A Fn press during a Studio read makes it fail, and during a write or save it usually makes it unconfirmed; its SAVE_END looks like any other, so a Combo write or save whose own SAVE_END went missing at that moment rests on its readback alone.';
 export const driverRamOnlyNote = 'Applied (RAM only): lost on reconnect or power cycle unless saved; any Fn release on the keyboard also saves device settings and lighting.';
+// MixEnter has its own save (08 c5); a Fn release did not keep it (claude-phys2-20261123t065213z).
+export const meRamOnlyNote = 'Applied (RAM only): lost on reconnect or power cycle until "Save MixEnter" saves it; a Fn release on the keyboard does not save MixEnter.';
 // The sequence pages report saved steps only (claude-f-macro, claude-w-limits-*).
 export const macroStepsNote = 'The steps were sent once, but the keyboard cannot report unsaved macro steps; "Save Programming layer" saves them and then reads them back.';
 export const comboSavedNote = 'Combo writes save themselves: the keyboard wrote the slot to flash at once (there is nothing to save and no unsaved entry).';
 
 export function ramOnlyNoteFor(family: UnsavedFamily | null) {
-  return family === 'driver' ? driverRamOnlyNote : ramOnlyNote;
+  return family === 'driver' ? driverRamOnlyNote : family === 'me' ? meRamOnlyNote : ramOnlyNote;
 }
 
 // One entry per table a save command persists.
@@ -141,7 +143,9 @@ export function unsavedFamilyOf(request: J2w68WriteRequest): UnsavedFamily | nul
     case 'key-remap': case 'key-reset': case 'key-dks': case 'key-fn': case 'key-media': case 'key-macro':
       return j2w68ProgrammingKey(request.layer);
     case 'counter-strafe': return 'p3';
-    case 'dev': case 'light': case 'mb': case 'mb-eq': case 'mc': return 'driver';
+    case 'dev': case 'light': case 'mb': case 'mb-eq': case 'mc':
+    case 'mt-static': case 'mt-breath': case 'mt-off': case 'mt-reset-colours': return 'driver';
+    case 'me': return 'me';
     case 'g24': case 'combo-trigger': case 'combo-command': case 'combo-reset': return null;
   }
 }
@@ -392,6 +396,46 @@ export function afterMagneticEdit(state: LiveState, outcome: {
 // Run a task's transition only if no disconnect happened since it started.
 export function applyIfCurrent<T extends { state: LiveState }>(state: LiveState, generation: number, transition: (state: LiveState) => T): T | null {
   return isCurrent(state, generation) ? transition(state) : null;
+}
+
+// A batch of one-record writes on one handle (per-key lighting), each its own
+// verified transaction, stopped at the first result that is not applied or
+// unchanged or at the first refusal. Every result that ran is adopted like a
+// single write; `failure` is what stopped the session, if anything.
+export type WriteBatchStep = { request: J2w68WriteRequest; label: string };
+export function afterWriteBatch(
+  state: LiveState, steps: readonly WriteBatchStep[], { results, failure }: { results: readonly J2w68WriteResult[]; failure?: unknown },
+  label: string,
+): { state: LiveState; note: LiveNote } {
+  let next = state;
+  let last: LiveNote | null = null;
+  for (const [i, result] of results.entries()) {
+    const outcome = afterWrite(next, steps[i].request, result, steps[i].label, j2w68WriteTarget(steps[i].request).reads);
+    next = outcome.state;
+    last = outcome.note;
+  }
+  const applied = results.filter(result => result.outcome === 'applied').length;
+  const unchanged = results.filter(result => result.outcome === 'unchanged').length;
+  const stoppedAt = results.findIndex(result => result.outcome !== 'applied' && result.outcome !== 'unchanged');
+  const counts = `${applied} of ${steps.length} key(s) verified by complete readback, ${unchanged} already held it (no frame sent)`;
+  const family = steps[0] ? unsavedFamilyOf(steps[0].request) : null;
+  const ram = applied ? ` ${ramOnlyNoteFor(family)}` : '';
+  if (stoppedAt >= 0) {
+    const rest = steps.length - stoppedAt - 1;
+    return { state: next, note: { tone: 'alert', text: `${label}: ${counts}; stopped: ${last?.text ?? steps[stoppedAt].label}${rest ? ` ${rest} key(s) were not attempted.` : ''}${ram}` } };
+  }
+  if (failure !== undefined) {
+    const index = results.length;
+    if (index < steps.length) {
+      // That step threw before its frame was sent (a refusal, or the pre-read failed).
+      const outcome = afterFailure(next, failure, steps[index].label, j2w68WriteTarget(steps[index].request).reads);
+      const rest = steps.length - index - 1;
+      return { state: outcome.state, note: { tone: 'alert', text: `${label}: ${counts}; stopped before ${steps[index].label}: ${outcome.error}${rest ? ` ${rest} more key(s) were not attempted.` : ''}${ram}` } };
+    }
+    const reads = steps[0] ? j2w68WriteTarget(steps[0].request).reads : [];
+    return { state: forget(next, reads), note: { tone: 'alert', text: `${label}: ${counts}; the session then failed (${message(failure)}); read the keyboard again.${ram}` } };
+  }
+  return { state: next, note: { tone: 'status', text: `${label}: ${counts}.${ram}` } };
 }
 
 // A finished magnetic batch. A batch in which every record was skipped changed
