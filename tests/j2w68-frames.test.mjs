@@ -257,20 +257,51 @@ test('no encoder exists for calibration, firmware, reset, lag test or apply-to-a
 });
 
 
-test('counter-strafe selectors are the bare KEY frames 08 03 09 / 0a / 0b', async () => {
+test('counter-strafe selectors are KEY frames 08 03 09 / 0a / 0b carrying the page total in bytes 4–5', async () => {
   const { encodeJ2w68CounterStrafe } = await import('../tools/j2w68_frames.ts');
   const { expectJ2w68CounterStrafeAfter, readJ2w68CounterStrafe } = await import('../tools/j2w68_expect.ts');
-  assert.equal(logical(encodeJ2w68CounterStrafe('wasdDks')), pad('080309'));
-  assert.equal(logical(encodeJ2w68CounterStrafe('off')), pad('08030a'));
-  assert.equal(logical(encodeJ2w68CounterStrafe('snap')), pad('08030b'));
-  assert.throws(() => encodeJ2w68CounterStrafe('socd'), RangeError);
+  assert.equal(logical(encodeJ2w68CounterStrafe('wasdDks', 0)), pad('080309'));
+  assert.equal(logical(encodeJ2w68CounterStrafe('off', 0)), pad('08030a'));
+  assert.equal(logical(encodeJ2w68CounterStrafe('snap', 0)), pad('08030b'));
+  // claude-x-cs-allstep2-20261123t181851z: `04 00` (the current total of 4) kept all_step.
+  assert.equal(logical(encodeJ2w68CounterStrafe('snap', 4)), pad('08030b000400'));
+  assert.throws(() => encodeJ2w68CounterStrafe('socd', 0), RangeError);
+  for (const bad of [undefined, -1, 0x10000, 1.5]) assert.throws(() => encodeJ2w68CounterStrafe('off', bad), RangeError, String(bad));
   const page = unhex(bases.programming);
   assert.equal(readJ2w68CounterStrafe(page), 'off');
-  const wasd = expectJ2w68CounterStrafeAfter(page, encodeJ2w68CounterStrafe('wasdDks'));
+  const wasd = expectJ2w68CounterStrafeAfter(page, encodeJ2w68CounterStrafe('wasdDks', 0));
   assert.equal(readJ2w68CounterStrafe(wasd), 'wasdDks');
-  assert.equal(readJ2w68CounterStrafe(expectJ2w68CounterStrafeAfter(wasd, encodeJ2w68CounterStrafe('snap'))), 'mixed');
-  assert.deepEqual(expectJ2w68CounterStrafeAfter(wasd, encodeJ2w68CounterStrafe('off')), page);
+  assert.equal(readJ2w68CounterStrafe(expectJ2w68CounterStrafeAfter(wasd, encodeJ2w68CounterStrafe('snap', 0))), 'mixed');
+  assert.deepEqual(expectJ2w68CounterStrafeAfter(wasd, encodeJ2w68CounterStrafe('off', 0)), page);
   const odd = Uint8Array.from(page);
   odd[1096] = 4; // W without S: not a measured marker state
-  assert.throws(() => expectJ2w68CounterStrafeAfter(odd, encodeJ2w68CounterStrafe('off')), RangeError);
+  assert.throws(() => expectJ2w68CounterStrafeAfter(odd, encodeJ2w68CounterStrafe('off', 0)), RangeError);
+  // A page with a total of 4: only a selector carrying 4 is predicted, and all_step stays 4.
+  const withTotal = Uint8Array.from(page);
+  new DataView(withTotal.buffer).setUint32(4, 4, true);
+  const kept = expectJ2w68CounterStrafeAfter(withTotal, encodeJ2w68CounterStrafe('snap', 4));
+  assert.equal(new DataView(kept.buffer).getUint32(4, true), 4);
+  assert.throws(() => expectJ2w68CounterStrafeAfter(withTotal, encodeJ2w68CounterStrafe('snap', 0)), /overwrite all_step/);
+});
+
+test('DKS interval to all: byte 19 = 1, and the interval goes to all 75 records of the page (claude-x-dksall)', async () => {
+  const { expectJ2w68ProgrammingAfter } = await import('../tools/j2w68_expect.ts');
+  const frame = encodeJ2w68KeyDks({ row: 0, col: 7, desRow: 1, desCol: 8, interval: 42, intervalToAll: true });
+  assert.equal(logical(frame), '08030100000000070400010800000000002a0001');
+  assert.equal(logical(encodeJ2w68KeyDks({ row: 0, col: 7, desRow: 1, desCol: 8, interval: 42 })).slice(-2), '00');
+  assert.throws(() => encodeJ2w68KeyDks({ row: 0, col: 7, desRow: 1, desCol: 8, interval: 42, intervalToAll: 1 }), RangeError);
+  const page = unhex(bases.programming);
+  const after = expectJ2w68ProgrammingAfter(page, frame).expected;
+  // Key 7: mode 4 and its pair (row 1, column 8); every record: interval 42 (from the default 20).
+  const manual = Uint8Array.from(page);
+  const target = 8 + 64 * 7;
+  manual.set([4], target);
+  manual.set([1, 8], target + 53);
+  for (let i = 0; i < 75; i++) manual.set([42, 0], 8 + 64 * i + 62);
+  assert.deepEqual(after, manual);
+  // Byte 19 = 1 on a remap is not a measured frame.
+  const remap = logical(encodeJ2w68KeyRemap({ row: 0, col: 7, desRow: 3, desCol: 5 }));
+  const bad = unhex(remap.slice(0, -2) + '01');
+  const { frameJ2w68Output } = await import('../tools/decode_j2w68.ts');
+  assert.throws(() => expectJ2w68ProgrammingAfter(page, frameJ2w68Output(bad)), /Byte 19/);
 });

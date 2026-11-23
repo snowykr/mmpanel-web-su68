@@ -356,7 +356,9 @@ export type J2w68WriteRequest =
   // A stock mouse target (button, wheel or ±8 move), mode 1 or rapid fire.
   | ({ kind: 'key-mouse'; mouse: J2w68MouseAction; rapidFire?: number } & KeyTarget)
   | ({ kind: 'key-reset' } & KeyTarget)
-  | ({ kind: 'key-dks'; desRow: number; desCol: number; interval: number } & KeyTarget)
+  // `intervalToAll`: byte 19 = 1 (stock DKS "apply to all"): every one of the 75
+  // records of the active layer also takes the interval (claude-x-dksall-20261123t181930z).
+  | ({ kind: 'key-dks'; desRow: number; desCol: number; interval: number; intervalToAll?: boolean } & KeyTarget)
   | ({ kind: 'key-dks-mouse'; button: 1 | 2 | 4; interval: number } & KeyTarget)
   | ({ kind: 'key-fn'; layerNum: 0 | 1 | 2 | 3 } & KeyTarget)
   | ({ kind: 'key-media'; index: number; data: number } & KeyTarget)
@@ -521,6 +523,9 @@ function keyPlan(request: KeyRequest): Plan {
   if (request.kind === 'key-mouse') mouseFieldsOf(request.mouse);
   if (request.kind === 'key-dks-mouse' && ![1, 2, 4].includes(request.button)) throw new RangeError('A DKS mouse target is button 1, 2 or 4');
   if (request.kind === 'key-lock') flagIn('key lock flag', request.locked);
+  if (request.kind === 'key-dks' && request.intervalToAll !== undefined && typeof request.intervalToAll !== 'boolean') {
+    throw new RangeError('intervalToAll must be true or false');
+  }
   const target = j2w68ProgrammingKey(layer);
   return {
     family: 'key', target, reads: ['dev', target], receipt: 'key-receipt', receiptTimeoutMs: J2W68_KEY_RECEIPT_TIMEOUT_MS,
@@ -547,7 +552,8 @@ function keyPlan(request: KeyRequest): Plan {
       switch (request.kind) {
         case 'key-remap': frame = encodeJ2w68KeyRemap({ ...address, desRow: request.desRow, desCol: request.desCol, ...rapidFireOf(request.rapidFire) }); break;
         case 'key-mouse': frame = encodeJ2w68KeyMouseRemap({ ...address, mouse: mouseFieldsOf(request.mouse), ...rapidFireOf(request.rapidFire) }); break;
-        case 'key-dks': frame = encodeJ2w68KeyDks({ ...address, desRow: request.desRow, desCol: request.desCol, interval: request.interval }); break;
+        case 'key-dks': frame = encodeJ2w68KeyDks({ ...address, desRow: request.desRow, desCol: request.desCol, interval: request.interval,
+          intervalToAll: request.intervalToAll ?? false }); break;
         case 'key-dks-mouse': frame = encodeJ2w68KeyDksMouse({ ...address, button: request.button, interval: request.interval }); break;
         // layer_num 0–3 are stored as sent (claude-x-keyover-20261123t144443z).
         case 'key-fn': frame = encodeJ2w68KeyFn({ ...address, layerNum: intIn('FN layer number', request.layerNum, 0, 3) }); break;
@@ -883,7 +889,7 @@ function planJ2w68Write(request: J2w68WriteRequest): Plan {
     case 'combo-trigger': case 'combo-command': case 'combo-reset': case 'combo-active': case 'combo-clear':
       return comboPlan(request);
     case 'counter-strafe': {
-      const frame = encodeJ2w68CounterStrafe(request.mode); // validates the mode before any I/O
+      encodeJ2w68CounterStrafe(request.mode, 0); // validates the mode before any I/O
       return {
         // Hardware: the `00 c8` receipt came 1–2 ms after the frame in the later native and
         // Studio runs, but about 2.01 s after it in all three frames of the earlier
@@ -893,7 +899,10 @@ function planJ2w68Write(request: J2w68WriteRequest): Plan {
         persistence: 'ram', alwaysSend: false,
         build(scene) {
           requireActiveLayer(scene, 2);
-          requireConsistentMacroTotal(image(scene, 'p3'));
+          // The selector stores bytes 4–5 into all_step: carry the fresh page's total
+          // so a layer-3 page holding macros keeps it (claude-x-cs-allstep-20261123t181817z).
+          const allStep = requireConsistentMacroTotal(image(scene, 'p3'));
+          const frame = encodeJ2w68CounterStrafe(request.mode, allStep);
           return { frame, ...exact(expectJ2w68CounterStrafeAfter(image(scene, 'p3'), frame)) };
         },
       };

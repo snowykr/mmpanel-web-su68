@@ -14,8 +14,9 @@ const fnCommand = 0x03;
 const dksCommand = 0x04;
 
 // Counter-strafe changes key_t.mode of W (1,2), A (2,1), S (2,2) and D (2,3) on
-// layer 3 to KEY_MODE DKS (4) or SNAP (5). The frames are the bare PROG_CMD
-// WASD_DKS_SET_ON (0x09), WASD_DKS_SNAP_SET_OFF (0x0a) and SNAP_TAB_SET_ON (0x0b).
+// layer 3 to KEY_MODE DKS (4) or SNAP (5). The frames are PROG_CMD
+// WASD_DKS_SET_ON (0x09), WASD_DKS_SNAP_SET_OFF (0x0a) and SNAP_TAB_SET_ON (0x0b);
+// they also store bytes 4–5 into all_step (see encodeJ2w68CounterStrafe).
 // D, at full offset 2120, is omitted by the advertised projection.
 const wasdModeOffsets = [1096, 1992, 2056, 2120] as const;
 const snapModeOffsets = [1992, 2120] as const;

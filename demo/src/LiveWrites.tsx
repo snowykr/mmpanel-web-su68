@@ -141,6 +141,7 @@ function ProgrammingPanel({ busy, scene, onReadScene, onWrite, onWriteCounterStr
   const [rapidFire, setRapidFire] = useState(0);
   const [dksKind, setDksKind] = useState<'key' | 'mouse'>('key');
   const [dksButton, setDksButton] = useState<1 | 2 | 4>(1);
+  const [dksToAll, setDksToAll] = useState(false);
   const dev = scene?.images.dev;
   const active = dev && dev[2] <= 2 ? dev[2] as 0 | 1 | 2 : null;
   const page = active === null ? undefined : scene?.images[programmingKeys[active]];
@@ -226,12 +227,17 @@ function ProgrammingPanel({ busy, scene, onReadScene, onWrite, onWriteCounterStr
         </> : <SelectField label="DKS mouse button" value={dksButton} options={[[1, 'Left button'], [2, 'Right button'], [4, 'Middle button']]} onChange={value => setDksButton(value as 1 | 2 | 4)} />}
         <NumberField label="DKS interval (raw, 1–255)" value={dksInterval} min={1} max={255} onChange={setDksInterval} />
       </div>
+      {dksKind === 'key' && <label className="muted"><input type="checkbox" checked={dksToAll} disabled={blocked}
+        onChange={() => setDksToAll(value => !value)} />{' '}
+        Apply this interval to all 75 keys of {layerName || 'the active layer'} (stock "apply to all", byte 19 = 1; measured natively: the key gets the DKS
+        assignment and every record of the active layer gets this DKS interval, nothing else changes, claude-x-dksall; in Studio tested on the simulated keyboard only)</label>}
       <div className="button-row">
         <button className="quiet" type="button" disabled={setBlocked || !valid(dksInterval, 1, 255)}
           onClick={() => key && onWrite(dksKind === 'key'
-            ? { kind: 'key-dks', ...key, desRow: dksRow, desCol: dksCol, interval: dksInterval }
-            : { kind: 'key-dks-mouse', ...key, button: dksButton, interval: dksInterval }, `DKS on ${target}`)}>Write DKS</button>
-        <span className="muted">The DKS pair is the key the DKS action emits (stored at record bytes 53–54); a mouse button is stored as DKS type 1 with the button (measured with the left button, claude-x-key2; physical effect not observed). Only interval 20 was measured; other intervals rely on readback.</span>
+            ? { kind: 'key-dks', ...key, desRow: dksRow, desCol: dksCol, interval: dksInterval, ...(dksToAll ? { intervalToAll: true } : {}) }
+            : { kind: 'key-dks-mouse', ...key, button: dksButton, interval: dksInterval },
+          `DKS on ${target}${dksKind === 'key' && dksToAll ? `, interval ${dksInterval} to all 75 keys of ${layerName}` : ''}`)}>Write DKS</button>
+        <span className="muted">The DKS pair is the key the DKS action emits (stored at record bytes 53–54); a mouse button is stored as DKS type 1 with the button (measured with the left button, claude-x-key2; physical effect not observed). Only interval 20 was measured; other intervals rely on readback. After "apply to all" the other keys hold a non-default DKS interval: a later set on them returns it to 20 with the rest of the record (predicted; readback decides).</span>
       </div>
       <div className="two-up">
         <SelectField label="FN layer number" value={fnLayer} options={[[0, 'layer_num 0'], [1, 'layer 1'], [2, 'layer 2'], [3, 'layer 3']]} onChange={value => setFnLayer(value as 0 | 1 | 2 | 3)} />

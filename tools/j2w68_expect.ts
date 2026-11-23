@@ -215,6 +215,13 @@ function allStepOf(page: Uint8Array) {
   return new DataView(page.buffer, page.byteOffset, page.byteLength).getUint32(4, true);
 }
 
+// The page's all_step (u4 at bytes 4–7): the value every KEY frame other than
+// the bare lock toggle must carry in bytes 4–5 to keep it.
+export function j2w68ProgrammingAllStep(page: Uint8Array) {
+  requireImage(page, J2W68_IMAGE_BYTES.PROGRAMMING, 'Programming page');
+  return allStepOf(page);
+}
+
 function setAllStep(page: Uint8Array, value: number) {
   new DataView(page.buffer, page.byteOffset, page.byteLength).setUint32(4, value, true);
 }
@@ -241,7 +248,11 @@ function checkTargetFrame(page: Uint8Array, row: number, col: number, family: nu
   } else {
     throw new RangeError('Unmeasured target type');
   }
-  if (logical[19] !== 0) throw new RangeError('Byte 19 (apply to all) was measured only as 0');
+  // Byte 19 (KEY_DKS_INTERVAL_TO_ALL) = 1 was measured only on a DKS set with a
+  // key pair (claude-x-dksall-20261123t181930z).
+  if (logical[19] !== 0 && !(logical[19] === 1 && family === J2W68_KEY_MODE.DKS && type === J2W68_KEY_TYPE.KEY)) {
+    throw new RangeError('Byte 19 (DKS interval to all) was measured only as 0, or as 1 on a DKS set with a key pair');
+  }
   if (family === J2W68_KEY_MODE.MOD) {
     const mode = logical[16];
     const interval = le16(logical, 17);
@@ -423,6 +434,13 @@ export function expectJ2w68ProgrammingAfter(
       after[offset + f.dksType] = logical[9];
       writeTarget(after, offset + f.dksType, logical);
       after.set(logical.subarray(17, 19), offset + f.dksInterval);
+      // claude-x-dksall-20261123t181930z: byte 19 = 1 also gives every one of the
+      // 75 records of the active page that dks.interval; nothing else changes.
+      if (logical[19] === 1) {
+        for (let index = 0; index < 75; index++) {
+          after.set(logical.subarray(17, 19), J2W68_PROGRAMMING_HEADER_BYTES + J2W68_KEY_RECORD_BYTES * index + f.dksInterval);
+        }
+      }
     }
   }
   const maskRecords = (image: Uint8Array) => {
@@ -482,7 +500,8 @@ export function expectJ2w68LayerSequence(page: Uint8Array, known: Readonly<Recor
 // OFF writes key_t.mode 0 to W (1,2), A (2,1), S (2,2) and D (2,3), WASD_ON
 // writes 4 to all four, SNAP_ON writes 5 to A and D only, and no other byte of
 // the page changes. The W/A/S/D records were otherwise at their default records,
-// so that is required here too.
+// so that is required here too. The frame must carry the page's all_step in
+// bytes 4–5 (see encodeJ2w68CounterStrafe), which then stays unchanged.
 const counterStrafeKeys = { w: [1, 2], a: [2, 1], s: [2, 2], d: [2, 3] } as const;
 const modeAt = (row: number, col: number) => j2w68KeyRecordOffset(row, col) + J2W68_KEY_FIELD.mode;
 
@@ -519,7 +538,13 @@ export function expectJ2w68CounterStrafeAfter(page: Uint8Array, frame: J2w68Fram
     [J2W68_PROG_CMD.SNAP_TAB_SET_ON]: [J2W68_KEY_MODE.SNAP, [counterStrafeKeys.a, counterStrafeKeys.d]],
   };
   const entry = values[logical[2]];
-  if (!entry || logical.subarray(3).some(byte => byte !== 0)) throw new RangeError('Not a measured counter-strafe frame');
+  if (!entry || logical[3] !== 0 || logical.subarray(6).some(byte => byte !== 0)) throw new RangeError('Not a measured counter-strafe frame');
+  // The selector stores bytes 4–5 into all_step (claude-x-cs-allstep-20261123t181817z:
+  // zeros took a layer-3 total of 4 to 0); only the page's current total keeps it
+  // (claude-x-cs-allstep2-20261123t181851z), so nothing else is predicted.
+  if (allStepOf(page) > 0xffff || le16(logical, 4) !== allStepOf(page)) {
+    throw new RangeError(`A counter-strafe selector must carry the page's macro step total (${allStepOf(page)}) in bytes 4–5; it would overwrite all_step`);
+  }
   const after = Uint8Array.from(page);
   for (const [row, col] of entry[1]) after[modeAt(row, col)] = entry[0];
   return after;

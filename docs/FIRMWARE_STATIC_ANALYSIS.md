@@ -473,7 +473,7 @@ room for `snap`/`cancel` fields (4,808 bytes = 8 + 75 × 64).
 | `key_mode_t.SNAP = 5` as a `KEY_MODE` value | No (only via `08 03 0b`; the import answer has no mode-5 case) | QC: pair set; JW75/A68: mode stored, no receipt |
 | `PROG_ALL_SET = 3` | Only as import answers | Same as single set + next-key request |
 | `PROG_ALL_RESET = 4`, `PROG_ALL_DATA_GET = 6`, `APPLY_TO_ALL = 7` | No (6 is the device's request) | No-op |
-| `KEY_DKS_INTERVAL_TO_ALL` (byte 19) | Yes (DKS "apply to all"); Studio always sends 0 | Interval to every record of the layer |
+| `KEY_DKS_INTERVAL_TO_ALL` (byte 19) | Yes (DKS "apply to all"); Studio sends 1 only with its "apply to all" option (measured on the SU68, `claude-x-dksall-…`) | Interval to every record of the layer |
 | `MODE`/`KEY_HOT_INTERVAL` (16–18) | Yes (rapid fire) | `mod.mode ≥ 2` repeats |
 | Not declared by J2W68: `key_mode_t.CANCEL = 6`, `PROG_CMD 12 AD_CANCEL_SET_ON`, `snap_key_t`, `cancel_key_t`, `KEY_CAN_BREAK` | — | QC only (`KEY_CAN_BREAK` is declared by A68/JW75/QC but read by none) |
 
@@ -487,7 +487,9 @@ page offsets (`8 + 64 × (row × 15 + col)` + field). SU68 positions: W `(1,2)`,
 A `(2,1)` → 1992, S `(2,2)` → 2056, D `(2,3)` → 2120, F `(2,4)` → 2184,
 ↑ `(3,13)`, ← `(4,12)` → 4616, ↓ `(4,13)`, → `(4,14)` → 4744. Every candidate
 is RAM-only until a Programming save. Each one starts from default W/A/S/D
-(and target) records. None of them is offered by Studio.
+(and target) records. Only #5 has since been measured on the SU68
+(`claude-x-dksall-…`, as predicted) and is offered by Studio; none of the
+others is.
 
 | # | Candidate | Frame | Predicted page change | Expected behaviour | Risk and undo | Confidence |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -502,14 +504,15 @@ is RAM-only until a Programming save. Each one starts from default W/A/S/D
 six images implements them. The `08 03` handler has no field for them, and the
 runtime has no branch for them.
 
-**A hazard in the existing counter-strafe frames.** In every sibling, the bare
-selectors `08 03 09/0a/0b` copy bytes 4–5 into `all_step`. Stock MMPanel and
-Studio send them with zeros. All SU68 counter-strafe measurements ran on
-layers whose `all_step` was 0, so this is untested. If the SU68 does the same,
-a selector on a layer that holds macro steps would zero that layer's
-`all_step`. Studio's exact-page check would then report the write
-unconfirmed, but RAM would already be changed. Until this is measured,
-refuse counter-strafe when the page's `all_step` is non-zero.
+**A hazard in the existing counter-strafe frames (confirmed and fixed).** In
+every sibling, the bare selectors `08 03 09/0a/0b` copy bytes 4–5 into
+`all_step`. Stock MMPanel and Studio sent them with zeros, and all earlier SU68
+counter-strafe measurements ran on layers whose `all_step` was 0. The SU68
+does the same: with a 4-step macro on layer 3, a zero selector set `all_step`
+from 4 to 0, and a selector carrying `04 00` kept it
+(`claude-x-cs-allstep-20261123t181817z`, `-allstep2-20261123t181851z`; see
+[PROTOCOL](PROTOCOL.md#selectors-overwrite-all_step)). Studio now sends the
+fresh page's total in bytes 4–5 instead of refusing.
 
 **Safety notes.** None of these frames touches firmware, the bootloader,
 calibration or flash. A Programming save commits the result, and a reboot
@@ -619,6 +622,7 @@ The superseded many-time-pad tools (`tools/mtp.py`, `tools/fixkey.py`) and
 | Sibling `08 03` handlers: sub-command table, set/reset semantics, mode-store fields, QC per-key SNAP (last input) and cancel (neutral), JW75/A68 SNAP fixed to A/D usages | High for the sibling images (code read directly) |
 | No sibling implements tap-hold, mod-tap, OKS or toggle keys | High for the six images |
 | SU68 SNAP follows the JW75/A68 model (A/D only, no pair fields) | Medium (fits every SU68 measurement; analogy only) |
-| SU68 `08 03` selectors overwrite `all_step` with bytes 4–5 | Low-medium (true in all six siblings; untested on the SU68) |
-| Candidate frames #1–#6 behave as predicted on the SU68 | Low to medium-high per row (see the candidate table) |
+| SU68 `08 03` selectors overwrite `all_step` with bytes 4–5 | Measured on the SU68 (`claude-x-cs-allstep-…`, 4 → 0; fixed in Studio) |
+| Candidate #5 (DKS interval to all, byte 19 = 1) | Measured on the SU68 (`claude-x-dksall-…`: all 75 records of the active layer); offered in Studio |
+| Candidate frames #1–#4 and #6 behave as predicted on the SU68 | Low to medium per row (see the candidate table) |
 | SOCD beyond A/D SNAP, tap-hold/OKS/focus, `pfm`/`dev`/`trans`/FPS in SU68 firmware | Undetermined |

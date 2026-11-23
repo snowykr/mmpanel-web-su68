@@ -97,6 +97,30 @@ test('unmeasured markers or a non-default W/A/S/D record are refused before the 
   assert.equal(planCounterStrafe(emptyLiveState, 'off').kind, 'refused');
 });
 
+// claude-x-cs-allstep-20261123t181817z (digest §51): the selector stores bytes 4–5 into
+// all_step; Studio used to send 0 there, destroying a layer-3 macro total. The fake's own
+// model (not the matrix rig) applies "bytes 4–5 → all_step".
+test('Studio counter-strafe on a layer 3 holding a 4-step macro keeps the page total', async () => {
+  const p3 = unhex(bases.programming);
+  p3.set(unhex(programmingTokens['13']), 0);
+  const view = new DataView(p3.buffer);
+  const o = 8 + 64 * 7;
+  p3[o] = 1;
+  view.setUint16(o + 20, 4, true);
+  [0, 0x10, 0x20, 0x30, 0x40, 0x50].forEach((gap, i) => view.setUint32(o + 28 + 4 * i, 0x20004000 + gap, true));
+  view.setUint32(4, 4, true);
+  const fake = createFakeSu68({ pages: { 0x01: unhex(bases.devInit), 0x02: (() => { const p = unhex(bases.programming); p.set(unhex(programmingTokens['02']), 0); return p; })(), 0x13: p3 } });
+  const r = { fake, hid: Object.assign(new EventTarget(), { getDevices: async () => [fake.device], requestDevice: async () => { throw new Error('No chooser in tests'); } }) };
+  const state = await shown(r);
+  const { plan, note, state: next } = await run(r, state, 'wasdDks');
+  assert.equal(plan.kind, 'run');
+  assert.equal(note.tone, 'status', note.text);
+  assert.equal(r.fake.log.writes.at(-1).slice(0, 12), '080309000400');
+  const after = next.scene.images.p3;
+  assert.equal(new DataView(after.buffer, after.byteOffset).getUint32(4, true), 4);
+  assert.equal(markers(after), '4444');
+});
+
 test('an applied layer selection followed by a stale page 0x13 says what happened and never "no settings frame was sent"', async () => {
   const r = rig();
   const state = await shown(r);

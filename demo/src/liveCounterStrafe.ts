@@ -5,7 +5,9 @@
 import { writeOwnedSu68Steps, type J2w68WriteRequest, type J2w68WriteResult, type LiveHid } from './liveReadSession.ts';
 import { afterFailure, afterWrite, forget, isPreSendFailure, ramOnlyNote, type LiveNote, type LiveState, type UnsavedFamily } from './liveState.ts';
 import { encodeJ2w68CounterStrafe, type J2w68CounterStrafeMode } from '../../tools/j2w68_frames.ts';
-import { expectJ2w68CounterStrafeAfter, isJ2w68CounterStrafeBaseDefault, readJ2w68CounterStrafe } from '../../tools/j2w68_expect.ts';
+import {
+  expectJ2w68CounterStrafeAfter, isJ2w68CounterStrafeBaseDefault, j2w68ProgrammingAllStep, readJ2w68CounterStrafe,
+} from '../../tools/j2w68_expect.ts';
 import { j2w68WriteTarget } from '../../tools/j2w68_transaction.ts';
 import type { J2w68Trace } from '../../tools/read_j2w68.ts';
 
@@ -39,7 +41,14 @@ export function planCounterStrafe(state: LiveState, mode: J2w68CounterStrafeMode
   if (!isJ2w68CounterStrafeBaseDefault(images.p3)) {
     return { kind: 'refused', error: 'The W, A, S or D record on Programming layer 3 differs from its default record apart from the mode byte; counter-strafe was measured only on default records. No settings frame was sent.' };
   }
-  const expected = expectJ2w68CounterStrafeAfter(images.p3, encodeJ2w68CounterStrafe(mode));
+  // The selector carries the shown page's all_step (it stores bytes 4–5 there);
+  // the transaction rebuilds it from the fresh preimage before sending.
+  let expected: Uint8Array;
+  try {
+    expected = expectJ2w68CounterStrafeAfter(images.p3, encodeJ2w68CounterStrafe(mode, j2w68ProgrammingAllStep(images.p3)));
+  } catch (failure) {
+    return { kind: 'refused', error: `${failure instanceof Error ? failure.message : String(failure)}. No settings frame was sent.` };
+  }
   if (sameBytes(expected, images.p3)) {
     return { kind: 'nothing', note: { tone: 'status', text: `${label}: page 0x13 already holds this mode. No settings frame was sent and the Programming layer was not changed.` } };
   }

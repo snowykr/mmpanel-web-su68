@@ -28,6 +28,10 @@
 // column-major rules of claude-x-auxmap/-memap (see mixTop and mixEnter below);
 // MB (`08 05`) and MixCircle (`08 0b 00`) store the measured per-mode fields, and
 // KEY sets replace any other assignment and clear a macro (claude-x-keyover).
+// Every KEY set, reset, macro header and counter-strafe selector stores frame
+// bytes 4–5 into the active page's all_step (claude-x-cs-allstep, sibling
+// firmware); only the bare lock toggle leaves it. DKS with byte 19 = 1 gives all
+// 75 records of the active page its interval (claude-x-dksall).
 // stickyFlags starts with the ff flags a Fn release leaves on every later status
 // frame; api.fnRelease() emits the Fn release's SAVE_END and turns them on.
 //
@@ -365,13 +369,15 @@ export function createFakeSu68(init = {}, options = {}) {
       // step count, is_roll, is_combo and roll_delay (+20..+28) stay as they were
       // (claude-studio-clean-stale-20261123t152141z). Those bytes are never touched by
       // a set, so leftovers of an earlier set over a macro stay too.
+      // Every set stores bytes 4–5 into all_step, over a macro or not (the
+      // sibling-firmware `08 03` handler, docs/FIRMWARE_STATIC_ANALYSIS.md).
       const index = logical[6] * 15 + logical[7];
       const o = recordOffset(index);
       const record = factoryRecord(logical[6], logical[7]);
       const overMacro = page[o] === 1 && le16(page, o + 20) > 0;
       record.set(page.subarray(o + 20, o + 28), 20);
+      new DataView(page.buffer).setUint32(4, le16(logical, 4), true);
       if (overMacro) {
-        new DataView(page.buffer).setUint32(4, le16(logical, 4), true);
         if (steps[layer].delete(index)) dirty[layer] = true;
       } else record.set(page.subarray(o + 28, o + 52), 28);
       const mode = logical[8];
@@ -388,6 +394,11 @@ export function createFakeSu68(init = {}, options = {}) {
       if (mode === 3) { record[0] = 3; record[4] = logical[9]; }
       if (mode === 4) { record[0] = 4; target(52); record.set(logical.subarray(17, 19), 62); }
       page.set(record, o);
+      // claude-x-dksall-20261123t181930z: DKS with byte 19 = 1 gives every one of the
+      // 75 records of the active page that dks.interval (record +62).
+      if (mode === 4 && logical[19] === 1) {
+        for (let i = 0; i < 75; i++) page.set(logical.subarray(17, 19), recordOffset(i) + 62);
+      } else if (logical[19] !== 0) throw new Error(`Fake SU68 has no model for KEY byte 19 here ${toHex(logical)}`);
       return [keyReceipt()];
     }
     if (logical[1] === 0x03 && logical[2] === 0x02) {
@@ -531,11 +542,14 @@ export function createFakeSu68(init = {}, options = {}) {
       return [];
     }
     if (command === 0x03 && [0x09, 0x0a, 0x0b].includes(logical[2])) {
-      // Counter-strafe selectors: key_t.mode of W/A/S/D (or A/D for SNAP) on the active layer.
+      // Counter-strafe selectors: key_t.mode of W/A/S/D (or A/D for SNAP) on the active
+      // layer, and bytes 4–5 into all_step (claude-x-cs-allstep-20261123t181817z: zeros
+      // took a layer-3 total of 4 to 0; claude-x-cs-allstep2: `04 00` kept it).
       const page = pages[programmingSelectors[dev()[2]]];
       const value = { 0x09: 4, 0x0a: 0, 0x0b: 5 }[logical[2]];
       const keys = logical[2] === 0x0b ? [[2, 1], [2, 3]] : [[1, 2], [2, 1], [2, 2], [2, 3]];
       for (const [row, col] of keys) page[8 + 64 * (row * 15 + col)] = value;
+      new DataView(page.buffer).setUint32(4, le16(logical, 4), true);
       return [status([1, [0xc1, 0xc2, 0xc8][dev()[2]]], [8, 0xff], [12, 0xff], [14, 0xff])];
     }
     if (command === 0x11) { pages[0x11].set(logical.subarray(2, 20), 0); return []; }

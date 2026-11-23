@@ -339,6 +339,40 @@ test('simulated keyboard: a remap over a macro clears it (words zero, remaining 
   assert.equal(state.unsaved[0].family, 'p1');
 });
 
+// claude-x-cs-allstep-20261123t181817z (digest §51): a counter-strafe selector stores frame
+// bytes 4–5 into all_step. Restoring the markers on a layer 3 that holds a macro must keep
+// the page total (the planner builds every selector from the predicted preimage).
+test('simulated keyboard: restoring counter-strafe on a layer 3 holding a macro keeps its macro step total', async () => {
+  const p = pages();
+  p[0x01][2] = 2; // layer 3 active
+  const o = record(0, 7);
+  const view = new DataView(p[0x13].buffer);
+  p[0x13][o] = 1;
+  view.setUint16(o + 20, 4, true);
+  p[0x13][o + 23] = 0;
+  [0, 0x10, 0x20, 0x30, 0x40, 0x50].forEach((gap, i) => view.setUint32(o + 28 + 4 * i, 0x20004000 + gap, true));
+  view.setUint32(4, 4, true);
+  const steps = [{ row: 3, col: 1, down: true, interval: 0 }, { row: 3, col: 2, down: true, interval: 10 },
+    { row: 3, col: 1, down: false, interval: 10 }, { row: 3, col: 2, down: false, interval: 10 }];
+  const backupShown = shownFrom(p);
+  backupShown.images.p3 = Uint8Array.from(p[0x13]);
+  backupShown.images.p3[record(2, 1)] = 5; backupShown.images.p3[record(2, 3)] = 5; // SNAP
+  const backup = backupOf(backupShown, { macroSteps: [{}, {}, { 7: steps }] });
+  const fake = createFakeSu68({ pages: p });
+  const hid = Object.assign(new EventTarget(), { getDevices: async () => [fake.device], requestDevice: async () => { throw new Error('No chooser'); } });
+  const scene = await readOwnedSu68Scene(hid, signal(), deviceBackupKeys, undefined, { firmware: true });
+  const plan = planDeviceRestore(backup, scene, { families: ['p3'], sessionSteps: [{}, {}, { 7: steps }] });
+  assert.equal(plan.refused, null);
+  assert.deepEqual(kinds(plan), ['counter-strafe']);
+  assert.deepEqual(plan.notRestored.filter(entry => !/token/.test(entry.item)), []);
+  const outcome = await runOwnedSu68Steps(hid, signal(), plan.steps, plan.shown, scene);
+  assert.deepEqual(outcome.results.map(entry => entry.result.outcome), ['applied']);
+  assert.equal(fake.log.writes.at(-1).slice(0, 12), '08030b000400', 'the selector carries the page total 4');
+  const after = outcome.results[0].result.after.images.p3;
+  assert.equal(new DataView(after.buffer, after.byteOffset).getUint32(4, true), 4);
+  assert.deepEqual(after, backup.images.p3);
+});
+
 // claude-studio-clean-stale-20261123t152141z: a set over a macro keeps the macro's
 // step count and flags, so restoring a remap over a macro record plans set, reset, set.
 test('restore a remap over a macro record: remap, reset (clears the count and flags it leaves), remap again', () => {

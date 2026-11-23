@@ -78,10 +78,13 @@ export function encodeJ2w68MagSingleReset(bank: 0 | 1 | 2, row: number, col: num
 // KEY (`08 03`). The source key is (KEY_ROW, KEY_COL), both zero-based. KEY_MEM
 // (byte 3) is ignored by firmware 1.5.7: the active dev_cfg_t.key_layer picks
 // the page. It defaults to 0; stock writes the layer index there.
-// `allStep` (KEY_ALL_STEP, bytes 4–5) is the page's total macro step count. The
-// measured set frames carried the page's unchanged total; a caller that builds
-// from a fresh page passes that page's current total (or the remaining total
-// for a reset).
+// `allStep` (KEY_ALL_STEP, bytes 4–5) is the page's total macro step count.
+// Every KEY frame except the bare lock toggle stores bytes 4–5 into the active
+// page's all_step (the sibling-firmware `08 03` handler; on the SU68 measured
+// for sets, resets and the counter-strafe selectors, claude-x-cs-allstep-
+// 20261123t181817z). A caller that builds from a fresh page therefore passes
+// that page's current total (or the remaining total after a reset or a set
+// over a macro); 0 on a layer that holds macros destroys its total.
 
 type KeyAddress = { row: number; col: number; keyMem?: number; allStep?: number };
 
@@ -186,15 +189,20 @@ export function encodeJ2w68KeyMedia({ index, data, upClear = 0, ...address }: J2
 
 // DKS: KEY_MODE 4; the trigger (desRow one-based, desCol zero-based) lands in
 // dks_key_t.key_row/key_col and KEY_DKS_INTERVAL (LE16 at 17) in dks.interval.
-// KEY_DKS_INTERVAL_TO_ALL (byte 19) is always 0.
-export type J2w68KeyDks = KeyAddress & { desRow: number; desCol: number; interval: number };
+// KEY_DKS_INTERVAL_TO_ALL (byte 19) is 1 only with `intervalToAll`, as stock
+// MMPanel sends its DKS "apply to all": the target takes the DKS assignment and
+// every one of the 75 records of the active page takes dks.interval (record
+// +62, LE16) (claude-x-dksall-20261123t181930z, interval 42 on layer 1).
+export type J2w68KeyDks = KeyAddress & { desRow: number; desCol: number; interval: number; intervalToAll?: boolean };
 
-export function encodeJ2w68KeyDks({ desRow: row1, desCol: col0, interval, ...address }: J2w68KeyDks) {
+export function encodeJ2w68KeyDks({ desRow: row1, desCol: col0, interval, intervalToAll = false, ...address }: J2w68KeyDks) {
+  if (typeof intervalToAll !== 'boolean') throw new RangeError('intervalToAll must be true or false');
   const logical = keyFrame(J2W68_PROG_CMD.PROG_SINGE_SET, address);
   logical[8] = J2W68_KEY_MODE.DKS;
   logical[10] = desRow(row1);
   logical[11] = desCol(col0);
   writeU16(logical, 17, int('DKS interval', interval, 1, 0xff));
+  logical[19] = intervalToAll ? 1 : 0;
   return settingsFrame(logical);
 }
 
@@ -225,15 +233,24 @@ export function encodeJ2w68KeyReset(address: J2w68KeyReset) {
 // Counter-strafe selectors: the bare KEY frames WASD_DKS_SET_ON (`08 03 09`),
 // WASD_DKS_SNAP_SET_OFF (`08 03 0a`) and SNAP_TAB_SET_ON (`08 03 0b`), measured
 // with Programming layer 3 active (page 0x13); see expectJ2w68CounterStrafeAfter.
+// Like every KEY frame they store bytes 4–5 into the active page's all_step:
+// with zeros there (as stock MMPanel and Studio before this fix sent them) a
+// layer-3 page holding a 4-step macro lost its total (4 → 0,
+// claude-x-cs-allstep-20261123t181817z); with the current total (`04 00`) only
+// the markers changed (claude-x-cs-allstep2-20261123t181851z). `allStep` is
+// therefore required: the active page's current total from a fresh preimage.
 export type J2w68CounterStrafeMode = 'off' | 'wasdDks' | 'snap';
 const counterStrafeCommands: Record<J2w68CounterStrafeMode, number> = {
   off: J2W68_PROG_CMD.WASD_DKS_SNAP_SET_OFF, wasdDks: J2W68_PROG_CMD.WASD_DKS_SET_ON, snap: J2W68_PROG_CMD.SNAP_TAB_SET_ON,
 };
 
-export function encodeJ2w68CounterStrafe(mode: J2w68CounterStrafeMode) {
+export function encodeJ2w68CounterStrafe(mode: J2w68CounterStrafeMode, allStep: number) {
   const command = Object.hasOwn(counterStrafeCommands, mode) ? counterStrafeCommands[mode] : undefined;
   if (command === undefined) throw new RangeError('Unknown counter-strafe mode');
-  return settingsFrame(Uint8Array.of(J2W68_HEAD.MASTER_PROC, J2W68_MASTER_CMD.KEY, command));
+  const logical = new Uint8Array(20);
+  logical.set([J2W68_HEAD.MASTER_PROC, J2W68_MASTER_CMD.KEY, command]);
+  writeU16(logical, 4, u16('KEY_ALL_STEP (the page\'s current macro step total)', allStep));
+  return settingsFrame(logical);
 }
 
 // ---------------------------------------------------------------------------

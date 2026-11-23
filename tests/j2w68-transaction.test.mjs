@@ -576,6 +576,66 @@ test('counter-strafe: a verified KEY transaction on page 0x13 with layer 3 activ
   assert.deepEqual(other.log.writes, []);
 });
 
+// claude-x-cs-allstep-20261123t181817z / -allstep2-20261123t181851z (digest §51): with layer 3
+// active and a 4-step macro on key 7 (all_step 4), a selector with bytes 4–5 = 0 set all_step
+// to 0; with `04 00` only the markers changed. The fake models "bytes 4–5 → all_step".
+function layer3WithMacro() {
+  const page = programming(programmingTokens['13']);
+  const view = new DataView(page.buffer);
+  const o = 8 + 64 * 7;
+  page[o] = 1; // mode PROG
+  view.setUint16(o + 20, 4, true);
+  [0, 0x10, 0x20, 0x30, 0x40, 0x50].forEach((gap, i) => view.setUint32(o + 28 + 4 * i, 0x20004000 + gap, true));
+  view.setUint32(4, 4, true);
+  return page;
+}
+
+test('counter-strafe on a layer-3 page holding a macro carries its total and keeps all_step (§51 regression)', async () => {
+  const allStep = page => new DataView(page.buffer, page.byteOffset).getUint32(4, true);
+  // The fake reproduces the bug with the frame Studio used to send.
+  const raw = await device({ dev: devWith(2, 2), 0x13: layer3WithMacro() });
+  const { frameJ2w68Output } = await import('../tools/decode_j2w68.ts');
+  const old = frameJ2w68Output(unhex('08030b'));
+  await raw.device.sendReport(old.reportId, old.data);
+  assert.equal(allStep(raw.pages[0x13]), 0, 'a zero-total selector destroys the page total (4 → 0)');
+
+  const page = layer3WithMacro();
+  const fake = await device({ dev: devWith(2, 2), 0x13: page });
+  let current = page;
+  for (const mode of ['snap', 'wasdDks', 'off']) {
+    const result = await write(fake, { kind: 'counter-strafe', mode }, current);
+    assert.equal(result.outcome, 'applied', mode);
+    assert.equal(hex(result.frame).slice(6, 12), '000400', `${mode}: bytes 3–5 carry the total 4`);
+    assert.equal(allStep(result.after.images.p3), 4, mode);
+    current = result.after.images.p3;
+  }
+  assert.deepEqual(current, page, 'off again: every byte as before, macro and total included');
+});
+
+test('KEY sets and resets on a page holding a macro already carry the right total (every KEY frame stores bytes 4–5)', async () => {
+  const allStep = page => new DataView(page.buffer, page.byteOffset).getUint32(4, true);
+  const page = layer3WithMacro();
+  const fake = await device({ dev: devWith(2, 2), 0x13: page });
+  let current = page;
+  for (const request of [
+    { kind: 'key-remap', layer: 2, row: 0, col: 5, desRow: 3, desCol: 5 },
+    { kind: 'key-dks', layer: 2, row: 0, col: 6, desRow: 1, desCol: 8, interval: 30 },
+    { kind: 'key-fn', layer: 2, row: 1, col: 1, layerNum: 1 },
+    { kind: 'key-media', layer: 2, row: 1, col: 2, index: 3, data: 2 },
+    { kind: 'key-reset', layer: 2, row: 0, col: 5 },
+    { kind: 'key-dks', layer: 2, row: 0, col: 6, desRow: 1, desCol: 8, interval: 42, intervalToAll: true },
+  ]) {
+    const result = await write(fake, request, current);
+    assert.equal(result.outcome, 'applied', request.kind);
+    assert.equal(hex(result.frame).slice(8, 12), '0400', `${request.kind}: bytes 4–5 carry the total 4`);
+    assert.equal(allStep(result.after.images.p3), 4, request.kind);
+    current = result.after.images.p3;
+  }
+  // The DKS interval to all reached every record, the macro record included.
+  for (let i = 0; i < 75; i++) assert.equal(current[8 + 64 * i + 62], 42, `record ${i}`);
+  assert.equal(current[8 + 64 * 7], 1, 'the macro record keeps its mode');
+});
+
 test('cancellation inside the send window ends as not confirmed, with one frame sent', async () => {
   const fake = await device({}, { sendDelayMs: logical => (logical[1] === 0x02 ? 200 : 0) });
   const controller = new AbortController();
