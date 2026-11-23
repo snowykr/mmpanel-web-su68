@@ -11,7 +11,10 @@ import {
   J2W68_DRIVER_SAVE_KEYS, J2w68FirmwareError, J2w68StaleError, j2w68BankKey, j2w68ProgrammingKey, j2w68WriteTarget, type J2w68KnownMacroSteps,
   type J2w68FpsEnhanceResult, type J2w68StepCheck,
 } from '../../tools/j2w68_transaction.ts';
-import { J2W68_DEV_CFG_FIELDS } from '../../tools/j2w68_protocol.ts';
+import {
+  J2W68_DEV_CFG_FIELDS, J2W68_MB_LIGHTS, J2W68_MB_MODE, J2W68_MC_LIGHTS, decodeJ2w68MixButtom, decodeJ2w68MixCircle,
+} from '../../tools/j2w68_protocol.ts';
+import { J2W68_MC_STORED_FIELDS } from '../../tools/j2w68_expect.ts';
 import type { J2w68MacroStep } from '../../tools/j2w68_frames.ts';
 
 export const disconnectedNote = 'The keyboard disconnected. Unsaved RAM edits on it are gone, except device settings and lighting saved by a Fn release; read it again.';
@@ -257,6 +260,35 @@ export function sessionDisconnected(state: LiveState, inFlight: InFlightTask | n
 export function writeBase(state: LiveState, request: J2w68WriteRequest, target: J2w68ImageKey) {
   if (request.kind === 'mag' && state.snapshot?.bank === request.bank + 1) return state.snapshot.rawBank;
   return state.scene?.images[target];
+}
+
+// A choice made in a control that shows a device value (a select or a raw
+// field). It holds only while the image it was made on is still the one shown:
+// a re-read or a verified write replaces the image, and the control returns to
+// the device's current value. A select whose own default outlived a read showed
+// preset FPS (22) while the keyboard's active preset was Normal (2), and the
+// first coverage round re-applied 22 as "the original" (FINDINGS §36).
+export type DevicePick = { readonly page: Uint8Array | undefined; readonly value: number } | null;
+
+export function pickedOrDevice(pick: DevicePick, page: Uint8Array | undefined, device: number,
+  offered?: readonly number[], fallback = NaN) {
+  if (pick && pick.page === page && !Number.isNaN(pick.value)) return pick.value;
+  return offered === undefined || offered.includes(device) ? device : fallback;
+}
+
+// The backlight presets Studio offers (EQ and every non-EQ preset) and the
+// preset its select shows: the active one from page 0x06 byte 0.
+export const backlightPresetModes: readonly number[] = [J2W68_MB_MODE.EQ, ...J2W68_MB_LIGHTS.map(({ mode }) => mode)];
+export function shownBacklightPreset(pick: DevicePick, mb: Uint8Array | undefined) {
+  return pickedOrDevice(pick, mb, mb ? decodeJ2w68MixButtom(mb).mode : NaN, backlightPresetModes, J2W68_MB_MODE.FPS);
+}
+
+// The measured MixCircle modes (breath, apm_gradient, normally) and the mode
+// its select shows: the active one from page 0x09 byte 0 when it is offered.
+export const measuredMixCircleModes: readonly number[] = J2W68_MC_LIGHTS
+  .filter(({ name }) => J2W68_MC_STORED_FIELDS[name]).map(({ mode }) => mode);
+export function shownMixCircleMode(pick: DevicePick, mc: Uint8Array | undefined) {
+  return pickedOrDevice(pick, mc, mc ? decodeJ2w68MixCircle(mc).mode : NaN, measuredMixCircleModes, measuredMixCircleModes[0]);
 }
 
 // The shown images a save requires, or the missing keys.

@@ -1,6 +1,9 @@
 import { useState, type ReactNode } from 'react';
 import { su68Labels, su68Matrix } from './su68Matrix';
-import { comboSavedNote, driverRamOnlyNote, fnSaveNote, macroStepsNote, meRamOnlyNote, ramOnlyNote, unsavedFamilyLabels, type UnsavedEntry, type WriteBatchStep } from './liveState';
+import {
+  comboSavedNote, driverRamOnlyNote, fnSaveNote, macroStepsNote, meRamOnlyNote, measuredMixCircleModes, pickedOrDevice, ramOnlyNote,
+  shownBacklightPreset, shownMixCircleMode, unsavedFamilyLabels, type DevicePick, type UnsavedEntry, type WriteBatchStep,
+} from './liveState';
 import type { J2w68ImageKey, J2w68SaveRequest, J2w68WriteRequest, LiveScene } from './liveReadSession';
 import { lightEffects } from '../../tools/encode_j2w68_remap';
 import {
@@ -398,16 +401,19 @@ function LightingPanel({ busy, scene, onReadScene, onWrite }: LiveWritesProps) {
   const mb = scene?.images.mb;
   const mc = scene?.images.mc;
   const [field, setField] = useState<J2w68LightCfgField>('swBright');
-  const [fieldValue, setFieldValue] = useState(NaN);
-  const [preset, setPreset] = useState<number>(J2W68_MB_MODE.FPS);
-  const [presetDraft, setPresetDraft] = useState<{ preset: number; page?: Uint8Array; values: Record<string, number> }>({ preset, values: {} });
+  // Selects and raw fields show the device's value; a choice holds only on the image it was made on.
+  const [fieldPick, setFieldPick] = useState<DevicePick>(null);
+  const [presetPick, setPresetPick] = useState<DevicePick>(null);
+  const preset = shownBacklightPreset(presetPick, mb);
+  const [presetDraft, setPresetDraft] = useState<{ preset: number; page?: Uint8Array; values: Record<string, number> }>({ preset: NaN, values: {} });
   const [eq, setEq] = useState({ mode: NaN, backMode: NaN, backSpeed: NaN, specStyle: NaN, mainGain: 70, gains: [0, 0, 0, 0, 0, 0] });
-  const [mcMode, setMcMode] = useState(3);
-  const [mcDraft, setMcDraft] = useState<{ mode: number; page?: Uint8Array; values: Record<string, number> }>({ mode: mcMode, values: {} });
+  const [mcPick, setMcPick] = useState<DevicePick>(null);
+  const mcMode = shownMixCircleMode(mcPick, mc);
+  const [mcDraft, setMcDraft] = useState<{ mode: number; page?: Uint8Array; values: Record<string, number> }>({ mode: NaN, values: {} });
   const fieldIndex = J2W68_LIGHT_CFG_FIELDS.indexOf(field);
   const fieldMax = (J2W68_LIGHT_SWITCH_FIELDS as readonly string[]).includes(field) ? 1 : 255;
   const currentFieldValue = light ? light[fieldIndex] : NaN;
-  const shownFieldValue = Number.isNaN(fieldValue) ? currentFieldValue : fieldValue;
+  const shownFieldValue = pickedOrDevice(fieldPick, light, currentFieldValue);
 
   const mbDecoded = mb ? decodeJ2w68MixButtom(mb) : null;
   const lightRecord = mbDecoded?.lights.find(entry => entry.mode === preset);
@@ -438,7 +444,7 @@ function LightingPanel({ busy, scene, onReadScene, onWrite }: LiveWritesProps) {
     ...(mcStored.includes('speed1') ? [['speed1', 'MixCircle speed1 (raw)', 65535]] as const : []),
   ];
   const mcValid = mcInputs.every(([name, , max]) => valid(mcValue(name), 0, max));
-  const measuredMc = J2W68_MC_LIGHTS.filter(entry => J2W68_MC_STORED_FIELDS[entry.name]);
+  const measuredMc = J2W68_MC_LIGHTS.filter(entry => measuredMixCircleModes.includes(entry.mode));
 
   return (
     <Section title="Lighting">
@@ -450,13 +456,13 @@ function LightingPanel({ busy, scene, onReadScene, onWrite }: LiveWritesProps) {
       <div className="two-up">
         <SelectField label="Lighting field" value={fieldIndex} disabled={!light}
           options={J2W68_LIGHT_CFG_FIELDS.map((name, i) => [i, lightLabels[name]] as const)}
-          onChange={index => { setField(J2W68_LIGHT_CFG_FIELDS[index]); setFieldValue(NaN); }} />
+          onChange={index => { setField(J2W68_LIGHT_CFG_FIELDS[index]); setFieldPick(null); }} />
         <NumberField label={fieldMax === 1 ? 'Lighting field value (switch, 0 or 1)' : 'Lighting field value (raw, 0–255)'}
-          value={shownFieldValue} min={0} max={fieldMax} disabled={!light} onChange={setFieldValue} />
+          value={shownFieldValue} min={0} max={fieldMax} disabled={!light} onChange={value => setFieldPick({ page: light, value })} />
       </div>
       <div className="button-row">
         <button className="quiet" type="button" disabled={busy || !light || !valid(shownFieldValue, 0, fieldMax) || shownFieldValue === currentFieldValue}
-          onClick={() => { onWrite({ kind: 'light', field, value: shownFieldValue }, lightLabels[field]); setFieldValue(NaN); }}>Apply lighting field</button>
+          onClick={() => { onWrite({ kind: 'light', field, value: shownFieldValue }, lightLabels[field]); setFieldPick(null); }}>Apply lighting field</button>
         {light && zoneFields.map(([name, label]) => {
           const on = light[J2W68_LIGHT_CFG_FIELDS.indexOf(name)] !== 0;
           return <button key={name} className="quiet" type="button" disabled={busy}
@@ -470,7 +476,7 @@ function LightingPanel({ busy, scene, onReadScene, onWrite }: LiveWritesProps) {
         <SelectField label="Backlight preset" value={preset} disabled={!mb}
           options={[[J2W68_MB_MODE.EQ, `${presetLabel(J2W68_MB_MODE.EQ)} (${J2W68_MB_MODE.EQ})`] as const,
             ...J2W68_MB_LIGHTS.map(({ mode }) => [mode, `${presetLabel(mode)} (${mode})`] as const)]}
-          onChange={setPreset} />
+          onChange={value => setPresetPick({ page: mb, value })} />
         {!isEq && presetInputs.map(([name, label, max]) => <NumberField key={name} label={label} value={presetValue(name)} min={0} max={max}
           disabled={!mb} onChange={value => setPresetDraft({ ...presetDraft, values: { ...presetDraft.values, [name]: value } })} />)}
       </div>
@@ -501,7 +507,8 @@ function LightingPanel({ busy, scene, onReadScene, onWrite }: LiveWritesProps) {
       {mcDecoded && <p className="muted" role="status">Active MixCircle mode: {mcDecoded.mode}.</p>}
       <div className="two-up">
         <SelectField label="MixCircle mode" value={mcMode} disabled={!mc}
-          options={measuredMc.map(({ name, mode }) => [mode, `${mcLabels[name] ?? name} (${mode})`] as const)} onChange={setMcMode} />
+          options={measuredMc.map(({ name, mode }) => [mode, `${mcLabels[name] ?? name} (${mode})`] as const)}
+          onChange={value => setMcPick({ page: mc, value })} />
         {mcInputs.map(([name, label, max]) => <NumberField key={name} label={label} value={mcValue(name)} min={0} max={max} disabled={!mc}
           onChange={value => setMcDraft({ ...mcDraft, values: { ...mcDraft.values, [name]: value } })} />)}
       </div>
@@ -673,18 +680,18 @@ function DevicePanel({ busy, scene, onReadScene, onWrite, onSetFpsEnhance, fpsEn
   const dev = scene?.images.dev;
   const g24 = scene?.images.g24;
   const [fieldIndex, setFieldIndex] = useState(0);
-  const [value, setValue] = useState(NaN);
+  const [valuePick, setValuePick] = useState<DevicePick>(null);
   const field = devFields[fieldIndex];
   const config = dev ? decodeJ2w68DevConfig(dev) : null;
   const current = config ? config[field] : NaN;
-  const shown = Number.isNaN(value) ? current : value;
+  const shown = pickedOrDevice(valuePick, dev, current);
   const [label, max] = devLabels[field];
   const airRate = g24 ? decodeJ2w68G24Config(g24).speed : null;
   const [fpsConfirm, setFpsConfirm] = useState<0 | 1 | null>(null);
   const fps = config?.fpsEnhance;
   const fpsTarget = fps === 0 ? 1 : fps === 1 ? 0 : null;
   // Only fps_enhance may differ in the reboot frame: an unapplied device-setting value must be applied or cleared first.
-  const pendingDraft = !Number.isNaN(value) && value !== current;
+  const pendingDraft = !Number.isNaN(shown) && shown !== current;
   const confirmation = fpsConfirm === null ? null : fpsEnhanceConfirmation(fpsConfirm);
   return (
     <Section title="Device settings">
@@ -695,12 +702,13 @@ function DevicePanel({ busy, scene, onReadScene, onWrite, onSetFpsEnhance, fpsEn
       {config && <p className="muted" role="status">Raw DEV_INIT: {devFields.map(name => `${devLabels[name][0]} ${config[name]}`).join(' · ')}. Programming layer {config.keyLayer + 1}, magnetic bank M{config.magCfgLayer + 1}, transport {config.transMode}, performance {config.pfmMode}, FPS Enhance {config.fpsEnhance}.</p>}
       <div className="two-up">
         <SelectField label="Device setting" value={fieldIndex} disabled={!dev}
-          options={devFields.map((name, i) => [i, devLabels[name][0]] as const)} onChange={index => { setFieldIndex(index); setValue(NaN); }} />
-        <NumberField label={`Device setting value (0–${max})`} value={shown} min={0} max={max} disabled={!dev} onChange={setValue} />
+          options={devFields.map((name, i) => [i, devLabels[name][0]] as const)} onChange={index => { setFieldIndex(index); setValuePick(null); }} />
+        <NumberField label={`Device setting value (0–${max})`} value={shown} min={0} max={max} disabled={!dev}
+          onChange={value => setValuePick({ page: dev, value })} />
       </div>
       <div className="button-row">
         <button className="quiet" type="button" disabled={busy || !dev || !valid(shown, 0, max) || shown === current}
-          onClick={() => { onWrite({ kind: 'dev', field, value: shown }, label); setValue(NaN); }}>Apply device setting</button>
+          onClick={() => { onWrite({ kind: 'dev', field, value: shown }, label); setValuePick(null); }}>Apply device setting</button>
       </div>
       <p className="muted" role="status">{!config ? 'Read device settings to change FPS Enhance.'
         : `FPS Enhance (fps_enhance, DEV_INIT byte 12): ${config.fpsEnhance}.`}</p>
