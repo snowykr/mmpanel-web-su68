@@ -532,8 +532,8 @@ const mtModeText = (mode: number) => mode === J2W68_MT_MODE.NORMALLY ? 'static c
     : mode === J2W68_MT_MODE.GRADIENT ? 'gradient (mode 3, not measured)' : `mode ${mode} (not measured)`;
 const meModes = [
   [J2W68_ME_MODE.SINGLE, 'SINGLE (1): the pressed key lights while held'],
-  [J2W68_ME_MODE.AREA, 'AREA (2): effect not observed'],
-  [J2W68_ME_MODE.LAZER, 'LAZER (3): effect not observed'],
+  [J2W68_ME_MODE.AREA, 'AREA (2): the pressed key and the keys around it light in the custom colour'],
+  [J2W68_ME_MODE.LAZER, 'LAZER (3): white wave across the keys of the same row'],
   [J2W68_ME_MODE.RIPPLE, 'RIPPLE (4): white ripple to neighbouring keys'],
   [J2W68_ME_MODE.CUSTOM, 'CUSTOM (5): effect not observed'],
 ] as const;
@@ -597,7 +597,7 @@ function PerKeyLightingPanel({ busy, scene, onReadScene, onWrite, onWriteBatch }
   const toggle = (i: number) => setChecked(list => list.includes(i) ? list.filter(j => j !== i) : [...list, i].sort((a, b) => a - b));
   return (
     <Section title="Per-key lighting (MixTop and MixEnter)">
-      <p className="muted">MixTop (page 0x07) is a per-key resting backlight layer: a key that is on shows a static or a breathing colour at rest. MixEnter (page 0x08) is a per-key press effect: SINGLE (1) lights the pressed key in its custom colour while it is held (a key with custom colour 0 cycles through a rainbow), RIPPLE (4) sends a white ripple across neighbouring keys and ignores the custom colour; AREA (2), LAZER (3) and CUSTOM (5) are stored, but their effect was not observed (observed on E, claude-phys4). MixTop shows with the Single Light switch (top_actived, page 0x11 byte 6) on and MixEnter with the Enter Light switch (enter_actived, byte 7) on; both were on in that observation and are switched under Lighting.</p>
+      <p className="muted">MixTop (page 0x07) is a per-key resting backlight layer: a key that is on shows a static or a breathing colour at rest. MixEnter (page 0x08) is a per-key press effect: SINGLE (1) lights the pressed key in its custom colour while it is held (a key with custom colour 0 cycles through a rainbow), RIPPLE (4) sends a white ripple across neighbouring keys and ignores the custom colour (observed on E, claude-phys4); AREA (2) lights the pressed key and the keys around it in the custom colour, and LAZER (3) sends a white wave across the keys of the same row and ignores the custom colour (observed on E with custom red, claude-phys5); CUSTOM (5) and the locked flag are stored, but their effect was not observed. MixTop shows with the Single Light switch (top_actived, page 0x11 byte 6) on and MixEnter with the Enter Light switch (enter_actived, byte 7) on; both were on in that observation and are switched under Lighting.</p>
       <p className="muted">Each write is one frame built from the fresh complete page and verified against the exact expected page; page 0x11 is read and must stay unchanged. Both tables are column-major (record = column × 5 + row). MixTop writes are saved by "Save device settings and lighting" (08 f2), and any Fn press on the keyboard saves them too. {meRamOnlyNote}</p>
       <div className="button-row">
         <button className="quiet" type="button" disabled={busy} onClick={() => onReadScene(['mt', 'me', 'light'])}>Read per-key lighting pages</button>
