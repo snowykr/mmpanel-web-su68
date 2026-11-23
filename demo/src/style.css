@@ -118,6 +118,8 @@ input, progress { accent-color: var(--accent); }
 .panel-body summary { cursor: pointer; padding: .58rem; font-size: .84rem; }
 .detail-body { display: grid; gap: .6rem; padding: .52rem; border-top: 1px solid var(--line); }
 .two-up { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; }
+.step-grid { display: grid; grid-template-columns: 2rem minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); gap: .4rem .55rem; align-items: end; }
+.step-grid > .step-index { font: .78rem ui-monospace, monospace; color: var(--accent); padding-bottom: .5rem; }
 .macro-step { display: grid; grid-template-columns: minmax(0, 1fr) 4rem; gap: .35rem; border-bottom: 1px solid var(--line); padding-bottom: .5rem; }
 .macro-step button { justify-self: start; }
 .preset-list { display: grid; gap: .35rem; margin: 0; padding: 0; list-style: none; }

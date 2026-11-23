@@ -7,7 +7,7 @@ import {
 } from './liveReadSession';
 import {
   adoptScene, adoptSnapshot, afterBatch, afterBatchFailure, afterFailure, afterMagneticEdit, afterSave, afterWrite,
-  disconnectedNote, driverRamOnlyNote, emptyLiveState, hidDisconnected, ramOnlyNote, saveBase, savedFamilyOf, sessionDisconnected,
+  disconnectedNote, driverRamOnlyNote, emptyLiveState, forgetMacroSteps, hidDisconnected, isPreSendFailure, knownMacroSteps, ramOnlyNote, saveBase, savedFamilyOf, sessionDisconnected,
   unsavedFamilyOf, writeBase, type InFlightTask, type LiveNote, type LiveState,
 } from './liveState';
 import { lightPageSelector, readCounterStrakeMode, readProgrammingBindings } from '../../tools/encode_j2w68_remap';
@@ -181,10 +181,15 @@ export function useLiveRead() {
       },
       failure => {
         let error: string | undefined;
-        setLive(state => { const next = afterFailure(state, failure, label, target.reads); error = next.error; return next.state; });
+        setLive(state => {
+          const next = afterFailure(state, failure, label, target.reads);
+          error = next.error;
+          return isPreSendFailure(failure) ? next.state : forgetMacroSteps(next.state, request, owner);
+        });
         return error;
       },
-      { families: [unsavedFamilyOf(request)].filter(f => f !== null), label, owner },
+      { families: [unsavedFamilyOf(request)].filter(f => f !== null), label, owner,
+        macro: request.kind === 'key-macro' || request.kind === 'key-reset' ? { layer: request.layer, row: request.row, col: request.col } : undefined },
     );
   }
 
@@ -209,8 +214,11 @@ export function useLiveRead() {
     );
   }
 
-  function save(request: J2w68SaveRequest, label: string) {
+  function save(shown: J2w68SaveRequest, label: string) {
     const owner = bound();
+    // A Programming save also checks the steps of the macros this session wrote on that layer.
+    const request: J2w68SaveRequest = shown.kind === 'key'
+      ? { ...shown, macroSteps: knownMacroSteps(liveRef.current, shown.layer, owner) } : shown;
     const { base, missing } = saveBase(liveRef.current, request);
     if (!owner || missing.length) {
       setError(`Read ${missing.join(', ') || 'the keyboard'} before saving (${label}). Nothing was sent.`);
@@ -346,13 +354,13 @@ export function useLiveRead() {
   function onApply(row: number, column: number, patch: Omit<MagneticRecord, 'row' | 'column'>) {
     void apply({ ...patch, row, column }, false);
   }
-  const { snapshot, scene, previous, unsaved } = live;
+  const { snapshot, scene, previous, unsaved, macroSteps } = live;
   const canRestore = previous !== null && snapshot !== null && previous.snapshot === snapshot;
   function onRestore() { if (previous && canRestore) void apply(previous.record, true); }
   const batchSummary: LiveBatchSummary | null = batch && { ...batch,
     readback: status !== 'reading' && snapshot && batch.failure ? batch.failure.compareReadback(snapshot) : null,
   };
-  return { status, error, snapshot, scene, unsaved, writeNote, batch: batchSummary, bank, setBank, firmware, pageCrcs, page, trace,
+  return { status, error, snapshot, scene, unsaved, macroSteps, writeNote, batch: batchSummary, bank, setBank, firmware, pageCrcs, page, trace,
     restorePosition: canRestore && previous ? { row: previous.record.row, column: previous.record.column } : null,
     onRead: read, onActivateMagneticBank: activateMagneticBank, onReadInfo: readInfo, onReadPageCrcs: readPageCrcs,
     onReadPage: readPage, onReadLayer1Macro: () => readPage(0x02, true), onReadScene: readScene, onWrite: write,

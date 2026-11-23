@@ -8,7 +8,7 @@ import {
 import {
   adoptScene, adoptSnapshot, afterBatch, afterBatchFailure, afterFailure, afterMagneticEdit, afterSave, afterWrite,
   applyIfCurrent, clearUnsaved, emptyLiveState, hidDisconnected, markUnsaved, saveBase, sessionDisconnected,
-  unsavedFamilyOf, writeBase,
+  knownMacroSteps, unsavedFamilyOf, writeBase,
 } from '../demo/src/liveState.ts';
 import { J2w68StaleError } from '../tools/j2w68_transaction.ts';
 
@@ -255,4 +255,55 @@ test('an unconfirmed DEV write drops the snapshot DEV_INIT too, and an all-skipp
   assert.equal(after, state);
   assert.equal(after.scene.images.dev, undefined);
   assert.deepEqual(saveBase(after, { kind: 'driver' }).missing.includes('dev'), true);
+});
+
+test('macros: the page-verified write lists the layer as unsaved and keeps its steps for the save, which verifies them', async () => {
+  const { fake, hid } = rig();
+  fake.pages[0x02].set(unhex(bases.programming));
+  let state = adoptScene(emptyLiveState, await readOwnedSu68Scene(hid, signal(), ['dev', 'p1']));
+  const steps = [{ row: 3, col: 1, down: true, interval: 0 }, { row: 3, col: 1, down: false, interval: 20 }];
+  const request = { kind: 'key-macro', layer: 0, row: 1, col: 5, isRoll: 0, isCombo: 0, rollDelay: 30, steps };
+  assert.equal(unsavedFamilyOf(request), 'p1');
+  const result = await writeOwnedSu68(hid, signal(), request, writeBase(state, request, 'p1'), state.scene);
+  assert.equal(result.outcome, 'applied-steps-unverified');
+  const written = afterWrite(state, request, result, 'Macro on T', ['dev', 'p1']);
+  assert.match(written.note.text, /page was verified.*cannot report unsaved macro steps/);
+  assert.doesNotMatch(written.note.text, /steps (were )?verified/);
+  state = written.state;
+  assert.deepEqual(state.unsaved.map(e => e.family), ['p1']);
+  assert.deepEqual(knownMacroSteps(state, 0, state.scene), { 20: steps });
+  assert.deepEqual(knownMacroSteps(state, 1, state.scene), {});
+
+  // The UI Disconnect keeps the steps (the keyboard keeps its RAM); an in-flight macro write on the record forgets them.
+  const kept = sessionDisconnected(state);
+  assert.deepEqual(kept.macroSteps, state.macroSteps);
+  const flight = sessionDisconnected(state, { families: ['p1'], label: 'Macro on T', owner: state.scene, macro: { layer: 0, row: 1, col: 5 } });
+  assert.deepEqual(flight.macroSteps, {});
+
+  const save = { kind: 'key', layer: 0, macroSteps: knownMacroSteps(state, 0, state.scene) };
+  const saved = await saveOwnedSu68(hid, signal(), save, saveBase(state, save).base, state.scene);
+  const after = afterSave(state, save, saved, 'Save Programming layer 1', ['dev', 'p1']);
+  assert.equal(saved.outcome, 'saved');
+  assert.match(after.note.text, /Macro steps verified on the sequence page for all 1 macro/);
+  assert.deepEqual(after.state.unsaved, []);
+  assert.deepEqual(knownMacroSteps(after.state, 0, after.state.scene), { 20: steps }, 'the saved steps stay known');
+
+  // Clear forgets them; a HID disconnect forgets everything.
+  const clear = { kind: 'key-reset', layer: 0, row: 1, col: 5 };
+  const cleared = await writeOwnedSu68(hid, signal(), clear, writeBase(after.state, clear, 'p1'), after.state.scene);
+  const next = afterWrite(after.state, clear, cleared, 'Clear macro', ['dev', 'p1']).state;
+  assert.deepEqual(next.macroSteps, {});
+  assert.deepEqual(hidDisconnected(after.state, disconnectEvent(fake.device)).macroSteps, {});
+});
+
+test('Combo writes never enter the unsaved list and say they saved themselves', () => {
+  const scene = { images: {}, bankTokens: {} };
+  const applied = { framesSent: 1, frame: null, frames: [], target: 'combo', before: scene, after: null, expected: new Uint8Array(),
+    statuses: [], receipt: 'present', problems: [], outcome: 'applied', persistence: 'self-saved' };
+  for (const request of [{ kind: 'combo-trigger', slot: 0, keys: [] }, { kind: 'combo-command', slot: 0, keys: [] }, { kind: 'combo-reset', slot: 0 }]) {
+    assert.equal(unsavedFamilyOf(request), null);
+    const { state, note } = afterWrite(emptyLiveState, request, applied, 'Combo', ['combo', 'dev']);
+    assert.deepEqual(state.unsaved, []);
+    assert.match(note.text, /Combo writes save themselves/);
+  }
 });

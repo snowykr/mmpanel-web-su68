@@ -54,6 +54,7 @@ type LiveSnapshotProps = {
   onWrite?: LiveWritesProps['onWrite'];
   onSave?: LiveWritesProps['onSave'];
   unsaved?: LiveWritesProps['unsaved'];
+  macroSteps?: LiveWritesProps['macroSteps'];
   onWriteCounterStrafe?: LiveWritesProps['onWriteCounterStrafe'];
 };
 
@@ -238,8 +239,10 @@ const capabilityRows = [
   ['Lighting', 'all 18 LIGHT_CFG fields; backlight presets with their stored fields; EQ configuration (gains sent, not readable back); three measured MixCircle modes'],
   ['Device settings', 'Windows-key lock, wireless sleep, sleep delays, fast sleep, Fn/Alt swap, Combo flag; raw values, physical effects unverified'],
   ['2.4 GHz AirRate', 'raw 1 or 4; self-saving'],
-  ['Combo slots, macro descriptors', 'read-only'],
-  ['Macro and Combo writers, FPS Enhance, dev/transport/performance modes', 'no device controls in this build'],
+  ['Macros', 'set, edit and clear a keyboard macro (1–16 balanced steps on stock keys, not Fn) on the active layer; the page is verified, the steps only after "Save Programming layer" reads them back; simulated keyboard only until a hardware round'],
+  ['Combo slots', 'set trigger keys (2–5), command keys (1–5) and reset of slots 1–10; each write saves itself; simulated keyboard only until a hardware round'],
+  ['Macro descriptors', 'read-only listing'],
+  ['MixTop/MixEnter record writes, FPS Enhance, dev/transport/performance modes', 'no device controls in this build'],
   ['Firmware update, bootloader, factory reset, calibration, lag test, apply-to-all', 'excluded by the safety gates'],
 ] as const;
 
@@ -507,7 +510,7 @@ function DeviceSettingsReadback({ config }: { config: NonNullable<LivePageSummar
 export function LiveSnapshot({
   status, error, snapshot, batch, restorePosition, bank, setBank, firmware, pageCrcs, page, trace,
   onRead, onActivateMagneticBank, onReadInfo, onReadPageCrcs, onReadPage, onReadLayer1Macro, onDisconnect, onApply,
-  onApplyMagneticBatch, onRestore, canRestore, scene = null, writeNote = null, unsaved = [], onReadScene, onWrite, onSave, onWriteCounterStrafe,
+  onApplyMagneticBatch, onRestore, canRestore, scene = null, writeNote = null, unsaved = [], macroSteps = {}, onReadScene, onWrite, onSave, onWriteCounterStrafe,
 }: LiveSnapshotProps) {
   const titleId = useId();
   const [selected, setSelected] = useState(positionId(su68Matrix[0]));
@@ -604,7 +607,7 @@ export function LiveSnapshot({
         </details>
         <LiveKeyEditor {...{ status, snapshot, restorePosition, onApply, onRestore, canRestore, selected, setSelected }} />
         <LiveMagneticBatch {...{ status, snapshot, batch, onApplyMagneticBatch }} />
-        {writes && <LiveWrites busy={status === 'reading'} scene={scene} unsaved={unsaved} {...writes} />}
+        {writes && <LiveWrites busy={status === 'reading'} scene={scene} unsaved={unsaved} macroSteps={macroSteps} {...writes} />}
         <LiveProfiles snapshot={snapshot} reading={status === 'reading'} />
         <LiveCapabilities />
         {trace.length > 0 && (

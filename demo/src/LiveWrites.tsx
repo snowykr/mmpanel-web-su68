@@ -1,21 +1,27 @@
 import { useState, type ReactNode } from 'react';
 import { su68Labels, su68Matrix } from './su68Matrix';
-import { driverRamOnlyNote, fnSaveNote, ramOnlyNote, unsavedFamilyLabels, type UnsavedEntry } from './liveState';
+import { comboSavedNote, driverRamOnlyNote, fnSaveNote, macroStepsNote, ramOnlyNote, unsavedFamilyLabels, type UnsavedEntry } from './liveState';
 import type { J2w68ImageKey, J2w68SaveRequest, J2w68WriteRequest, LiveScene } from './liveReadSession';
 import { lightEffects } from '../../tools/encode_j2w68_remap';
 import {
-  J2W68_COLUMNS, J2W68_KEY_MODE, J2W68_LIGHT_CFG_FIELDS, J2W68_MB_LIGHTS, J2W68_MB_MODE, J2W68_MC_LIGHTS, J2W68_ROWS,
+  J2W68_COLUMNS, J2W68_COMBO_PAIRS, J2W68_COMBO_SLOTS, J2W68_KEY_MODE, J2W68_LIGHT_CFG_FIELDS, J2W68_MACRO_INTERVAL_MAX,
+  J2W68_MACRO_MAX_STEPS, J2W68_MB_LIGHTS, J2W68_MB_MODE, J2W68_MC_LIGHTS, J2W68_ROWS,
   decodeJ2w68ComboPage, decodeJ2w68DevConfig, decodeJ2w68G24Config, decodeJ2w68KeyRecord, decodeJ2w68MixButtom,
-  decodeJ2w68MixCircle, decodeJ2w68ProgrammingPage, type J2w68LightCfgField,
+  decodeJ2w68MixCircle, decodeJ2w68ProgrammingPage, isJ2w68MacroOrComboKey, type J2w68LightCfgField,
 } from '../../tools/j2w68_protocol';
-import { J2W68_MB_STORED_FIELDS, J2W68_MC_STORED_FIELDS, isJ2w68KeyRecordDefault, isJ2w68KeyRecordResettable, readJ2w68CounterStrafe } from '../../tools/j2w68_expect';
-import { J2W68_DRIVER_SAVE_KEYS, J2W68_LIGHT_SWITCH_FIELDS, type J2w68DevWritableField } from '../../tools/j2w68_transaction';
-import type { J2w68CounterStrafeMode } from '../../tools/j2w68_frames';
+import {
+  J2W68_MB_STORED_FIELDS, J2W68_MC_STORED_FIELDS, isJ2w68KeyRecordDefault, isJ2w68KeyRecordMacro, isJ2w68KeyRecordResettable,
+  readJ2w68CounterStrafe,
+} from '../../tools/j2w68_expect';
+import { J2W68_DRIVER_SAVE_KEYS, J2W68_LIGHT_SWITCH_FIELDS, validateJ2w68MacroSteps, type J2w68DevWritableField } from '../../tools/j2w68_transaction';
+import type { J2w68CounterStrafeMode, J2w68MacroStep } from '../../tools/j2w68_frames';
 
 export type LiveWritesProps = {
   busy: boolean;
   scene: LiveScene | null;
   unsaved: readonly UnsavedEntry[];
+  // Steps of the macros this page session wrote, keyed "<layer index>:<record index>".
+  macroSteps: Readonly<Record<string, readonly J2w68MacroStep[]>>;
   onReadScene: (keys: readonly J2w68ImageKey[]) => void;
   onWrite: (request: J2w68WriteRequest, label: string) => void;
   onSave: (request: J2w68SaveRequest, label: string) => void;
@@ -170,6 +176,153 @@ function ProgrammingPanel({ busy, scene, onReadScene, onWrite, onWriteCounterStr
 }
 
 // ---------------------------------------------------------------------------
+// Macros (active Programming layer)
+
+// Keys a macro may sit on or press: stock-labelled keys other than Fn.
+const macroKeys = su68Matrix.filter(entry => isJ2w68MacroOrComboKey(entry.row, entry.column));
+const macroKeyOptions = macroKeys.map((entry, i) => [i, `${entry.label} (row ${entry.row}, column ${entry.column})`] as const);
+const keyIndexOf = (row: number, col: number) => macroKeys.findIndex(entry => entry.row === row && entry.column === col);
+const indexA = Math.max(0, keyIndexOf(2, 1));
+type StepDraft = { key: number; down: boolean; interval: number };
+type Playback = 'once' | 'repeat' | 'hold';
+const playbackFlags: Record<Playback, { isRoll: 0 | 1; isCombo: 0 | 1 }> = {
+  once: { isRoll: 0, isCombo: 0 }, repeat: { isRoll: 1, isCombo: 0 }, hold: { isRoll: 0, isCombo: 1 },
+};
+const playbackOptions = [
+  [0, 'Play once per press (is_roll 0, is_combo 0)'], [1, 'Repeat while held (is_roll 1)'], [2, 'Press-and-hold chord (is_combo 1)'],
+] as const;
+const playbackOrder: readonly Playback[] = ['once', 'repeat', 'hold'];
+const toStep = ({ key, down, interval }: StepDraft): J2w68MacroStep =>
+  ({ row: macroKeys[key].row + 1, col: macroKeys[key].column, down, interval });
+const fromStep = ({ row, col, down, interval }: J2w68MacroStep): StepDraft => ({ key: Math.max(0, keyIndexOf(row - 1, col)), down, interval });
+const describeSteps = (steps: readonly J2w68MacroStep[]) => steps.map(step =>
+  `${step.interval} ms → ${keyLabel(step.row - 1, step.col)} ${step.down ? 'press' : 'release'}`).join(', ');
+
+function MacroPanel({ busy, scene, macroSteps, onReadScene, onWrite }: LiveWritesProps) {
+  const [position, setPosition] = useState(indexA);
+  const [steps, setSteps] = useState<StepDraft[]>([{ key: indexA, down: true, interval: 0 }, { key: indexA, down: false, interval: 20 }]);
+  const [playback, setPlayback] = useState<Playback>('once');
+  const [rollDelay, setRollDelay] = useState(30);
+  const { row, column: col, label } = macroKeys[position];
+  const dev = scene?.images.dev;
+  const active = dev && dev[2] <= 2 ? dev[2] as 0 | 1 | 2 : null;
+  const page = active === null ? undefined : scene?.images[programmingKeys[active]];
+  const record = page ? decodeJ2w68KeyRecord(page, row, col) : null;
+  const isDefault = page ? isJ2w68KeyRecordDefault(page, row, col) : false;
+  const isMacro = page ? isJ2w68KeyRecordMacro(page, row, col) : false;
+  const known = active === null ? undefined : macroSteps[`${active}:${row * 15 + col}`];
+  const request = active === null ? null : {
+    kind: 'key-macro' as const, layer: active, row, col, ...playbackFlags[playback], rollDelay, steps: steps.map(toStep),
+  };
+  let stepsError = '';
+  try { validateJ2w68MacroSteps(request?.steps ?? steps.map(toStep)); } catch (failure) { stepsError = failure instanceof Error ? failure.message : String(failure); }
+  const delayValid = valid(rollDelay, 1, J2W68_MACRO_INTERVAL_MAX);
+  const target = `${label} (row ${row}, column ${col})`;
+  const update = (i: number, change: Partial<StepDraft>) => setSteps(list => list.map((step, j) => j === i ? { ...step, ...change } : step));
+  const addStep = () => setSteps(list => {
+    const last = list[list.length - 1];
+    return [...list, last ? { key: last.key, down: !last.down, interval: 20 } : { key: indexA, down: true, interval: 0 }];
+  });
+  return (
+    <Section title="Macro (active layer)">
+      <p className="muted">A keyboard macro on a stock-labelled key (not Fn) of the active Programming layer: one header frame and one step frame per step, planned from the fresh complete page and sent once in order. Only the last step frame is answered. The page readback must equal the prediction exactly (macro mode, step count, playback flags, repeat gap, layer step total) except the six firmware RAM-address words of this key, which must be six 0x2000xxxx words. {macroStepsNote} Set is offered on a default record (stale words are fine) or over an existing macro (edit); reset a key with another assignment first. {ramOnlyNote}</p>
+      <p className="muted">Playback (measured on hardware): play once per press plays the steps once on each press; repeat while held repeats the whole sequence while the key is held, with the repeat gap between runs, and finishes the run in progress after release; press-and-hold chord presses all press steps together on the key press (their delays are ignored), holds them while the key is held and plays the release steps with their delays when it is released. Each step delay is the delay before that step (0–6000 ms).</p>
+      <div className="button-row">
+        <button className="quiet" type="button" disabled={busy} onClick={() => onReadScene(['dev', 'p1', 'p2', 'p3'])}>Read Programming layers</button>
+      </div>
+      <SelectField label="Macro key" value={position} options={macroKeyOptions} onChange={setPosition} />
+      <p className="muted" role="status">{active === null || !page ? 'Read Programming layers to set a macro.'
+        : `${target} on layer ${active + 1}: ${isMacro ? `macro with ${record!.prog.step} step(s), is_roll ${record!.prog.isRoll}, is_combo ${record!.prog.isCombo}, repeat gap ${record!.prog.rollDelay}`
+          : isDefault ? 'default record' : `${modeNames[record!.mode] ?? `mode ${record!.mode}`} assignment (reset it before setting a macro)`}.${
+          isMacro ? known ? ` Steps written in this page session: ${describeSteps(known)}.` : ' Its steps are not known to this page session.' : ''}`}</p>
+      <div className="step-grid" role="group" aria-label="Macro steps">
+        {steps.map((step, i) => <StepRow key={i} index={i} step={step} onChange={change => update(i, change)} />)}
+      </div>
+      <div className="button-row">
+        <button className="quiet" type="button" disabled={steps.length >= J2W68_MACRO_MAX_STEPS} onClick={addStep}>Add step</button>
+        <button className="quiet" type="button" disabled={steps.length <= 1} onClick={() => setSteps(list => list.slice(0, -1))}>Remove last step</button>
+        {known && <button className="quiet" type="button" onClick={() => setSteps(known.map(fromStep))}>Load the steps written in this session</button>}
+        <span className="muted">{steps.length} of {J2W68_MACRO_MAX_STEPS} steps. Every pressed key must be released by a later step.</span>
+      </div>
+      {stepsError && <p className="status" role="status">Steps not valid: {stepsError}.</p>}
+      <div className="two-up">
+        <SelectField label="Playback" value={playbackOrder.indexOf(playback)} options={playbackOptions} onChange={value => setPlayback(playbackOrder[value])} />
+        <NumberField label="Repeat gap (roll_delay, ms, 1–6000)" value={rollDelay} min={1} max={J2W68_MACRO_INTERVAL_MAX} onChange={setRollDelay} />
+      </div>
+      <div className="button-row">
+        <button className="primary" type="button" disabled={busy || !page || !request || !(isDefault || isMacro) || stepsError !== '' || !delayValid}
+          onClick={() => request && onWrite(request, `Macro on ${target}`)}>Set macro</button>
+        <button className="quiet" type="button" disabled={busy || !page || active === null || !isMacro}
+          onClick={() => active !== null && onWrite({ kind: 'key-reset', layer: active, row, col }, `Clear macro on ${target}`)}>Clear macro</button>
+        <span className="muted">Clear is the single reset: mode and counts return to the default record and the layer step total drops by this macro's steps. Clear leaves six stale firmware RAM-address words in the record, so it is not a rollback.</span>
+      </div>
+    </Section>
+  );
+}
+
+function StepRow({ index, step, onChange }: { index: number; step: StepDraft; onChange: (change: Partial<StepDraft>) => void }) {
+  return <>
+    <span className="step-index">{index + 1}</span>
+    <SelectField label={`Step ${index + 1} key`} value={step.key} options={macroKeyOptions} onChange={key => onChange({ key })} />
+    <SelectField label={`Step ${index + 1} action`} value={step.down ? 1 : 0} options={[[1, 'Press'], [0, 'Release']]} onChange={value => onChange({ down: value === 1 })} />
+    <NumberField label={`Step ${index + 1} delay before (ms)`} value={step.interval} min={0} max={J2W68_MACRO_INTERVAL_MAX} onChange={interval => onChange({ interval })} />
+  </>;
+}
+
+// ---------------------------------------------------------------------------
+// Combo slots (self-saving)
+
+const noKey = -1;
+const comboKeyOptions = [[noKey, 'none'] as const, ...macroKeyOptions];
+const comboPairs = (keys: readonly number[]) => keys.filter(key => key !== noKey).map(key => ({ row: macroKeys[key].row + 1, col: macroKeys[key].column }));
+
+function ComboPanel({ busy, scene, onReadScene, onWrite }: LiveWritesProps) {
+  const [slot, setSlot] = useState(0);
+  const [triggers, setTriggers] = useState<number[]>(() => [keyIndexOf(3, 1), keyIndexOf(3, 2), noKey, noKey, noKey]);
+  const [commands, setCommands] = useState<number[]>(() => [keyIndexOf(2, 5), noKey, noKey, noKey, noKey]);
+  const page = scene?.images.combo;
+  const stored = page ? decodeJ2w68ComboPage(page)[slot] : null;
+  const triggerKeys = comboPairs(triggers);
+  const commandKeys = comboPairs(commands);
+  const repeats = (keys: { row: number; col: number }[]) => new Set(keys.map(({ row, col }) => `${row},${col}`)).size !== keys.length;
+  const triggerValid = triggerKeys.length >= 2 && !repeats(triggerKeys);
+  const commandValid = commandKeys.length >= 1 && !repeats(commandKeys);
+  const slotName = `Combo slot ${slot + 1}`;
+  return (
+    <Section title="Combo slots (self-saving)">
+      <p className="status" role="note">{comboSavedNote} Each Combo write is sent once, answered by SAVE_END and verified against the complete page 0x0d.</p>
+      <p className="muted">Playback (measured on hardware with Z+X → G): the trigger keys are not withheld (they type first), the command keys are held while the whole trigger chord is held, and when the chord breaks the trigger key still held is typed again as a tap. Triggers are 2–5 keys, commands 1–5 keys, stock-labelled keys other than Fn, no key twice and no key in both lists. Setting fewer keys than the slot already holds needs Reset first. The Combo flag (cbk_actived) is under Device settings.</p>
+      <div className="button-row">
+        <button className="quiet" type="button" disabled={busy} onClick={() => onReadScene(['combo', 'dev'])}>Read Combo slots</button>
+      </div>
+      <ComboSlots scene={scene} />
+      <SelectField label="Combo slot" value={slot} options={Array.from({ length: J2W68_COMBO_SLOTS }, (_, i) => [i, `slot ${i + 1}`] as const)} onChange={setSlot} />
+      {stored && <p className="muted" role="status">{slotName} holds trigger {pairsText(stored.triggers)} and command {pairsText(stored.commands)}.</p>}
+      <div className="two-up">
+        {triggers.map((key, i) => <SelectField key={`t${i}`} label={`Trigger key ${i + 1}`} value={key} options={comboKeyOptions}
+          onChange={value => setTriggers(list => list.map((old, j) => j === i ? value : old))} />)}
+      </div>
+      <div className="two-up">
+        {commands.map((key, i) => <SelectField key={`c${i}`} label={`Command key ${i + 1}`} value={key} options={comboKeyOptions}
+          onChange={value => setCommands(list => list.map((old, j) => j === i ? value : old))} />)}
+      </div>
+      <div className="button-row">
+        <button className="primary" type="button" disabled={busy || !page || !triggerValid}
+          onClick={() => onWrite({ kind: 'combo-trigger', slot, keys: triggerKeys }, `${slotName} trigger keys`)}>Set trigger keys</button>
+        <button className="primary" type="button" disabled={busy || !page || !commandValid}
+          onClick={() => onWrite({ kind: 'combo-command', slot, keys: commandKeys }, `${slotName} command keys`)}>Set command keys</button>
+        <button className="quiet" type="button" disabled={busy || !page}
+          onClick={() => onWrite({ kind: 'combo-reset', slot }, `Reset ${slotName}`)}>Reset combo slot</button>
+        <span className="muted">Up to {J2W68_COMBO_PAIRS} keys each. Each button sends one frame that the keyboard saves at once.</span>
+      </div>
+    </Section>
+  );
+}
+
+const pairsText = (list: { row: number; col: number }[]) => list.filter(({ row, col }) => !(row === 0xff && col === 0xff))
+  .map(({ row, col }) => `row ${row} (one-based), column ${col} (${keyLabel(row - 1, col)})`).join(' + ') || '—';
+
+// ---------------------------------------------------------------------------
 // Read-only: macro descriptors and Combo slots
 
 function MacroDescriptors({ scene }: { scene: LiveScene | null }) {
@@ -192,23 +345,20 @@ function MacroDescriptors({ scene }: { scene: LiveScene | null }) {
         <td>{record.prog.step}</td><td>{record.prog.isRoll}</td><td>{record.prog.isCombo}</td><td>{record.prog.rollDelay}</td>
       </tr>)}</tbody>
     </table></div>}
-    <p className="muted">The six 32-bit words of each record are firmware RAM addresses of the step arrays, not macro content; they change after a save and restart. Step content is not shown here and there is no macro writer.</p>
+    <p className="muted">The six 32-bit words of each record are firmware RAM addresses of the step arrays, not macro content; they change after a save and restart. Step content is not shown here; use the Macro section to set, edit or clear a macro.</p>
   </>;
 }
 
 function ComboSlots({ scene }: { scene: LiveScene | null }) {
   const page = scene?.images.combo;
-  const pairs = (list: { row: number; col: number }[]) => list.filter(({ row, col }) => !(row === 0xff && col === 0xff))
-    .map(({ row, col }) => `row ${row} (one-based), column ${col} (${keyLabel(row - 1, col)})`).join(' + ') || '—';
   return <>
     {!page ? <p className="muted" role="status">Read Combo slots to decode page 0x0d.</p> : <div className="key-scroll"><table>
-      <caption>Combo slots 1–10 (read-only; one-based rows)</caption>
+      <caption>Combo slots 1–10 (one-based rows)</caption>
       <thead><tr><th scope="col">Slot</th><th scope="col">Active</th><th scope="col">Trigger</th><th scope="col">Command</th></tr></thead>
       <tbody>{decodeJ2w68ComboPage(page).map(slot => <tr key={slot.slot}>
-        <td>{slot.slot + 1}</td><td>{slot.isActived}</td><td>{pairs(slot.triggers)}</td><td>{pairs(slot.commands)}</td>
+        <td>{slot.slot + 1}</td><td>{slot.isActived}</td><td>{pairsText(slot.triggers)}</td><td>{pairsText(slot.commands)}</td>
       </tr>)}</tbody>
     </table></div>}
-    <p className="muted">Combo slots are stored and self-saving on the keyboard; their physical behaviour is unverified. There is no Combo writer in Studio.</p>
   </>;
 }
 
@@ -454,13 +604,14 @@ export function LiveWrites(props: LiveWritesProps) {
     <section aria-label="Verified writes">
       <SavePanel {...props} />
       <ProgrammingPanel {...props} />
+      <MacroPanel {...props} />
+      <ComboPanel {...props} />
       <LightingPanel {...props} />
       <DevicePanel {...props} />
-      <Section title="Combo and macro descriptors (read-only)">
+      <Section title="Macro descriptors (read-only)">
         <div className="button-row">
-          <button className="quiet" type="button" disabled={busy} onClick={() => onReadScene(['combo'])}>Read Combo slots</button>
+          <button className="quiet" type="button" disabled={busy} onClick={() => onReadScene(['dev', 'p1', 'p2', 'p3'])}>Read macro descriptors</button>
         </div>
-        <ComboSlots scene={scene} />
         <MacroDescriptors scene={scene} />
       </Section>
     </section>

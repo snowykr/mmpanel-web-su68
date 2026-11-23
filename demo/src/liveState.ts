@@ -7,7 +7,11 @@ import {
   type J2w68ImageKey, type J2w68Images, type J2w68SaveRequest, type J2w68SaveResult, type J2w68WriteRequest,
   type J2w68WriteResult, type LiveScene, type LiveSnapshot, type MagneticRecord,
 } from './liveReadSession.ts';
-import { J2W68_DRIVER_SAVE_KEYS, J2w68FirmwareError, J2w68StaleError, j2w68BankKey, j2w68ProgrammingKey } from '../../tools/j2w68_transaction.ts';
+import {
+  J2W68_DRIVER_SAVE_KEYS, J2w68FirmwareError, J2w68StaleError, j2w68BankKey, j2w68ProgrammingKey, type J2w68KnownMacroSteps,
+  type J2w68StepCheck,
+} from '../../tools/j2w68_transaction.ts';
+import type { J2w68MacroStep } from '../../tools/j2w68_frames.ts';
 
 export const disconnectedNote = 'The keyboard disconnected. Unsaved RAM edits on it are gone, except device settings and lighting saved by a Fn release; read it again.';
 export const ramOnlyNote = 'Applied (RAM only): lost on reconnect or power cycle until it is saved to the keyboard.';
@@ -15,6 +19,9 @@ export const ramOnlyNote = 'Applied (RAM only): lost on reconnect or power cycle
 // (unsolicited SAVE_END, claude-fn-save-* 2026-11-23); banks and layers are not saved.
 export const fnSaveNote = 'Pressing Fn on the keyboard makes the firmware save device settings and lighting (as 08 f2 does), so those edits may already be saved; magnetic and Programming edits are not affected. A Fn press during a Studio write or save makes it unconfirmed.';
 export const driverRamOnlyNote = 'Applied (RAM only): lost on reconnect or power cycle unless saved; any Fn release on the keyboard also saves device settings and lighting.';
+// The sequence pages report saved steps only (claude-f-macro, claude-w-limits-*).
+export const macroStepsNote = 'The steps were sent once, but the keyboard cannot report unsaved macro steps; "Save Programming layer" saves them and then reads them back.';
+export const comboSavedNote = 'Combo writes save themselves: the keyboard wrote the slot to flash at once (there is nothing to save and no unsaved entry).';
 
 export function ramOnlyNoteFor(family: UnsavedFamily | null) {
   return family === 'driver' ? driverRamOnlyNote : ramOnlyNote;
@@ -42,9 +49,45 @@ export type LiveState = {
   // Bumped when the bound device disconnects or the UI Disconnect is pressed.
   // A task that started under another generation must not change anything.
   generation: number;
+  // The steps of each macro this page session wrote and verified on the page,
+  // keyed "<layer index>:<record index>", so a save can check them on the
+  // sequence page. Bound to `macroDevice` like the unsaved list (kept by the UI
+  // Disconnect, cleared by a HID disconnect or another keyboard).
+  macroSteps: Readonly<Record<string, readonly J2w68MacroStep[]>>;
+  macroDevice: object | null;
 };
 
-export const emptyLiveState: LiveState = { snapshot: null, scene: null, previous: null, unsaved: [], unsavedDevice: null, generation: 0 };
+export const emptyLiveState: LiveState = {
+  snapshot: null, scene: null, previous: null, unsaved: [], unsavedDevice: null, generation: 0, macroSteps: {}, macroDevice: null,
+};
+
+const macroKey = (layer: number, row: number, col: number) => `${layer}:${row * 15 + col}`;
+
+// The steps this session wrote on a layer, by record index, for the keyboard `owner`.
+export function knownMacroSteps(state: LiveState, layer: number, owner: object | undefined): J2w68KnownMacroSteps {
+  if (!owner || !state.macroDevice || !isSameLiveDevice(state.macroDevice, owner)) return {};
+  return Object.fromEntries(Object.entries(state.macroSteps)
+    .filter(([key]) => key.startsWith(`${layer}:`)).map(([key, steps]) => [Number(key.split(':')[1]), steps]));
+}
+
+export function knownMacroStepsOf(state: LiveState, layer: number, row: number, col: number): readonly J2w68MacroStep[] | undefined {
+  return state.macroSteps[macroKey(layer, row, col)];
+}
+
+// A macro write or clear that may have landed without a verified outcome.
+export function forgetMacroSteps(state: LiveState, request: J2w68WriteRequest, owner: object): LiveState {
+  return request.kind === 'key-macro' || request.kind === 'key-reset'
+    ? setMacroSteps(state, request.layer, request.row, request.col, null, owner) : state;
+}
+
+function setMacroSteps(state: LiveState, layer: number, row: number, col: number, steps: readonly J2w68MacroStep[] | null, owner: object): LiveState {
+  const sameDevice = state.macroDevice === null || isSameLiveDevice(state.macroDevice, owner);
+  const macroSteps: Record<string, readonly J2w68MacroStep[]> = { ...(sameDevice ? state.macroSteps : {}) };
+  if (steps) macroSteps[macroKey(layer, row, col)] = steps;
+  else delete macroSteps[macroKey(layer, row, col)];
+  const empty = Object.keys(macroSteps).length === 0;
+  return { ...state, macroSteps, macroDevice: empty ? null : sameDevice && state.macroDevice ? state.macroDevice : owner };
+}
 
 // A task's outcome applies only if no disconnect happened since it started.
 export function isCurrent(state: LiveState, generation: number) {
@@ -63,19 +106,22 @@ export function recordUnsaved(state: LiveState, family: UnsavedFamily | null, ch
 }
 
 // Images of another device: the list of this device's unsaved edits no longer applies to what is shown.
-function resetUnsavedForDevice(state: LiveState, owner: object): LiveState {
+function resetUnsavedForDevice(current: LiveState, owner: object): LiveState {
+  let state = current;
+  if (state.macroDevice !== null && !isSameLiveDevice(state.macroDevice, owner)) state = { ...state, macroSteps: {}, macroDevice: null };
   if (state.unsavedDevice === null || isSameLiveDevice(state.unsavedDevice, owner)) return state;
   return { ...state, unsaved: [], unsavedDevice: null };
 }
 
-// The table a verified write leaves unsaved; AirRate saves itself.
+// The table a verified write leaves unsaved; AirRate and Combo save themselves.
 export function unsavedFamilyOf(request: J2w68WriteRequest): UnsavedFamily | null {
   switch (request.kind) {
     case 'mag': return j2w68BankKey(request.bank);
-    case 'key-remap': case 'key-reset': case 'key-dks': case 'key-fn': case 'key-media': return j2w68ProgrammingKey(request.layer);
+    case 'key-remap': case 'key-reset': case 'key-dks': case 'key-fn': case 'key-media': case 'key-macro':
+      return j2w68ProgrammingKey(request.layer);
     case 'counter-strafe': return 'p3';
     case 'dev': case 'light': case 'mb': case 'mb-eq': case 'mc': return 'driver';
-    case 'g24': return null;
+    case 'g24': case 'combo-trigger': case 'combo-command': case 'combo-reset': return null;
   }
 }
 
@@ -144,17 +190,24 @@ export function forget(state: LiveState, keys: readonly J2w68ImageKey[]): LiveSt
 // or not any image of it is still shown.
 export function hidDisconnected(state: LiveState, event: Event): LiveState {
   const bound = isBoundLiveDevice(state.scene, event) || isBoundLiveDevice(state.snapshot, event) ||
-    isBoundLiveDevice(state.unsavedDevice, event);
+    isBoundLiveDevice(state.unsavedDevice, event) || isBoundLiveDevice(state.macroDevice, event);
   return bound ? { ...emptyLiveState, generation: state.generation + 1 } : state;
 }
 
 // A write or save in progress when the UI Disconnect was pressed: its result
 // callback will not run, so its families are listed with an unknown outcome.
-export type InFlightTask = { families: readonly UnsavedFamily[]; label: string; owner: object };
+// `macro` names the record of a macro write or clear, whose steps become unknown.
+export type InFlightTask = {
+  families: readonly UnsavedFamily[]; label: string; owner: object; macro?: { layer: number; row: number; col: number };
+};
 
 // The UI's own Disconnect: images go, but the keyboard still holds its RAM edits.
 export function sessionDisconnected(state: LiveState, inFlight: InFlightTask | null = null): LiveState {
-  let next: LiveState = { ...emptyLiveState, unsaved: state.unsaved, unsavedDevice: state.unsavedDevice, generation: state.generation + 1 };
+  let next: LiveState = {
+    ...emptyLiveState, unsaved: state.unsaved, unsavedDevice: state.unsavedDevice, generation: state.generation + 1,
+    macroSteps: state.macroSteps, macroDevice: state.macroDevice,
+  };
+  if (inFlight?.macro) next = setMacroSteps(next, inFlight.macro.layer, inFlight.macro.row, inFlight.macro.col, null, inFlight.owner);
   for (const family of inFlight?.families ?? []) {
     next = recordUnsaved(next, family, `${inFlight!.label}: outcome unknown (Disconnect was pressed while it was in progress; read the keyboard again)`, inFlight!.owner);
   }
@@ -195,24 +248,46 @@ export function afterWrite(
   if (result.outcome === 'unchanged') {
     return { state, note: { tone: 'status', text: `${label}: the keyboard already holds this value; no settings frame was sent.` } };
   }
+  const isMacroKey = request.kind === 'key-macro' || request.kind === 'key-reset';
   if (result.outcome === 'unconfirmed') {
+    // The written record's steps are no longer known.
+    const next = isMacroKey ? setMacroSteps(state, request.layer, request.row, request.col, null, result.before) : state;
     return {
-      state: forget(state, reads),
+      state: forget(next, reads),
       note: { tone: 'alert', text: `${label} was not confirmed. ${result.problems.join(' ')} The keyboard may have changed: read it again before another write. Nothing was retried or restored.` },
     };
   }
   let next = result.after ? adoptScene(state, result.after) : state;
   if (result.persistence !== 'self-saved') next = recordUnsaved(next, unsavedFamilyOf(request), label, result.before);
   const ramNote = ramOnlyNoteFor(unsavedFamilyOf(request));
+  if (request.kind === 'key-macro' && result.outcome === 'applied-steps-unverified') {
+    next = setMacroSteps(next, request.layer, request.row, request.col, request.steps, result.before);
+    return { state: next, note: { tone: 'status', text: `${label}: the page was verified by complete readback (macro mode, ${request.steps.length} steps, playback flags, repeat gap, layer step total and six firmware RAM-address words). ${macroStepsNote} ${ramNote}` } };
+  }
+  if (request.kind === 'key-reset' && result.outcome === 'applied') next = setMacroSteps(next, request.layer, request.row, request.col, null, result.before);
   if (result.outcome === 'sent-unverifiable') {
     return { state: next, note: { tone: 'alert', text: `${label}: sent once, but no readable field can confirm it. The readback is unchanged as expected; EQ gains cannot be read back or restored. ${ramNote}` } };
   }
+  const isCombo = request.kind.startsWith('combo-');
   const text = result.persistence === 'self-saved'
-    ? `${label}: applied and verified. G24_SET is self-saving: the keyboard saved it itself.`
+    ? `${label}: applied and verified. ${isCombo ? comboSavedNote : 'G24_SET is self-saving: the keyboard saved it itself.'}`
     : result.persistence === 'unknown'
       ? `${label}: applied and verified, but the keyboard did not report its self-save; persistence is unknown.`
       : `${label}: verified by complete readback. ${ramNote}`;
   return { state: next, note: { tone: 'status', text } };
+}
+
+export function stepCheckNote(steps: J2w68StepCheck | undefined) {
+  if (!steps) return '';
+  switch (steps.check) {
+    case 'none': return '';
+    case 'verified': return ` Macro steps verified on the sequence page for all ${steps.records} macro(s) (${steps.reads} reads).`;
+    case 'partly-verified': return ` Macro steps verified for ${steps.known} of ${steps.records} macro(s); the others were not written in this page session and could not be compared.`;
+    case 'not-verified': return steps.known === 0
+      ? ` Macro steps not verified: this page session did not write the ${steps.records} macro(s) on this layer, so their steps are unknown.`
+      : ' Macro steps not verified, because the save itself was not confirmed.';
+    case 'failed': return ' Macro steps could not be verified on the sequence page.';
+  }
 }
 
 // A write or save that threw. A pre-send failure changes nothing.
@@ -229,9 +304,10 @@ export function afterSave(state: LiveState, request: J2w68SaveRequest, result: J
   if (result.outcome === 'unconfirmed') {
     return {
       state: forget(state, reads),
-      note: { tone: 'alert', text: `${label}: the save was sent once but was not confirmed. ${result.problems.join(' ')} Read the keyboard again. The save was not resent.` },
+      note: { tone: 'alert', text: `${label}: the save was sent once but was not confirmed. ${result.problems.join(' ')}${stepCheckNote(result.steps)} Read the keyboard again. The save was not resent.` },
     };
   }
+  const steps = stepCheckNote(result.steps);
   let next = result.after ? adoptScene(state, result.after) : state;
   const token = result.token === null ? '' : ` New token 0x${result.token.toString(16).padStart(8, '0')}.`;
   const basis = result.token === null
@@ -243,9 +319,9 @@ export function afterSave(state: LiveState, request: J2w68SaveRequest, result: J
       const unsaved = clearUnsaved(next.unsaved, savedFamilyOf(request));
       next = { ...next, unsaved, unsavedDevice: unsaved.length ? next.unsavedDevice : null };
     }
-    return { state: next, note: { tone: 'status', text: `${label}: saved to keyboard (SAVE_END received, readback as expected).${token}${basis}` } };
+    return { state: next, note: { tone: 'status', text: `${label}: saved to keyboard (SAVE_END received, readback as expected).${token}${basis}${steps}` } };
   }
-  return { state: next, note: { tone: 'alert', text: `${label}: the keyboard did not answer with SAVE_END in time, so persistence is unknown. The save was not resent; the readback was otherwise as expected.${token}` } };
+  return { state: next, note: { tone: 'alert', text: `${label}: the keyboard did not answer with SAVE_END in time, so persistence is unknown. The save was not resent; the readback was otherwise as expected.${token}${steps}` } };
 }
 
 // A single magnetic record edit (applyOwnedSu68Edit).
