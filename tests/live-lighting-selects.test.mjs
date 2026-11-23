@@ -43,9 +43,10 @@ test('Lighting selects: a read shows the active backlight preset and MixCircle m
   // Before any read the selects fall back to the former defaults.
   assert.equal(shownBacklightPreset(null, undefined), J2W68_MB_MODE.FPS);
   assert.equal(shownMixCircleMode(null, undefined), measuredMixCircleModes[0]);
-  assert.deepEqual(measuredMixCircleModes, [3, 1, 7]);
-  // An unmeasured MixCircle mode on the device is not offered; the select falls back.
-  const unmeasured = await readLighting({ 0x09: mcPage(5) });
+  // Every mode with a record (claude-x-gaps2-20261123t144238z), in page record order.
+  assert.deepEqual(measuredMixCircleModes, [3, 4, 5, 6, 1, 2, 7, 8, 9, 10, 11, 12, 13]);
+  // A mode without a record (0, 14, 15) is not offered in the select; it falls back.
+  const unmeasured = await readLighting({ 0x09: mcPage(14) });
   assert.equal(shownMixCircleMode(null, unmeasured.state.scene.images.mc), 3);
 });
 

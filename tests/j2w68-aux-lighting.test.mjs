@@ -110,11 +110,11 @@ test('MixTop expectation replays claude-x-auxmap-20261123t073307z byte for byte'
 test('MixTop expectation refuses every unmeasured frame and record', () => {
   const page = unhex(mixTopRecord.repeat(75)); // E: off, mode 1, ff ff 00 ff
   for (const [frame, why] of [
-    ['0808010301010255667788', 'breathing on an inactive record'],
-    ['0808010301000211223344', 'actived 0 with mode 2'],
+    ['0808010301010255667788', 'breathing that would turn an inactive record on'],
     ['0808010301000111223344', 'actived 0 with a colour other than the stored one'],
     ['0808010301ff0299aabbcc', 'colour reset with another mode'],
-    ['0808010301010311223344', 'gradient'],
+    ['0808010301000311223344', 'mode 3 with actived 0'],
+    ['0808010301010411223344', 'mode 4 that would change the on/off state'],
     ['0808010301000011223344', 'actived 0 with mode 0'],
     ['0808010301020111223344', 'actived 2'],
     ['0808070301010111223344', 'all-data start'],
@@ -123,11 +123,24 @@ test('MixTop expectation refuses every unmeasured frame and record', () => {
   const odd = Uint8Array.from(page);
   odd[160] = 2;
   assert.throws(() => expectJ2w68MixTopAfter(odd, raw('0808010301010111223344')), /unmeasured active or mode/);
-  odd[160] = 0; odd[161] = 3;
+  odd[160] = 0; odd[161] = 5;
   assert.throws(() => expectJ2w68MixTopAfter(odd, raw('0808010301010111223344')), /unmeasured active or mode/);
   // Off with the stored colour is the measured form.
   const after = expectJ2w68MixTopAfter(page, raw('08080103010001ffff00ff'));
   assert.deepEqual(changed(page, after), []);
+});
+
+test('MixTop expectation follows claude-x-gaps2: breathing on an off record, modes 3 and 4', () => {
+  const page = unhex(mixTopRecord.repeat(75)); // E: off, mode 1, normally ff ff 00 ff, breath 00 ff 00 ff
+  const breath = expectJ2w68MixTopAfter(page, raw('0808010301000200556677'));
+  assert.deepEqual([...breath.subarray(160, 170)], [0, 2, 0xff, 0xff, 0, 0xff, 0, 0x55, 0x66, 0x77], 'stays off; mode 2 and breath R,G,B');
+  const gradient = expectJ2w68MixTopAfter(page, raw('08080103010103ffff00ff'));
+  assert.deepEqual([...gradient.subarray(160, 162)], [1, 3], 'actived 1, mode 3: active and mode only');
+  assert.deepEqual(changed(page, gradient), [[160, 1], [161, 3]]);
+  const four = expectJ2w68MixTopAfter(page, raw('08080103010004ffff00ff'));
+  assert.deepEqual(changed(page, four), [[161, 4]], 'mode 4 stores the mode only');
+  // A record in mode 3 is accepted as a preimage; the readback decides.
+  assert.deepEqual([...expectJ2w68MixTopAfter(gradient, raw('0808010301010111223344')).subarray(160, 166)], [1, 1, 0x11, 0x22, 0x33, 0x44]);
 });
 
 test('MixEnter expectation replays claude-x-memap-20261123t073414z and the lock rule of claude-x-auxmap', () => {
@@ -214,11 +227,11 @@ test('MixTop write on A changes column-major record 7 only; Fn is a stock key, u
   assert.equal(fake.log.writes.length, writes);
 });
 
-test('MixTop refusals send nothing: breathing on an inactive key, an unmeasured record, a stale base, other firmware', async () => {
+test('MixTop refusals send nothing: an unmeasured record or mode, a stale base, other firmware', async () => {
   const fake = await device();
-  await assert.rejects(write(fake, { kind: 'mt-breath', ...E, r: 1, g: 2, b: 3 }, mt()), /MixTop layer is on/);
+  await assert.rejects(write(fake, { kind: 'mt-mode', ...E, mode: 5 }, mt()), /modes 3 and 4/);
   const odd = mt();
-  odd[161] = 3; // gradient
+  odd[161] = 5; // no measured mode
   const oddFake = await device({ 0x07: odd });
   await assert.rejects(write(oddFake, { kind: 'mt-static', ...E, a: 1, r: 2, g: 3, b: 4 }, odd), /unmeasured active or mode/);
   const shown = mt();
@@ -355,11 +368,11 @@ test('a per-key batch runs one transaction per key and stops at the first refusa
   const page = results[2].after.images.mt;
   for (const { row, col } of keys) assert.deepEqual([...page.subarray((col * 5 + row) * 10, (col * 5 + row) * 10 + 6)], [1, 1, 0xff, 0x10, 0x20, 0x30]);
 
-  // Breathing: E is off in the reference page, so the first key is refused before its frame.
-  const breath = keys.map((key, i) => ({ request: { kind: 'mt-breath', ...key, r: 1, g: 2, b: 3 }, base: i === 0 ? mt() : scene => scene.images.mt }));
+  // A refusal before the first frame: no MixTop write on an unmeasured mode.
+  const refused = keys.map((key, i) => ({ request: { kind: 'mt-mode', ...key, mode: 7 }, base: i === 0 ? mt() : scene => scene.images.mt }));
   const onE = await device();
   const partial = [];
-  await assert.rejects(runJ2w68WritesOnOpenHidDevice(onE.device, breath, { signal: signal(), ...fast }, partial), /MixTop layer is on/);
+  await assert.rejects(runJ2w68WritesOnOpenHidDevice(onE.device, refused, { signal: signal(), ...fast }, partial), /modes 3 and 4/);
   assert.deepEqual(partial, []);
   assert.deepEqual(onE.log.writes, []);
 

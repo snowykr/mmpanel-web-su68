@@ -177,7 +177,9 @@ test('MB preset frames reproduce the per-preset trials and stored-record restora
   assert.equal(logical(encodeJ2w68MbEq({ mode: 3, backMode: 4, backSpeed: 501, specStyle: 2, mainGain: 0x46, specGains: [0, 0, 0, 0, 0, 0] })),
     byName('mb eq configuration').frames[0]);
   const base = { dir: 0, speed1: 0, speed2: 0, isCustomRgb: 0, r: 0, g: 0, b: 0 };
-  for (const mode of [0, 1, 13, 24, 254]) assert.throws(() => encodeJ2w68MbPreset({ ...base, mode }), RangeError, `mode ${mode}`);
+  for (const mode of [1, 24, 253, 255]) assert.throws(() => encodeJ2w68MbPreset({ ...base, mode }), RangeError, `mode ${mode}`);
+  // NONE, ASSOCIATE and DARK carry only the mode (claude-x-gaps-20261123t144133z).
+  for (const mode of [0, 13, 254]) assert.equal(logical(encodeJ2w68MbPreset({ ...base, mode })), `0805${mode.toString(16).padStart(2, '0')}`.padEnd(40, '0'));
   assert.throws(() => encodeJ2w68MbPreset({ ...base, mode: 2, isCustomRgb: 2 }), RangeError);
   assert.throws(() => encodeJ2w68MbPreset({ ...base, mode: 2, speed1: 0x10000 }), RangeError);
   assert.throws(() => encodeJ2w68MbEq({ mode: 2, backMode: 5, backSpeed: 500, specStyle: 1, mainGain: 0, specGains: [0] }), RangeError);

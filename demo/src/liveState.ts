@@ -8,8 +8,8 @@ import {
   type J2w68WriteResult, type LiveScene, type LiveSnapshot, type MagneticRecord,
 } from './liveReadSession.ts';
 import {
-  J2W68_DRIVER_SAVE_KEYS, J2w68FirmwareError, J2w68StaleError, j2w68BankKey, j2w68ProgrammingKey, j2w68WriteTarget, type J2w68KnownMacroSteps,
-  type J2w68FpsEnhanceResult, type J2w68StepCheck,
+  J2W68_DRIVER_SAVE_KEYS, J2w68FirmwareError, J2w68StaleError, isJ2w68RunStepConfirmed, j2w68BankKey, j2w68ProgrammingKey,
+  j2w68WriteTarget, type J2w68KnownMacroSteps, type J2w68FpsEnhanceResult, type J2w68RunResult, type J2w68RunStep, type J2w68StepCheck,
 } from '../../tools/j2w68_transaction.ts';
 import {
   J2W68_DEV_CFG_FIELDS, J2W68_MB_LIGHTS, J2W68_MB_MODE, J2W68_MC_LIGHTS, decodeJ2w68MixButtom, decodeJ2w68MixCircle,
@@ -95,10 +95,20 @@ export function knownMacroStepsOf(state: LiveState, layer: number, row: number, 
   return state.macroSteps[macroKey(layer, row, col)];
 }
 
-// A macro write or clear that may have landed without a verified outcome.
+// KEY writes that can replace a macro: a macro write, a reset, and since a set
+// over a macro record clears it (claude-x-keyover-20261123t144443z) every set.
+const keySetKinds: readonly J2w68WriteRequest['kind'][] = ['key-remap', 'key-dks', 'key-fn', 'key-media'];
+
+// A macro write or clear (or a set over a known macro) that may have landed without a verified outcome.
 export function forgetMacroSteps(state: LiveState, request: J2w68WriteRequest, owner: object): LiveState {
-  return request.kind === 'key-macro' || request.kind === 'key-reset'
-    ? setMacroSteps(state, request.layer, request.row, request.col, 'unconfirmed', owner) : state;
+  if (request.kind === 'key-macro' || request.kind === 'key-reset') {
+    return setMacroSteps(state, request.layer, request.row, request.col, 'unconfirmed', owner);
+  }
+  if (keySetKinds.includes(request.kind) && 'layer' in request && 'row' in request && 'col' in request &&
+      state.macroSteps[macroKey(request.layer, request.row, request.col)] !== undefined) {
+    return setMacroSteps(state, request.layer, request.row, request.col, 'unconfirmed', owner);
+  }
+  return state;
 }
 
 function setMacroSteps(state: LiveState, layer: number, row: number, col: number,
@@ -148,7 +158,7 @@ export function unsavedFamilyOf(request: J2w68WriteRequest): UnsavedFamily | nul
       return j2w68ProgrammingKey(request.layer);
     case 'counter-strafe': return 'p3';
     case 'dev': case 'light': case 'mb': case 'mb-eq': case 'mc':
-    case 'mt-static': case 'mt-breath': case 'mt-off': case 'mt-reset-colours': return 'driver';
+    case 'mt-static': case 'mt-breath': case 'mt-off': case 'mt-reset-colours': case 'mt-mode': return 'driver';
     case 'me': return 'me';
     case 'g24': case 'combo-trigger': case 'combo-command': case 'combo-reset': return null;
   }
@@ -232,6 +242,8 @@ export function hidDisconnected(state: LiveState, event: Event): LiveState {
 // `selfSaving` the page of a self-saving write (Combo, AirRate), which may already be saved.
 export type InFlightTask = {
   families: readonly UnsavedFamily[]; label: string; owner: object; macro?: { layer: number; row: number; col: number };
+  // A run (profile apply, restore) may write several macro records.
+  macros?: readonly { layer: number; row: number; col: number }[];
   selfSaving?: J2w68ImageKey;
 };
 
@@ -241,7 +253,9 @@ export function sessionDisconnected(state: LiveState, inFlight: InFlightTask | n
     ...emptyLiveState, unsaved: state.unsaved, unsavedDevice: state.unsavedDevice, generation: state.generation + 1,
     macroSteps: state.macroSteps, macroDevice: state.macroDevice, selfSavedUnknown: state.selfSavedUnknown,
   };
-  if (inFlight?.macro) next = setMacroSteps(next, inFlight.macro.layer, inFlight.macro.row, inFlight.macro.col, 'unconfirmed', inFlight.owner);
+  for (const macro of [...(inFlight?.macro ? [inFlight.macro] : []), ...(inFlight?.macros ?? [])]) {
+    next = setMacroSteps(next, macro.layer, macro.row, macro.col, 'unconfirmed', inFlight!.owner);
+  }
   if (inFlight?.selfSaving) {
     const sameDevice = next.unsavedDevice === null || isSameLiveDevice(next.unsavedDevice, inFlight.owner);
     next = {
@@ -320,10 +334,9 @@ export function afterWrite(
   if (result.outcome === 'unchanged') {
     return { state, note: { tone: 'status', text: `${label}: the keyboard already holds this value; no settings frame was sent.` } };
   }
-  const isMacroKey = request.kind === 'key-macro' || request.kind === 'key-reset';
   if (result.outcome === 'unconfirmed') {
     // The written record's steps are no longer known.
-    const next = isMacroKey ? setMacroSteps(state, request.layer, request.row, request.col, 'unconfirmed', result.before) : state;
+    const next = forgetMacroSteps(state, request, result.before);
     return {
       state: forget(next, reads),
       note: { tone: 'alert', text: `${label} was not confirmed. ${result.problems.join(' ')} The keyboard may have changed: read it again before another write. Nothing was retried or restored.` },
@@ -336,7 +349,11 @@ export function afterWrite(
     next = setMacroSteps(next, request.layer, request.row, request.col, request.steps, result.before);
     return { state: next, note: { tone: 'status', text: `${label}: the page was verified by complete readback (macro mode, ${request.steps.length} steps, playback flags, repeat gap, layer step total and six firmware RAM-address words). ${macroStepsNote} ${ramNote}` } };
   }
-  if (request.kind === 'key-reset' && result.outcome === 'applied') next = setMacroSteps(next, request.layer, request.row, request.col, null, result.before);
+  // A reset, or a set (which clears a macro), leaves no macro steps on the record.
+  if ((request.kind === 'key-reset' || keySetKinds.includes(request.kind)) && result.outcome === 'applied' && 'row' in request &&
+      'layer' in request && 'col' in request) {
+    next = setMacroSteps(next, request.layer, request.row, request.col, null, result.before);
+  }
   if (result.outcome === 'sent-unverifiable') {
     return { state: next, note: { tone: 'alert', text: `${label}: sent once, but no readable field can confirm it. The readback is unchanged as expected; EQ gains cannot be read back or restored. ${ramNote}` } };
   }
@@ -536,4 +553,61 @@ export function afterFpsEnhance(state: LiveState, result: J2w68FpsEnhanceResult,
     return { state: rebootedState(state), note: { tone: 'alert', text: `FPS Enhance ${value} was not confirmed. ${result.problems.join(' ')} The frame was sent once and the keyboard left the bus, so its unsaved RAM edits are gone. Nothing was retried; read the keyboard again.` } };
   }
   return { state: forget(state, ['dev']), note: { tone: 'alert', text: `FPS Enhance ${value} was not confirmed. ${result.problems.join(' ')} The frame was sent once; the keyboard may still reboot or may hold a changed DEV_INIT in RAM. Nothing was retried; read the keyboard again before another write.` } };
+}
+
+// ---------------------------------------------------------------------------
+// A planned run of verified writes and saves (profile apply, restore, cleaning
+// stale macro words; demo/src/restorePlan.ts). Each result is adopted like a
+// single write or save; the run stopped at the first step that was not confirmed.
+
+// The images a save reads (and that an unconfirmed save forgets).
+export function saveReads(request: J2w68SaveRequest): J2w68ImageKey[] {
+  return request.kind === 'key' ? ['dev', j2w68ProgrammingKey(request.layer)]
+    : request.kind === 'mag' ? ['dev', 'm1', 'm2', 'm3'] : request.kind === 'mix-enter' ? ['me'] : [...J2W68_DRIVER_SAVE_KEYS];
+}
+
+const stepReads = (step: J2w68RunStep) => step.kind === 'write' ? j2w68WriteTarget(step.request).reads : saveReads(step.request);
+
+export function afterRun(
+  state: LiveState, plan: { steps: readonly (J2w68RunStep & { label: string })[] },
+  { results, failure }: { results: readonly J2w68RunResult[]; failure?: unknown }, label: string,
+): { state: LiveState; note: LiveNote } {
+  const steps = plan.steps;
+  let next = state;
+  let last: LiveNote | null = null;
+  results.forEach((entry, i) => {
+    const step = steps[i];
+    const outcome = entry.kind === 'write' && step.kind === 'write'
+      ? afterWrite(next, step.request, entry.result, step.label, stepReads(step))
+      : entry.kind === 'save' && step.kind === 'save' ? afterSave(next, step.request, entry.result, step.label, stepReads(step)) : null;
+    if (!outcome) return;
+    next = outcome.state;
+    last = outcome.note;
+  });
+  const total = steps.length;
+  const confirmed = results.filter(isJ2w68RunStepConfirmed).length;
+  const written = results.filter(entry => entry.kind === 'write' && entry.result.outcome !== 'unchanged').length;
+  const held = results.filter(entry => entry.kind === 'write' && entry.result.outcome === 'unchanged').length;
+  const saved = results.filter(entry => entry.kind === 'save' && entry.result.outcome === 'saved').length;
+  const counts = `${confirmed} of ${total} step(s) confirmed (${written} written and verified, ${held} already held the value and sent nothing, ${saved} saved)`;
+  const pending = next.unsaved.length ? ' Tables listed under "Unsaved" are RAM only until saved.' : '';
+  const stoppedAt = results.findIndex(entry => !isJ2w68RunStepConfirmed(entry));
+  if (stoppedAt >= 0) {
+    const rest = total - stoppedAt - 1;
+    return { state: next, note: { tone: 'alert', text: `${label}: ${counts}; stopped at step ${stoppedAt + 1} (${steps[stoppedAt].label}): ${(last as LiveNote | null)?.text ?? ''}${rest ? ` ${rest} step(s) were not attempted.` : ''} Nothing was retried or rolled back; read the keyboard again before planning again.${pending}` } };
+  }
+  if (failure !== undefined) {
+    const index = results.length;
+    if (index < total) {
+      const step = steps[index];
+      // That step threw: before its frame (a refusal, a stale image) or while it ran.
+      let outcome = afterFailure(next, failure, step.label, stepReads(step));
+      if (!isPreSendFailure(failure) && step.kind === 'write') outcome = { ...outcome, state: forgetMacroSteps(outcome.state, step.request, state.unsavedDevice ?? {}) };
+      const rest = total - index - 1;
+      return { state: outcome.state, note: { tone: 'alert', text: `${label}: ${counts}; stopped before step ${index + 1} (${step.label}): ${outcome.error}${rest ? ` ${rest} more step(s) were not attempted.` : ''}${pending}` } };
+    }
+    const reads = [...new Set(steps.flatMap(stepReads))];
+    return { state: forget(next, reads), note: { tone: 'alert', text: `${label}: ${counts}; the session then failed (${message(failure)}); read the keyboard again.${pending}` } };
+  }
+  return { state: next, note: { tone: 'status', text: `${label}: ${counts}.${pending}` } };
 }

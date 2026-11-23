@@ -330,9 +330,12 @@ export type J2w68MbPreset = {
   mode: number; dir: number; speed1: number; speed2: number; isCustomRgb: number; r: number; g: number; b: number;
 };
 const presetModes: readonly number[] = J2W68_MB_LIGHTS.map(light => light.mode);
+// NONE, ASSOCIATE and DARK have no mb_light record: the frame changes only the
+// active preset byte (claude-x-gaps-20261123t144133z). Their other bytes are sent as 0.
+export const J2W68_MB_MODE_ONLY: readonly number[] = [J2W68_MB_MODE.NONE, J2W68_MB_MODE.ASSOCIATE, J2W68_MB_MODE.DARK];
 
 export function encodeJ2w68MbPreset({ mode, dir, speed1, speed2, isCustomRgb, r, g, b }: J2w68MbPreset) {
-  if (!presetModes.includes(mode)) throw new RangeError('Unknown or unencodable MB preset');
+  if (!presetModes.includes(mode) && !J2W68_MB_MODE_ONLY.includes(mode)) throw new RangeError('Unknown or unencodable MB preset');
   const logical = new Uint8Array(20);
   logical.set([J2W68_HEAD.MASTER_PROC, J2W68_MASTER_CMD.MB, mode, u8('direction', dir)]);
   writeU16(logical, 4, u16('speed1', speed1));
@@ -383,8 +386,12 @@ export type J2w68McMode = {
   mode: number; speed1: number; speed2: number; isCustomRgb: number; r: number; g: number; b: number;
 };
 
+// Modes 0, 14 and 15 have no mc_light record: the frame changes only the mode
+// byte (claude-x-gaps2-20261123t144238z).
+export const J2W68_MC_MODE_ONLY: readonly number[] = [0, 14, 15];
+
 export function encodeJ2w68McMode({ mode, speed1, speed2, isCustomRgb, r, g, b }: J2w68McMode) {
-  j2w68McLightOffset(mode);
+  if (!J2W68_MC_MODE_ONLY.includes(mode)) j2w68McLightOffset(mode);
   const logical = new Uint8Array(20);
   logical.set([J2W68_HEAD.MASTER_PROC, J2W68_MASTER_CMD.MC, 0, mode]);
   writeU16(logical, 4, u16('speed1', speed1));
@@ -474,8 +481,9 @@ export function encodeJ2w68ComboReset(slot: number) {
 
 // ---------------------------------------------------------------------------
 // G24_SET (`08 0f <speed>`): the raw 2.4 GHz AirRate value (G24_INIT[0]), not
-// wired polling. Answered by SAVE_END after ~180 ms. Only 1 and 4 were sent on
-// hardware; other values outside 1–4 are refused and 2–3 remain unverified.
+// wired polling. Answered by SAVE_END after ~170–180 ms. 1 and 4 were sent from
+// Studio on hardware, 2 and 3 natively (stored as sent, claude-airrate-02/03-…);
+// values outside 1–4 are refused. The SU68 is wired-only, so no effect is expected.
 export function encodeJ2w68G24Speed(speed: number) {
   return settingsFrame(Uint8Array.of(J2W68_HEAD.MASTER_PROC, J2W68_MASTER_CMD.G24_SET, int('AirRate', speed, 1, 4)));
 }

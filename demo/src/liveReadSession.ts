@@ -2,8 +2,8 @@ import { readJ2w68Layer1MacroOnOpenHidDevice, readJ2w68M1OnOpenHidDevice, readJ2
 import { decodeJ2w68BankBytes, j2w68BankBytes, j2w68MagneticRecordBytes, j2w68PageCrcOpcodes } from '../../tools/decode_j2w68.ts';
 import type { J2w68Bank, J2w68Trace } from '../../tools/read_j2w68.ts';
 import {
-  J2W68_BANK_KEYS, j2w68BankKey, readJ2w68ImagesOnOpenHidDevice, runJ2w68FpsEnhanceOnOpenHidDevice, runJ2w68MagBatchOnOpenHidDevice, runJ2w68SaveOnOpenHidDevice, runJ2w68WriteOnOpenHidDevice, runJ2w68WritesOnOpenHidDevice, type J2w68ImageKey, type J2w68Images, type J2w68MagFields,
-  type J2w68FpsEnhanceResult, type J2w68SaveRequest, type J2w68SaveResult, type J2w68Scene, type J2w68WriteRequest, type J2w68WriteResult,
+  J2W68_BANK_KEYS, j2w68BankKey, readJ2w68ImagesOnOpenHidDevice, runJ2w68FpsEnhanceOnOpenHidDevice, runJ2w68MagBatchOnOpenHidDevice, runJ2w68SaveOnOpenHidDevice, runJ2w68StepsOnOpenHidDevice, runJ2w68WriteOnOpenHidDevice, runJ2w68WritesOnOpenHidDevice, type J2w68ImageKey, type J2w68Images, type J2w68MagFields,
+  type J2w68FpsEnhanceResult, type J2w68RunResult, type J2w68RunStep, type J2w68SaveRequest, type J2w68SaveResult, type J2w68Scene, type J2w68WriteRequest, type J2w68WriteResult,
 } from '../../tools/j2w68_transaction.ts';
 import { isSu68SettingsDevice, requestSu68Device, type HidChooser, type HidDeviceMetadata } from './hidIdentity.ts';
 import { su68Matrix } from './su68Matrix.ts';
@@ -24,7 +24,10 @@ export type LiveSnapshot = {
 };
 export type LiveScene = J2w68Scene;
 export type LivePage = Awaited<ReturnType<typeof readJ2w68PageOnOpenHidDevice>>;
-export type { J2w68WriteRequest, J2w68WriteResult, J2w68SaveRequest, J2w68SaveResult, J2w68ImageKey, J2w68Images, J2w68FpsEnhanceResult };
+export type {
+  J2w68WriteRequest, J2w68WriteResult, J2w68SaveRequest, J2w68SaveResult, J2w68ImageKey, J2w68Images, J2w68FpsEnhanceResult,
+  J2w68RunStep, J2w68RunResult,
+};
 
 type OpenDevice = Parameters<typeof readJ2w68M1OnOpenHidDevice>[0];
 // Every snapshot, scene and page read here is bound to the device it came from;
@@ -286,15 +289,16 @@ export function forgetLiveImages(current: LiveScene | null, keys: readonly J2w68
 }
 
 // Read-only: complete images only, read requests and HAND frames only.
+// `firmware` also reads DEV_INFO first (the full-device read for a backup or a restore).
 export async function readOwnedSu68Scene(
   hid: LiveHid, signal: AbortSignal, keys: readonly J2w68ImageKey[], bound?: object,
-  { trace }: { trace?: J2w68Trace } = {},
+  { trace, firmware = false }: { trace?: J2w68Trace; firmware?: boolean } = {},
 ): Promise<LiveScene> {
   signal.throwIfAborted();
   const device = await deviceFor(hid, signal, bound);
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(90_000)]);
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(keys.length > 6 ? 240_000 : 90_000)]);
   const scene = await withOwnedSu68Device(hid, deadline, device,
-    (opened, session) => readJ2w68ImagesOnOpenHidDevice(opened, keys, session, { trace }));
+    (opened, session) => readJ2w68ImagesOnOpenHidDevice(opened, keys, session, { trace, firmware }));
   return bind(scene, device);
 }
 
@@ -510,6 +514,40 @@ export async function writeOwnedSu68Steps(
     return { results, failure };
   }
   for (const result of results) { bind(result.before, device); if (result.after) bind(result.after, device); }
+  return { results };
+}
+
+// A planned sequence of verified writes and saves (profile apply, restore) on one
+// handle, each step based on the latest image known for its target (`shown`,
+// then each readback). Stops at the first step that is not confirmed. Results
+// that completed are returned (and reported through `onResult` as they finish)
+// even when the session fails afterwards; every scene is bound to the device.
+export async function runOwnedSu68Steps(
+  hid: LiveHid, signal: AbortSignal, steps: readonly J2w68RunStep[], shown: J2w68Images, bound: object,
+  { trace, onResult }: { trace?: J2w68Trace; onResult?: (entry: J2w68RunResult, index: number) => void } = {},
+): Promise<{ results: J2w68RunResult[]; failure?: unknown }> {
+  signal.throwIfAborted();
+  const device = boundDevice(bound);
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(90_000 * Math.max(1, steps.length))]);
+  const results: J2w68RunResult[] = [];
+  const bindAll = () => {
+    for (const { result } of results) { bind(result.before, device); if (result.after) bind(result.after, device); }
+  };
+  try {
+    await withOwnedSu68Device(hid, deadline, device, (opened, session) =>
+      runJ2w68StepsOnOpenHidDevice(opened, steps, shown, {
+        signal: session, trace,
+        onResult: (entry, index) => {
+          bind(entry.result.before, device);
+          if (entry.result.after) bind(entry.result.after, device);
+          onResult?.(entry, index);
+        },
+      }, results));
+  } catch (failure) {
+    bindAll();
+    return { results, failure };
+  }
+  bindAll();
   return { results };
 }
 

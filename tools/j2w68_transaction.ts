@@ -57,6 +57,7 @@ import {
   encodeJ2w68KeyFn, encodeJ2w68KeyMedia, encodeJ2w68KeyRemap, encodeJ2w68KeyReset, encodeJ2w68KeySave,
   encodeJ2w68LightConfig, encodeJ2w68Macro, encodeJ2w68MagSave, encodeJ2w68MagSingleSet, encodeJ2w68MbEq, encodeJ2w68MbPreset,
   encodeJ2w68McMode, encodeJ2w68MixEnter, encodeJ2w68MixEnterSave, encodeJ2w68MixTop, j2w68FrameLogical,
+  J2W68_MB_MODE_ONLY, J2W68_MC_MODE_ONLY,
   type J2w68ComboKey, type J2w68CounterStrafeMode, type J2w68Frame, type J2w68MacroStep, type J2w68MbPreset, type J2w68McMode,
 } from './j2w68_frames.ts';
 import {
@@ -64,7 +65,7 @@ import {
   expectJ2w68LayerSequence, expectJ2w68LightConfigAfter,
   expectJ2w68MagBankAfter, expectJ2w68MixButtomAfter, expectJ2w68MixCircleAfter, expectJ2w68MixEnterAfter,
   expectJ2w68MixTopAfter, expectJ2w68ProgrammingAfter,
-  expectJ2w68TokenAfter, isJ2w68KeyRecordDefault, isJ2w68KeyRecordMacro, j2w68Crc32, type J2w68MacroStepValue,
+  expectJ2w68TokenAfter, isJ2w68KeyRecordMacro, isJ2w68KeyRecordResettable, j2w68Crc32, type J2w68MacroStepValue,
 } from './j2w68_expect.ts';
 
 // The only firmware every verified expectation was measured on.
@@ -299,11 +300,12 @@ async function preRead(channel: J2w68Channel, keys: readonly J2w68ImageKey[], op
 
 // Read-only session over a set of images. Sends only read requests and HAND.
 export async function readJ2w68ImagesOnOpenHidDevice(
-  device: J2w68HidDevice, keys: readonly J2w68ImageKey[], signal: AbortSignal, { trace }: { trace?: J2w68Trace } = {},
+  device: J2w68HidDevice, keys: readonly J2w68ImageKey[], signal: AbortSignal,
+  { trace, firmware = false }: { trace?: J2w68Trace; firmware?: boolean } = {},
 ) {
   return withJ2w68HidChannel(device, signal, async channel => {
     await flushPending(channel, signal, trace);
-    return readJ2w68Scene(channel, keys, { signal, trace });
+    return readJ2w68Scene(channel, keys, { signal, trace }, null, { firmware });
   });
 }
 
@@ -327,7 +329,9 @@ export const J2W68_DEV_WRITABLE_FIELDS = [
 ] as const satisfies readonly J2w68DevCfgField[];
 export type J2w68DevWritableField = typeof J2W68_DEV_WRITABLE_FIELDS[number];
 
-// LIGHT_CFG fields that are on/off switches: only 0 and 1 are accepted.
+// LIGHT_CFG fields that are on/off switches. The UI offers 0 and 1; the firmware
+// stores any value as sent (2 measured on enter_unify and top_actived,
+// claude-x-gaps-20261123t144133z), so the transaction accepts 0–255 for every field.
 export const J2W68_LIGHT_SWITCH_FIELDS = [
   'buttomActived', 'topActived', 'enterActived', 'enterUnify', 'circleActived', 'circleSync', 'plateSyncActived',
   'monitorActived',
@@ -344,7 +348,7 @@ export type J2w68WriteRequest =
   | ({ kind: 'key-remap'; desRow: number; desCol: number } & KeyTarget)
   | ({ kind: 'key-reset' } & KeyTarget)
   | ({ kind: 'key-dks'; desRow: number; desCol: number; interval: number } & KeyTarget)
-  | ({ kind: 'key-fn'; layerNum: 1 | 2 } & KeyTarget)
+  | ({ kind: 'key-fn'; layerNum: 0 | 1 | 2 | 3 } & KeyTarget)
   | ({ kind: 'key-media'; index: number; data: number } & KeyTarget)
   // Counter-strafe selector; requires Programming layer 3 active and page 0x13.
   | { kind: 'counter-strafe'; mode: J2w68CounterStrafeMode }
@@ -355,7 +359,7 @@ export type J2w68WriteRequest =
   // EQ gains are sent but no readable page reflects them; the frame is always sent.
   | { kind: 'mb-eq'; mode: number; backMode: number; backSpeed: number; specStyle: number; mainGain: number; specGains: readonly number[] }
   | { kind: 'mc'; mode: number; patch?: Partial<McFields> }
-  | { kind: 'g24'; speed: 1 | 4 }
+  | { kind: 'g24'; speed: 1 | 2 | 3 | 4 }
   // A keyboard macro on a stock-labelled key (not Fn) of the active layer: on a
   // default record (stale words allowed) or over an existing macro (edit). Steps
   // use one-based rows and zero-based columns, 1–16 balanced press/release steps,
@@ -367,11 +371,15 @@ export type J2w68WriteRequest =
   | { kind: 'combo-command'; slot: number; keys: readonly J2w68ComboKey[] }
   | { kind: 'combo-reset'; slot: number }
   // One MixTop record (page 0x07) of a stock-labelled key, zero-based row and
-  // column. static: on, mode 1, normally A,R,G,B; breath: mode 2, breath R,G,B
-  // (only on a record that is already on); off: actived 0 with mode 1 and the
-  // stored static colour; reset-colours: actived ff with the record's own mode.
+  // column. static: on, mode 1, normally A,R,G,B; breath: mode 2, breath R,G,B,
+  // sent with the record's own on/off state (an off record stays off); off:
+  // actived 0 with mode 1 and the stored static colour; reset-colours: actived ff
+  // with the record's own mode.
   | { kind: 'mt-static'; row: number; col: number; a: number; r: number; g: number; b: number }
   | { kind: 'mt-breath'; row: number; col: number; r: number; g: number; b: number }
+  // mode 3 (sent with actived 1: active 1, mode 3) or 4 (the record's own on/off
+  // state: mode only); no colour is stored (claude-x-gaps2-20261123t144238z).
+  | { kind: 'mt-mode'; row: number; col: number; mode: 3 | 4 }
   | { kind: 'mt-off'; row: number; col: number }
   | { kind: 'mt-reset-colours'; row: number; col: number }
   // One MixEnter record (page 0x08); unpatched fields come from the fresh record.
@@ -467,12 +475,16 @@ function keyPlan(request: Extract<J2w68WriteRequest, { kind: 'key-remap' | 'key-
       requireActiveLayer(scene, layer);
       const page = image(scene, target);
       const allStep = requireConsistentMacroTotal(page);
-      const address = { row, col, keyMem: layer, allStep };
+      // A set over a macro record clears the macro and takes the frame's total as
+      // the page total (claude-x-keyover-20261123t144443z): send the remaining total.
+      const held = isJ2w68KeyRecordMacro(page, row, col) ? decodeJ2w68KeyRecord(page, row, col).prog.step : 0;
+      const address = { row, col, keyMem: layer, allStep: request.kind === 'key-reset' ? allStep : allStep - held };
       let frame: J2w68Frame;
       switch (request.kind) {
         case 'key-remap': frame = encodeJ2w68KeyRemap({ ...address, desRow: request.desRow, desCol: request.desCol, mode: 1 }); break;
         case 'key-dks': frame = encodeJ2w68KeyDks({ ...address, desRow: request.desRow, desCol: request.desCol, interval: request.interval }); break;
-        case 'key-fn': frame = encodeJ2w68KeyFn({ ...address, layerNum: intIn('FN layer number', request.layerNum, 1, 2) }); break;
+        // layer_num 0–3 are stored as sent (claude-x-keyover-20261123t144443z).
+        case 'key-fn': frame = encodeJ2w68KeyFn({ ...address, layerNum: intIn('FN layer number', request.layerNum, 0, 3) }); break;
         case 'key-media': frame = encodeJ2w68KeyMedia({ ...address, index: request.index, data: request.data, upClear: 0 }); break;
         case 'key-reset': {
           const remaining = allStep - decodeJ2w68KeyRecord(page, row, col).prog.step;
@@ -539,8 +551,9 @@ function macroPlan(request: Extract<J2w68WriteRequest, { kind: 'key-macro' }>): 
       const page = image(scene, target);
       const allStep = requireConsistentMacroTotal(page);
       const isMacro = isJ2w68KeyRecordMacro(page, row, col);
-      if (!isMacro && !isJ2w68KeyRecordDefault(page, row, col)) {
-        throw new RangeError('This key holds another assignment: a macro is set only on a default record or over an existing macro. Reset the key first');
+      // Another assignment returns to its defaults first (a macro over a remap: claude-x-keyover-20261123t144443z).
+      if (!isMacro && !isJ2w68KeyRecordResettable(page, row, col)) {
+        throw new RangeError('This key holds a record with fields no measured write sets: reset it first');
       }
       const old = isMacro ? decodeJ2w68KeyRecord(page, row, col).prog.step : 0;
       const total = intIn('macro total step count', allStep - old + steps.length, steps.length, 0xffff);
@@ -621,6 +634,7 @@ function auxKey(row: number, col: number) {
 function mixTopPlan(request: Extract<J2w68WriteRequest, { kind: `mt-${string}` }>): Plan {
   const { row, col } = request;
   auxKey(row, col);
+  if (request.kind === 'mt-mode' && request.mode !== 3 && request.mode !== 4) throw new RangeError('Only MixTop modes 3 and 4 have a measured mode-only frame');
   if (request.kind === 'mt-static') for (const name of ['a', 'r', 'g', 'b'] as const) intIn(`MixTop ${name}`, request[name], 0, 0xff);
   if (request.kind === 'mt-breath') for (const name of ['r', 'g', 'b'] as const) intIn(`MixTop ${name}`, request[name], 0, 0xff);
   return {
@@ -637,9 +651,12 @@ function mixTopPlan(request: Extract<J2w68WriteRequest, { kind: `mt-${string}` }
           frame = encodeJ2w68MixTop({ ...address, actived: 1, mode: J2W68_MT_MODE.NORMALLY, a: request.a, r: request.r, g: request.g, b: request.b });
           break;
         case 'mt-breath':
-          if (record.active !== 1) throw new RangeError('Breathing was measured only on a key whose MixTop layer is on: set a static colour first');
-          // The breath A byte is not written; send the stored one.
-          frame = encodeJ2w68MixTop({ ...address, actived: 1, mode: J2W68_MT_MODE.BREATH, a: record.breath.a, r: request.r, g: request.g, b: request.b });
+          // The breath A byte is not written; send the stored one. An off record
+          // stays off (actived 0 stored mode 2 and the colour: claude-x-gaps2).
+          frame = encodeJ2w68MixTop({ ...address, actived: record.active, mode: J2W68_MT_MODE.BREATH, a: record.breath.a, r: request.r, g: request.g, b: request.b });
+          break;
+        case 'mt-mode':
+          frame = encodeJ2w68MixTop({ ...address, actived: request.mode === 3 ? 1 : record.active, mode: request.mode, ...normally });
           break;
         case 'mt-off':
           frame = encodeJ2w68MixTop({ ...address, actived: 0, mode: J2W68_MT_MODE.NORMALLY, ...normally });
@@ -684,7 +701,7 @@ function mixEnterPlan(request: Extract<J2w68WriteRequest, { kind: 'me' }>): Plan
 
 function planJ2w68Write(request: J2w68WriteRequest): Plan {
   switch (request.kind) {
-    case 'mt-static': case 'mt-breath': case 'mt-off': case 'mt-reset-colours':
+    case 'mt-static': case 'mt-breath': case 'mt-off': case 'mt-reset-colours': case 'mt-mode':
       return mixTopPlan(request);
     case 'me':
       return mixEnterPlan(request);
@@ -765,8 +782,7 @@ function planJ2w68Write(request: J2w68WriteRequest): Plan {
     case 'light': {
       const index = J2W68_LIGHT_CFG_FIELDS.indexOf(request.field);
       if (index < 0) throw new RangeError('Unknown LIGHT_CFG field');
-      const isSwitch = (J2W68_LIGHT_SWITCH_FIELDS as readonly string[]).includes(request.field);
-      const value = intIn(request.field, request.value, 0, isSwitch ? 1 : 0xff);
+      const value = intIn(request.field, request.value, 0, 0xff);
       return {
         family: 'light', target: 'light', reads: ['light', 'mb'], receipt: null, persistence: 'ram', alwaysSend: false,
         build(scene) {
@@ -779,11 +795,17 @@ function planJ2w68Write(request: J2w68WriteRequest): Plan {
       };
     }
     case 'mb': {
-      j2w68MbLightOffset(request.mode);
+      // NONE, ASSOCIATE and DARK have no record: only the active preset byte changes.
+      const modeOnly = J2W68_MB_MODE_ONLY.includes(request.mode);
+      if (!modeOnly) j2w68MbLightOffset(request.mode);
       return {
         family: 'mb', target: 'mb', reads: ['mb', 'light'], receipt: null, persistence: 'ram', alwaysSend: false,
         build(scene) {
           const page = image(scene, 'mb');
+          if (modeOnly) {
+            const frame = encodeJ2w68MbPreset({ dir: 0, isCustomRgb: 0, r: 0, g: 0, b: 0, speed1: 0, speed2: 0, mode: request.mode });
+            return { frame, ...exact(expectJ2w68MixButtomAfter(page, frame)) };
+          }
           const o = j2w68MbLightOffset(request.mode);
           const view = new DataView(page.buffer, page.byteOffset, page.byteLength);
           const fresh: MbFields = {
@@ -808,11 +830,17 @@ function planJ2w68Write(request: J2w68WriteRequest): Plan {
       };
     }
     case 'mc': {
-      j2w68McLightOffset(request.mode);
+      // Modes 0, 14 and 15 have no record: only the mode byte changes.
+      const modeOnly = J2W68_MC_MODE_ONLY.includes(request.mode);
+      if (!modeOnly) j2w68McLightOffset(request.mode);
       return {
         family: 'mc', target: 'mc', reads: ['mc', 'light'], receipt: null, persistence: 'ram', alwaysSend: false,
         build(scene) {
           const page = image(scene, 'mc');
+          if (modeOnly) {
+            const frame = encodeJ2w68McMode({ isCustomRgb: 0, r: 0, g: 0, b: 0, speed1: 0, speed2: 0, mode: request.mode });
+            return { frame, ...exact(expectJ2w68MixCircleAfter(page, frame)) };
+          }
           const o = j2w68McLightOffset(request.mode);
           const view = new DataView(page.buffer, page.byteOffset, page.byteLength);
           const fresh: McFields = {
@@ -825,7 +853,8 @@ function planJ2w68Write(request: J2w68WriteRequest): Plan {
       };
     }
     case 'g24': {
-      if (request.speed !== 1 && request.speed !== 4) throw new RangeError('Only AirRate 1 and 4 were verified');
+      // 1 and 4 through Studio on hardware, 2 and 3 natively (claude-airrate-02/03-…).
+      if (![1, 2, 3, 4].includes(request.speed)) throw new RangeError('AirRate is 1 to 4');
       return {
         family: 'g24', target: 'g24', reads: ['g24', 'dev'], receipt: 'save-end', receiptTimeoutMs: J2W68_LATE_STATUS_TIMEOUT_MS,
         persistence: 'self-saved', alwaysSend: false,
@@ -846,6 +875,24 @@ function planJ2w68Write(request: J2w68WriteRequest): Plan {
 export function j2w68WriteTarget(request: J2w68WriteRequest) {
   const { target, reads } = planJ2w68Write(request);
   return { target, reads };
+}
+
+// What the transaction would build from `scene` as its preimage, without any
+// device access: the frames, the exact expected target image and whether a frame
+// would be sent at all. It runs the same planning code as runJ2w68Write, so a
+// request the transaction refuses on that preimage throws the same error here.
+// Used to plan a sequence of writes (profile apply, restore) on predicted images;
+// each write of the sequence is still verified against a fresh read when it runs.
+export function predictJ2w68Write(request: J2w68WriteRequest, scene: J2w68Scene) {
+  const plan = planJ2w68Write(request);
+  const built = plan.build(scene);
+  const frames = 'frames' in built ? built.frames : [built.frame];
+  const before = image(scene, plan.target);
+  return {
+    target: plan.target, reads: plan.reads, expected: built.expected, frames: frames.map(frame => j2w68FrameLogical(frame)),
+    // The transaction sends when the expected image differs or the family always sends (macros, EQ).
+    sends: plan.alwaysSend || !sameBytes(built.expected, before), changes: !sameBytes(built.expected, before),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -1040,13 +1087,20 @@ export async function runJ2w68Write(
 // macro records of the layer being saved; records not listed are not compared.
 export type J2w68KnownMacroSteps = Readonly<Record<number, readonly J2w68MacroStepValue[]>>;
 
+// A restore may save a table with the token a backup recorded instead of a new
+// CRC-32. The firmware stores any token (the original tokens were saved back in
+// claude-x-clean-20261123t144651z), but a token is reused only when the fresh
+// image already equals the backup's image (apart from the token bytes 0–3 of a
+// page), so a host cache keyed by that token is never matched to other content.
+export type J2w68RestoreToken = { token: number; image: Uint8Array };
+
 export type J2w68SaveRequest =
   // After a confirmed save of a layer holding macros, the sequence page is
   // read (at most three times) and every known record's steps must be found in
   // two consecutive identical reads; otherwise the save is unconfirmed.
-  | { kind: 'key'; layer: 0 | 1 | 2; macroSteps?: J2w68KnownMacroSteps }
-  | { kind: 'mag'; bank: 0 | 1 | 2 }
-  | { kind: 'mix-enter' }
+  | { kind: 'key'; layer: 0 | 1 | 2; macroSteps?: J2w68KnownMacroSteps; restoreToken?: J2w68RestoreToken }
+  | { kind: 'mag'; bank: 0 | 1 | 2; restoreToken?: J2w68RestoreToken }
+  | { kind: 'mix-enter'; restoreToken?: J2w68RestoreToken }
   // DRIVER_ED: DEV, LIGHT_CFG, MB, MC and MT together; all five must be shown.
   | { kind: 'driver' };
 
@@ -1062,6 +1116,8 @@ export type J2w68SaveResult = {
   frame: Uint8Array;
   token: number | null;
   previousToken: number | null;
+  // 'restored': the backup's token (its image was already identical); otherwise a new CRC-32.
+  tokenSource: 'content-crc' | 'restored' | null;
   // The readback cannot tell the save from no save (DRIVER_ED carries no token,
   // or the new token equals the old one): the result rests on SAVE_END alone.
   restsOnSaveEnd: boolean;
@@ -1165,23 +1221,33 @@ export async function runJ2w68Save(
   let token: number | null = null;
   let previousToken: number | null = null;
   let expectedTarget: Uint8Array | null = null;
+  let tokenSource: J2w68SaveResult['tokenSource'] = null;
+  // The backup's token when the fresh image already equals the backup's image.
+  const chooseToken = (current: Uint8Array, from: number, crc: number) => {
+    const wanted = request.kind === 'driver' ? undefined : request.restoreToken;
+    const reuse = wanted !== undefined && wanted.image instanceof Uint8Array && wanted.image.length === current.length &&
+      sameBytes(wanted.image.subarray(from), current.subarray(from));
+    if (wanted !== undefined) intIn('restore token', wanted.token, 0, 0xffffffff);
+    tokenSource = reuse ? 'restored' : 'content-crc';
+    return reuse ? wanted!.token >>> 0 : crc;
+  };
   if (request.kind === 'key') {
     requireActiveLayer(before, request.layer);
     const page = image(before, target!);
     previousToken = tokenOf(page);
-    token = j2w68Crc32(page.subarray(4));
+    token = chooseToken(page, 4, j2w68Crc32(page.subarray(4)));
     expectedTarget = expectJ2w68TokenAfter(page, token);
     frame = encodeJ2w68KeySave(request.layer, token);
   } else if (request.kind === 'mag') {
     const bank = image(before, target!);
     previousToken = before.bankTokens[target as J2w68BankKey] ?? null;
-    token = j2w68Crc32(bank);
+    token = chooseToken(bank, 0, j2w68Crc32(bank));
     expectedTarget = bank;
     frame = encodeJ2w68MagSave(request.bank, token);
   } else if (request.kind === 'mix-enter') {
     const page = image(before, 'me');
     previousToken = tokenOf(page);
-    token = j2w68Crc32(page.subarray(4));
+    token = chooseToken(page, 4, j2w68Crc32(page.subarray(4)));
     expectedTarget = expectJ2w68TokenAfter(page, token);
     frame = encodeJ2w68MixEnterSave(token);
   } else {
@@ -1190,7 +1256,7 @@ export async function runJ2w68Save(
   await flushPending(channel, signal, trace);
 
   const result: J2w68SaveResult = {
-    outcome: 'unconfirmed', framesSent: 0, frame: j2w68FrameLogical(frame), token, previousToken,
+    outcome: 'unconfirmed', framesSent: 0, frame: j2w68FrameLogical(frame), token, previousToken, tokenSource,
     restsOnSaveEnd: token === null || token === previousToken, saveEnd: false,
     before, after: null, statuses: [], steps: { check: 'none', records: 0, known: 0, reads: 0, interleaves: 0 }, problems: [],
   };
@@ -1462,6 +1528,54 @@ export async function runJ2w68WritesOnOpenHidDevice(
       results.push(result);
       if (result.outcome !== 'applied' && result.outcome !== 'unchanged') break;
       fresh = result.after ?? result.before;
+    }
+    return results;
+  });
+}
+
+// A planned sequence of writes and saves (profile apply, device restore) on one
+// handle. Each step is its own verified transaction. Its base is the latest image
+// known for its target: the shown image from `shown`, replaced by each step's
+// readback (or its pre-read when nothing was sent) as the run goes on, so every
+// step is still checked against a fresh read of the keyboard. The run stops at the
+// first write that is not applied, unchanged or applied-steps-unverified, and at
+// the first unconfirmed save; nothing is retried or rolled back. A refusal before
+// a step's frame throws (results already pushed are kept by the caller).
+export type J2w68RunStep = { kind: 'write'; request: J2w68WriteRequest } | { kind: 'save'; request: J2w68SaveRequest };
+export type J2w68RunResult = { kind: 'write'; result: J2w68WriteResult } | { kind: 'save'; result: J2w68SaveResult };
+
+const continuingWrites: readonly J2w68WriteResult['outcome'][] = ['applied', 'unchanged', 'applied-steps-unverified'];
+
+export function isJ2w68RunStepConfirmed(entry: J2w68RunResult) {
+  return entry.kind === 'write' ? continuingWrites.includes(entry.result.outcome) : entry.result.outcome !== 'unconfirmed';
+}
+
+export function runJ2w68StepsOnOpenHidDevice(
+  device: J2w68HidDevice, steps: readonly J2w68RunStep[], shown: J2w68Images,
+  options: J2w68SaveOptions & { onResult?: (entry: J2w68RunResult, index: number) => void }, results: J2w68RunResult[] = [],
+) {
+  const { onResult, ...transaction } = options;
+  return withJ2w68HidChannel(device, options.signal, async channel => {
+    const latest: J2w68Images = { ...shown };
+    let fresh: J2w68Scene | undefined;
+    for (const [index, step] of steps.entries()) {
+      let entry: J2w68RunResult;
+      if (step.kind === 'write') {
+        const { target } = planJ2w68Write(step.request);
+        const base = latest[target];
+        if (!base) throw new RangeError(`The ${target} image is not shown; no settings frame was sent.`);
+        const result = await runJ2w68Write(channel, step.request, base, { ...transaction, fresh });
+        entry = { kind: 'write', result };
+        fresh = result.after ?? result.before;
+      } else {
+        const result = await runJ2w68Save(channel, step.request, latest, transaction);
+        entry = { kind: 'save', result };
+        fresh = result.after ?? undefined;
+      }
+      results.push(entry);
+      onResult?.(entry, index);
+      if (!isJ2w68RunStepConfirmed(entry)) break;
+      if (fresh) Object.assign(latest, fresh.images);
     }
     return results;
   });

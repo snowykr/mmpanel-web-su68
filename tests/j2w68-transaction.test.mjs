@@ -158,7 +158,7 @@ test('Programming: remap and reset on layer 2 carry KEY_MEM 1 and the layer-2 pa
   assert.deepEqual(reset.after.images.p2, page);
 });
 
-test('Programming: DKS on layer 3 stores the pair and interval; a remap over it is refused before sending', async () => {
+test('Programming: DKS on layer 3 stores the pair and interval; a remap over it replaces it (claude-x-keyover)', async () => {
   const fake = await device({ dev: devWith(2, 2) }, { onWrite: fixtureWrites(['key dks layer 3']) });
   const page = programming(programmingTokens['13']);
   const dks = await write(fake, { kind: 'key-dks', layer: 2, row: 0, col: 5, desRow: 4, desCol: 2, interval: 20 }, page);
@@ -166,9 +166,17 @@ test('Programming: DKS on layer 3 stores the pair and interval; a remap over it 
   assert.equal(hex(dks.frame), byName('key dks layer 3').frames[0]);
   const record = 8 + 64 * 5;
   assert.deepEqual([dks.after.images.p3[record], dks.after.images.p3[record + 53], dks.after.images.p3[record + 54]], [4, 4, 2]);
-  await assert.rejects(write(fake, { kind: 'key-remap', layer: 2, row: 0, col: 5, desRow: 3, desCol: 1 }, dks.after.images.p3),
-    /measured on a default record/);
-  assert.equal(fake.log.writes.length, 1);
+  const remap = await write(fake, { kind: 'key-remap', layer: 2, row: 0, col: 5, desRow: 3, desCol: 1 }, dks.after.images.p3);
+  assert.equal(remap.outcome, 'applied');
+  const p3 = remap.after.images.p3;
+  assert.deepEqual([p3[record], p3[record + 9], p3[record + 10], p3[record + 17], p3[record + 53], p3[record + 54]], [0, 3, 1, 1, 1, 5],
+    'the DKS pair returns to its default (1,5); the remap target and mod mode are stored');
+  // A record with a field no write sets is still refused before sending.
+  const locked = Uint8Array.from(p3);
+  locked[record + 1] = 1;
+  fake.pages[0x13].set(locked);
+  await assert.rejects(write(fake, { kind: 'key-fn', layer: 2, row: 0, col: 5, layerNum: 2 }, locked), /measured on a default record/);
+  assert.equal(fake.log.writes.length, 2);
 });
 
 test('Programming: FN and MEDIA writes are verified against the measured record fields', async () => {
@@ -251,7 +259,7 @@ test('MC: a measured MixCircle mode is verified on page 0x09', async () => {
   const result = await write(fake, { kind: 'mc', mode: 3, patch: { isCustomRgb: 1, r: 0x12, g: 0x34, b: 0x56, speed1: 6257, speed2: 0x0203 } }, unhex(mcPage));
   assert.equal(result.outcome, 'applied');
   assert.equal(hex(result.frame), '080b000371180302011234560000000000000000');
-  await assert.rejects(write(fake, { kind: 'mc', mode: 4, patch: { speed1: 1 } }, result.after.images.mc), /no measured effect/);
+  await assert.rejects(write(fake, { kind: 'mc', mode: 16, patch: { speed1: 1 } }, result.after.images.mc), /Not a J2W68 MixCircle mode/);
 });
 
 test('DEV: one field from the fresh DEV_INIT; forbidden fields are refused before any I/O', async () => {
@@ -296,7 +304,7 @@ test('out-of-range coordinates and values are refused before any I/O', async () 
   // Destination coordinates are validated by the encoders after the preimage read, still before sending.
   await assert.rejects(write(fake, { kind: 'key-remap', layer: 0, row: 0, col: 0, desRow: 0, desCol: 0 }, page), RangeError);
   await assert.rejects(write(fake, { kind: 'key-remap', layer: 0, row: 0, col: 0, desRow: 1, desCol: 15 }, page), RangeError);
-  await assert.rejects(write(fake, { kind: 'key-fn', layer: 0, row: 0, col: 0, layerNum: 3 }, page), RangeError);
+  await assert.rejects(write(fake, { kind: 'key-fn', layer: 0, row: 0, col: 0, layerNum: 4 }, page), RangeError);
   assert.deepEqual(fake.log.writes, []);
 });
 
@@ -384,7 +392,11 @@ test('G24 AirRate is self-saving when SAVE_END answers it', async () => {
   assert.equal(result.outcome, 'applied');
   assert.equal(result.persistence, 'self-saved');
   assert.equal(hex(result.frame), byName('g24 speed 4').frames[0]);
-  await assert.rejects(write(fake, { kind: 'g24', speed: 2 }, result.after.images.g24), RangeError);
+  await assert.rejects(write(fake, { kind: 'g24', speed: 5 }, result.after.images.g24), RangeError);
+  // 2 and 3 are stored as sent (claude-airrate-02/03-20261123t1443*).
+  const two = await write(fake, { kind: 'g24', speed: 2 }, result.after.images.g24);
+  assert.equal(two.outcome, 'applied');
+  assert.equal(two.after.images.g24[0], 2);
 });
 
 test('magnetic batch reuses each readback as the next preimage and stops at the first unconfirmed write', async () => {

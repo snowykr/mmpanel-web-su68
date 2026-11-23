@@ -1,19 +1,22 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   activateOwnedSu68MagneticBank, applyOwnedSu68Edit, applyOwnedSu68MagneticBatch, readOwnedSu68Info,
   readOwnedSu68Layer1Macro, readOwnedSu68Page, readOwnedSu68PageCrcs, readOwnedSu68Scene, readOwnedSu68Session,
-  saveOwnedSu68, setOwnedSu68FpsEnhance, Su68BatchEditError, writeOwnedSu68, writeOwnedSu68Steps,
+  runOwnedSu68Steps, saveOwnedSu68, setOwnedSu68FpsEnhance, Su68BatchEditError, writeOwnedSu68, writeOwnedSu68Steps,
   type J2w68ImageKey, type J2w68SaveRequest, type J2w68WriteRequest, type LiveHid, type LiveScene, type MagneticRecord, type Su68BatchChange,
 } from './liveReadSession';
 import {
-  adoptScene, adoptSnapshot, afterBatch, afterBatchFailure, afterFailure, afterFpsEnhance, afterMagneticEdit, afterSave, afterWrite, afterWriteBatch,
+  adoptScene, adoptSnapshot, afterBatch, afterRun, saveReads, afterBatchFailure, afterFailure, afterFpsEnhance, afterMagneticEdit, afterSave, afterWrite, afterWriteBatch,
   disconnectedNote, driverRamOnlyNote, emptyLiveState, forgetMacroSteps, hidDisconnected, isPreSendFailure, knownMacroSteps, ramOnlyNote, saveBase, savedFamilyOf, sessionDisconnected,
   fpsEnhanceConfirmation, rebootedState, unsavedFamilyOf, writeBase, type InFlightTask, type LiveNote, type LiveState, type WriteBatchStep,
 } from './liveState';
 import { lightPageSelector, readCounterStrakeMode, readProgrammingBindings } from '../../tools/encode_j2w68_remap';
 import { j2w68ComboPageSelector, readJ2w68ComboBaseline, readJ2w68DeviceConfig, readJ2w68MacroDescriptor } from '../../tools/decode_j2w68';
 import { j2w68BankKey, j2w68WriteTarget } from '../../tools/j2w68_transaction';
+import { isSameLiveDevice } from './liveReadSession';
 import { afterCounterStrafe, planCounterStrafe, runCounterStrafe, type CounterStrafeOutcome } from './liveCounterStrafe';
+import { buildDeviceBackup, deviceBackupKeys, missingBackupImages } from './deviceBackup';
+import type { RestorePlan } from './restorePlan';
 import type { J2w68CounterStrafeMode } from '../../tools/j2w68_frames';
 import type { J2w68Bank } from '../../tools/read_j2w68';
 
@@ -63,6 +66,10 @@ export function useLiveRead() {
   const [writeNote, setWriteNote] = useState<LiveWriteNote | null>(null);
   const [trace, setTrace] = useState<readonly string[]>([]);
   const [batch, setBatch] = useState<BatchResult | null>(null);
+  // A planned run in progress (profile apply, restore, cleaning stale words): steps done of all.
+  const [progress, setProgress] = useState<{ label: string; done: number; total: number } | null>(null);
+  // DEV_INFO of the last full read, bound to the scene object it came with.
+  const [fullRead, setFullRead] = useState<{ firmware: string; scene: object } | null>(null);
   const liveRef = useRef<LiveState>(emptyLiveState);
   const active = useRef<AbortController | null>(null);
   // The write or save in progress, so the UI Disconnect can list it as "outcome unknown".
@@ -152,6 +159,8 @@ export function useLiveRead() {
     setLive(state => sessionDisconnected(state, flight));
     setBatch(current => current?.failure ? current : null);
     setFirmware(null);
+    setFullRead(null);
+    setProgress(null);
     setPageCrcs(null);
     setPage(null);
     setWriteNote(null);
@@ -171,6 +180,67 @@ export function useLiveRead() {
   function readScene(keys: readonly J2w68ImageKey[]) {
     return task((hid, signal) => readOwnedSu68Scene(hid, signal, keys, bound(), { trace: record }),
       scene => { setLive(state => adoptScene(state, scene)); clearDisconnectedNote(); });
+  }
+
+  // Every image a backup or a restore needs, with DEV_INFO first.
+  function readAll() {
+    return task((hid, signal) => readOwnedSu68Scene(hid, signal, deviceBackupKeys, bound(), { trace: record, firmware: true }),
+      scene => {
+        setLive(state => adoptScene(state, scene));
+        clearDisconnectedNote();
+        if (scene.firmware) { setFirmware(scene.firmware); setFullRead({ firmware: scene.firmware, scene }); }
+      });
+  }
+
+  // The full-device backup of the shown images, or why there is none.
+  function backupFile() {
+    const state = liveRef.current;
+    const scene = state.scene;
+    const missing = missingBackupImages(scene?.images);
+    if (!scene || missing.length) throw new RangeError(`Read the whole keyboard first (missing ${missing.join(', ')}).`);
+    if (!fullRead || !isSameLiveDevice(fullRead.scene, scene)) throw new RangeError('Read the whole keyboard first: its firmware version is not known.');
+    const owner = state.snapshot ?? scene;
+    return buildDeviceBackup({
+      images: scene.images, bankTokens: scene.bankTokens, firmware: fullRead.firmware, createdAt: new Date(),
+      macroSteps: [0, 1, 2].map(layer => knownMacroSteps(state, layer, owner)),
+    });
+  }
+
+  // A planned run of verified writes and saves (restorePlan.ts) on one handle.
+  function runPlan(plan: RestorePlan, label: string) {
+    if (plan.refused || plan.steps.length === 0) { setError(plan.refused ?? `${label}: nothing to send.`); return; }
+    const owner = bound();
+    if (!owner) { setError(`Read the keyboard before ${label}. No settings frame was sent.`); return; }
+    setWriteNote(null);
+    const total = plan.steps.length;
+    setProgress({ label, done: 0, total });
+    const families = [...new Set(plan.steps.flatMap(step => step.kind === 'write'
+      ? [unsavedFamilyOf(step.request)].filter(f => f !== null) : [savedFamilyOf(step.request)]))];
+    const selfSaving = plan.steps.some(step => step.kind === 'write' && step.request.kind.startsWith('combo-')) ? 'combo' as const
+      : plan.steps.some(step => step.kind === 'write' && step.request.kind === 'g24') ? 'g24' as const : undefined;
+    let outcome: Awaited<ReturnType<typeof runOwnedSu68Steps>> | undefined;
+    return task(
+      async (hid, signal) => (outcome = await runOwnedSu68Steps(hid, signal, plan.steps, plan.shown, owner, {
+        trace: record, onResult: (_, index) => { if (mounted.current) setProgress({ label, done: index + 1, total }); },
+      })),
+      value => {
+        let note: LiveNote | undefined;
+        setLive(state => { const next = afterRun(state, plan, value, label); note = next.note; return next.state; });
+        setWriteNote(note ?? null);
+        setProgress(null);
+      },
+      failure => {
+        setProgress(null);
+        let error: string | undefined;
+        setLive(state => {
+          const next = afterRun(state, plan, { results: outcome?.results ?? [], failure }, label);
+          error = next.note.text;
+          return next.state;
+        });
+        return error;
+      },
+      { families, label, owner, macros: plan.macros, selfSaving },
+    );
   }
 
   // Generic verified write; `label` names the change for the status line.
@@ -291,8 +361,7 @@ export function useLiveRead() {
       setError(`Read ${missing.join(', ') || 'the keyboard'} before saving (${label}). Nothing was sent.`);
       return;
     }
-    const reads: J2w68ImageKey[] = request.kind === 'key' ? ['dev', `p${request.layer + 1}` as J2w68ImageKey]
-      : request.kind === 'mag' ? ['dev', 'm1', 'm2', 'm3'] : request.kind === 'mix-enter' ? ['me'] : ['dev', 'light', 'mb', 'mc', 'mt'];
+    const reads: J2w68ImageKey[] = saveReads(request);
     setWriteNote(null);
     return task(
       (hid, signal) => saveOwnedSu68(hid, signal, request, base, owner, { trace: record }),
@@ -427,7 +496,13 @@ export function useLiveRead() {
   const batchSummary: LiveBatchSummary | null = batch && { ...batch,
     readback: status !== 'reading' && snapshot && batch.failure ? batch.failure.compareReadback(snapshot) : null,
   };
+  // Steps of the macros this page session wrote on each layer of the shown keyboard.
+  const sessionMacroSteps = useMemo(() => [0, 1, 2].map(layer => knownMacroSteps(live, layer, live.snapshot ?? live.scene ?? undefined)),
+    [live.macroSteps, live.macroDevice, live.snapshot, live.scene]);
+  const fullFirmware = fullRead && scene && isSameLiveDevice(fullRead.scene, scene) ? fullRead.firmware : null;
   return { status, error, snapshot, scene, unsaved, macroSteps, selfSavedUnknown, writeNote, batch: batchSummary, bank, setBank, firmware, pageCrcs, page, trace,
+    progress, fullFirmware, onReadAll: readAll, backupFile, onRunPlan: runPlan,
+    sessionMacroSteps,
     restorePosition: canRestore && previous ? { row: previous.record.row, column: previous.record.column } : null,
     onRead: read, onActivateMagneticBank: activateMagneticBank, onReadInfo: readInfo, onReadPageCrcs: readPageCrcs,
     onReadPage: readPage, onReadLayer1Macro: () => readPage(0x02, true), onReadScene: readScene, onWrite: write,

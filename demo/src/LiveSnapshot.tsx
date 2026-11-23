@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { su68Labels, su68Matrix } from './su68Matrix';
 import { lightEffects } from '../../tools/encode_j2w68_remap';
 import { j2w68ComboPageSelector } from '../../tools/decode_j2w68';
@@ -6,6 +6,10 @@ import type { Su68BatchChange } from './liveReadSession';
 import { su68BatchValueMax, type LiveBatchSummary, type LivePageSummary } from './useLiveRead';
 import { LiveWrites, type LiveWritesProps } from './LiveWrites';
 import { compareBankSnapshots, exportSnapshot, readStoredProfile, type BankSnapshot, type SnapshotExport, type StoredProfile } from './snapshotProfile';
+import { LiveBackup, PlanView, ProgressLine, restoreRamNote, type RunProgress } from './LiveBackup';
+import { planProfileApply, type RestorePlan } from './restorePlan';
+import type { DeviceBackupFile } from './deviceBackup';
+import type { J2w68KnownMacroSteps } from '../../tools/j2w68_transaction';
 
 const rawFields = [
   { key: 'rtFlag', label: 'RT flag', max: 1 },
@@ -60,6 +64,20 @@ type LiveSnapshotProps = {
   onWriteBatch?: LiveWritesProps['onWriteBatch'];
   onSetFpsEnhance?: LiveWritesProps['onSetFpsEnhance'];
   fpsEnhanceConfirmation?: LiveWritesProps['fpsEnhanceConfirmation'];
+  // Planned runs: profile apply, full-device backup and restore, cleaning stale macro words.
+  progress?: RunProgress;
+  fullFirmware?: string | null;
+  onReadAll?: () => void;
+  backupFile?: () => DeviceBackupFile;
+  onRunPlan?: (plan: RestorePlan, label: string) => void;
+  sessionMacroSteps?: readonly J2w68KnownMacroSteps[];
+};
+
+type ApplyProps = {
+  scene: LiveWritesProps['scene'];
+  onReadScene?: LiveWritesProps['onReadScene'];
+  onRunPlan?: (plan: RestorePlan, label: string) => void;
+  progress?: RunProgress;
 };
 
 function downloadSnapshot(snapshot: Snapshot, filename = `su68-m${snapshot.bank}-snapshot.json`) {
@@ -127,7 +145,49 @@ function loadProfiles(): StoredProfile[] {
   } catch { return []; }
 }
 
-function OpenedProfile({ profile, snapshot, reading }: { profile: StoredProfile; snapshot: Snapshot | null; reading: boolean }) {
+// Applies a saved single-bank profile to a bank: one verified type-1 write per
+// differing record, planned against the bank as last read, then optionally Save Mx.
+function ProfileApply({ profile, reading, scene, onReadScene, onRunPlan, progress }: { profile: StoredProfile; reading: boolean } & ApplyProps) {
+  const [target, setTarget] = useState<0 | 1 | 2>((profile.snapshot.bank - 1) as 0 | 1 | 2);
+  const [save, setSave] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const images = scene?.images;
+  const plan = useMemo(() => images ? planProfileApply(profile.snapshot, target, images, { save }) : null, [profile, target, images, save]);
+  const label = `Apply profile ${profile.name} to M${target + 1}`;
+  if (!onRunPlan || !onReadScene) return null;
+  const shownBank = target === 0 ? images?.m1 : target === 1 ? images?.m2 : images?.m3;
+  return (
+    <section aria-label="Apply profile to a bank">
+      <p className="muted">Writes this profile's records into a bank of the keyboard: each differing stock-labelled record is one verified type-1 transaction (rt_on and the six LE16 fields), planned from the bank as last read and checked against a fresh read when it runs; records equal to the bank send nothing. The run stops at the first record that is not confirmed and reports how many were done. {restoreRamNote}</p>
+      <div className="two-up">
+        <label className="field"><span>Apply to bank</span>
+          <select value={target} disabled={reading} onChange={event => { setTarget(Number(event.currentTarget.value) as 0 | 1 | 2); setConfirming(false); }}>
+            <option value={0}>M1</option><option value={1}>M2</option><option value={2}>M3</option>
+          </select>
+        </label>
+        <label className="muted"><input type="checkbox" checked={save} disabled={reading} onChange={() => { setSave(value => !value); setConfirming(false); }} />{' '}
+          Save M{target + 1} after the writes</label>
+      </div>
+      {profile.snapshot.bank !== target + 1 && <p className="muted">The profile was read from M{profile.snapshot.bank}; it is applied record by record to M{target + 1}.</p>}
+      <div className="button-row">
+        <button className="quiet" type="button" disabled={reading} onClick={() => onReadScene(['dev', 'm1', 'm2', 'm3'])}>Read banks for apply</button>
+        <button className="primary" type="button" disabled={reading || !plan || !!plan.refused || plan.steps.length === 0 || confirming}
+          onClick={() => setConfirming(true)}>Apply profile to M{target + 1} ({plan?.steps.length ?? 0} transactions)</button>
+      </div>
+      {!shownBank ? <p className="muted" role="status">Read the banks to plan the apply.</p> : plan && <PlanView plan={plan} title={label} />}
+      {confirming && plan && <div role="group" aria-label="Confirm profile apply">
+        <p className="status" role="alert">{`Send ${plan.writes} type-1 write(s)${plan.saves ? ` and Save M${target + 1}` : ''} to the keyboard, one verified transaction at a time?${plan.saves ? '' : ' The bank stays RAM only until it is saved.'}`}</p>
+        <div className="button-row">
+          <button className="primary" type="button" disabled={reading} onClick={() => { setConfirming(false); onRunPlan(plan, label); }}>Start apply</button>
+          <button className="quiet" type="button" onClick={() => setConfirming(false)}>Cancel</button>
+        </div>
+      </div>}
+      <ProgressLine progress={progress?.label === label ? progress : null} />
+    </section>
+  );
+}
+
+function OpenedProfile({ profile, snapshot, reading, ...apply }: { profile: StoredProfile; snapshot: Snapshot | null; reading: boolean } & ApplyProps) {
   const { bank, crc, activeMagneticLayer } = profile.snapshot;
   const comparison = !reading && snapshot ? compareBankSnapshots(profile.snapshot, snapshot) : null;
   const describe = (bytes: { offset: number; saved: number; current: number }[]) => bytes.map(({ offset, saved, current }) =>
@@ -152,11 +212,12 @@ function OpenedProfile({ profile, snapshot, reading }: { profile: StoredProfile;
           </table></div>}
           {comparison.trailer.length > 0 && <p className="muted">Uninterpreted trailing bytes: {describe(comparison.trailer)}</p>}
         </>}
+      <ProfileApply key={profile.name} profile={profile} reading={reading} {...apply} />
     </section>
   );
 }
 
-function LiveProfiles({ snapshot, reading }: { snapshot: Snapshot | null; reading: boolean }) {
+function LiveProfiles({ snapshot, reading, ...apply }: { snapshot: Snapshot | null; reading: boolean } & ApplyProps) {
   const [profiles, setProfiles] = useState(loadProfiles);
   const [name, setName] = useState('');
   const [openedName, setOpenedName] = useState<string | null>(null);
@@ -183,7 +244,7 @@ function LiveProfiles({ snapshot, reading }: { snapshot: Snapshot | null; readin
     <details>
       <summary>Profiles — host-only snapshot library ({profiles.length})</summary>
       <div className="detail-body">
-        <p className="muted">Profiles contain one magnetic bank, not a full-device backup. Opening, importing, exporting, and comparing never write to the keyboard. A saved profile cannot be used for undo.</p>
+        <p className="muted">Profiles contain one magnetic bank, not a full-device backup (see "Full-device backup and restore"). Opening, importing, exporting and comparing never write to the keyboard; "Apply profile" writes the opened profile's records back to a bank as verified transactions. Records the type-1 frame cannot reproduce (a different reserved byte, an unmeasured RT flag, unlabelled positions, the trailing bytes) are listed and not written.</p>
         {storageError && <p role="alert">Browser storage could not be updated. Export the profile to retain it.</p>}
         <div className="preset-form">
           <label className="field"><span>Profile name</span>
@@ -226,7 +287,7 @@ function LiveProfiles({ snapshot, reading }: { snapshot: Snapshot | null; readin
           ))}
         </ul>
         {profiles.length === 0 && <p className="muted">No saved profiles yet.</p>}
-        {opened && <OpenedProfile profile={opened} snapshot={snapshot} reading={reading} />}
+        {opened && <OpenedProfile profile={opened} snapshot={snapshot} reading={reading} {...apply} />}
       </div>
     </details>
   );
@@ -238,13 +299,15 @@ const capabilityRows = [
   ['Read M1/M2/M3 matrix', 'verified here'],
   ['Magnetic records', 'all seven raw fields of any record in M1, M2 or M3, active or not; verified against all three banks and DEV_INIT; save per bank'],
   ['Magnetic bank activation', 'any bank; one-field DEV write verified against DEV_INIT and all three banks'],
-  ['Programming', 'remap, DKS, FN (layer 1–2), media and single reset of any key on the active layer, on default records; complete-page readback; save per layer'],
+  ['Programming', 'remap, DKS, FN (layer_num 0–3), media and single reset of any key on the active layer; a set replaces another assignment and clears a macro; complete-page readback; save per layer; stale macro words can be cleaned (macro, remap over it, reset)'],
   ['Counter-strafe', 'Off, WASD DKS and SNAP; verifies the full layer 3 page'],
-  ['Lighting', 'all 18 LIGHT_CFG fields; backlight presets with their stored fields; EQ configuration (gains sent, not readable back); three measured MixCircle modes'],
+  ['Lighting', 'all 18 LIGHT_CFG fields; backlight presets with their stored fields; EQ configuration (gains sent, not readable back); the 13 MixCircle modes with a record'],
   ['Per-key lighting', 'MixTop (resting per-key layer): static colour, breathing colour, off, reset colours; MixEnter (press effect): effect mode 1–5, custom colour, raw locked flag; one key or a checked-key batch; verified against the complete page 0x07 or 0x08; MixTop saved with device settings and lighting, MixEnter with Save MixEnter; every single-key action, the checked-key batch and both saves verified on the real keyboard (operator-observed effects except MixEnter CUSTOM and the locked flag)'],
   ['Device settings', 'Windows-key lock, wireless sleep, sleep delays, fast sleep, Fn/Alt swap, Combo flag; raw values; each written and undone on the real keyboard; Win lock suppresses the Win key, Fn/Alt swap showed no effect on a wired Windows host, other effects and delay units unverified'],
   ['FPS Enhance', 'separate confirmed action: one DEV frame that saves DEV_INIT and reboots the keyboard (every other unsaved edit is lost); verified by reading DEV_INIT after the keyboard returns; physical effect unmeasured; off and on verified on the real keyboard'],
-  ['2.4 GHz AirRate', 'raw 1 or 4; self-saving'],
+  ['2.4 GHz AirRate', 'raw 1–4 (1 and 4 through Studio on hardware, 2 and 3 natively); self-saving; the SU68 is wired-only'],
+  ['Profile apply', 'writes a saved single-bank profile to M1, M2 or M3: one verified type-1 write per differing record, stops at the first unconfirmed, optional Save Mx; simulated keyboard only'],
+  ['Full-device backup and restore', 'backup of all 14 images, tokens, firmware and known macro steps; restore planned from a fresh full read with only the verified writes above, every unrestorable item listed, optional saves per table; simulated keyboard only'],
   ['Macros', 'set, edit and clear a keyboard macro (1–16 balanced steps on stock keys, not Fn) on the active layer; the page is verified, the steps only after "Save Programming layer" reads them back; verified on the real keyboard (layers 1–3)'],
   ['Combo slots', 'set trigger keys (2–5), command keys (1–5) and reset of slots 1–10; each write saves itself; verified on the real keyboard (slots 1 and 10)'],
   ['Macro descriptors', 'read-only listing'],
@@ -517,7 +580,8 @@ export function LiveSnapshot({
   status, error, snapshot, batch, restorePosition, bank, setBank, firmware, pageCrcs, page, trace,
   onRead, onActivateMagneticBank, onReadInfo, onReadPageCrcs, onReadPage, onReadLayer1Macro, onDisconnect, onApply,
   onApplyMagneticBatch, onRestore, canRestore, scene = null, writeNote = null, unsaved = [], macroSteps = {}, selfSavedUnknown = [], onReadScene, onWrite, onSave, onWriteCounterStrafe,
-  onWriteBatch, onSetFpsEnhance, fpsEnhanceConfirmation,
+  onWriteBatch, onSetFpsEnhance, fpsEnhanceConfirmation, progress = null, fullFirmware = null, onReadAll, backupFile, onRunPlan,
+  sessionMacroSteps = [],
 }: LiveSnapshotProps) {
   const titleId = useId();
   const [selected, setSelected] = useState(positionId(su68Matrix[0]));
@@ -532,8 +596,8 @@ export function LiveSnapshot({
     error: '',
   }[status];
   const errorText = error || (status === 'error' ? 'The device operation failed.' : '');
-  const writes = onReadScene && onWrite && onSave && onWriteCounterStrafe && onWriteBatch && onSetFpsEnhance && fpsEnhanceConfirmation
-    ? { onReadScene, onWrite, onSave, onWriteCounterStrafe, onWriteBatch, onSetFpsEnhance, fpsEnhanceConfirmation } : null;
+  const writes = onReadScene && onWrite && onSave && onWriteCounterStrafe && onWriteBatch && onSetFpsEnhance && fpsEnhanceConfirmation && onRunPlan
+    ? { onReadScene, onWrite, onSave, onWriteCounterStrafe, onWriteBatch, onSetFpsEnhance, fpsEnhanceConfirmation, onRunPlan } : null;
 
   return (
     <section className="surface" aria-labelledby={titleId}>
@@ -614,8 +678,10 @@ export function LiveSnapshot({
         </details>
         <LiveKeyEditor {...{ status, snapshot, restorePosition, onApply, onRestore, canRestore, selected, setSelected }} />
         <LiveMagneticBatch {...{ status, snapshot, batch, onApplyMagneticBatch }} />
-        {writes && <LiveWrites busy={status === 'reading'} scene={scene} unsaved={unsaved} macroSteps={macroSteps} selfSavedUnknown={selfSavedUnknown} {...writes} />}
-        <LiveProfiles snapshot={snapshot} reading={status === 'reading'} />
+        {writes && <LiveWrites busy={status === 'reading'} scene={scene} unsaved={unsaved} macroSteps={macroSteps} selfSavedUnknown={selfSavedUnknown} progress={progress} {...writes} />}
+        <LiveProfiles snapshot={snapshot} reading={status === 'reading'} scene={scene} onReadScene={onReadScene} onRunPlan={onRunPlan} progress={progress} />
+        {onReadAll && backupFile && onRunPlan && <LiveBackup busy={status === 'reading'} scene={scene} firmware={fullFirmware} progress={progress}
+          onReadAll={onReadAll} backupFile={backupFile} onRunPlan={onRunPlan} sessionMacroSteps={sessionMacroSteps} />}
         <LiveCapabilities />
         {trace.length > 0 && (
           <details>

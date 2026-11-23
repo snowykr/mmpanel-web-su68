@@ -154,11 +154,11 @@ test('macro requests that are not measured or not balanced are refused before an
   validateJ2w68MacroSteps(Array.from({ length: 8 }, () => [{ ...X, down: true, interval: 1 }, { ...X, down: false, interval: 1 }]).flat());
 });
 
-test('macro set refuses another assignment, an inactive layer and an inconsistent page total before sending', async () => {
-  const remapped = programming(programmingTokens['02']);
-  remapped[recordOffset(1, 5) + 9] = 4; // mod.key_row: a remap
-  const fake = await device({ 0x02: remapped });
-  await assert.rejects(write(fake, macro(), remapped), /another assignment.*Reset the key first/);
+test('macro set refuses an unmeasured record, an inactive layer and an inconsistent page total before sending', async () => {
+  const locked = programming(programmingTokens['02']);
+  locked[recordOffset(1, 5) + 1] = 1; // key_t.locked: no measured write sets it
+  const fake = await device({ 0x02: locked });
+  await assert.rejects(write(fake, macro(), locked), /no measured write sets.*reset it first/);
   const inactive = await device({ dev: devWith(2, 1) });
   await assert.rejects(write(inactive, macro(), programming(programmingTokens['02'])), J2w68StaleError);
   const odd = programming(programmingTokens['02']);

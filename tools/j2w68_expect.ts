@@ -148,6 +148,15 @@ export function hasJ2w68MacroRamWords(page: Uint8Array, row: number, col: number
   return true;
 }
 
+// Returns a resettable record to its factory image in place, keeping or zeroing its six words.
+function clearToFactory(page: Uint8Array, row: number, col: number, words: 'keep' | 'zero') {
+  const offset = j2w68KeyRecordOffset(row, col);
+  const factory = j2w68FactoryKeyRecord(row, col);
+  if (words === 'keep') factory.set(page.subarray(offset + wordsOffset, offset + wordsOffset + J2W68_MACRO_WORD_BYTES), wordsOffset);
+  page.set(factory, offset);
+  return offset;
+}
+
 function allStepOf(page: Uint8Array) {
   return new DataView(page.buffer, page.byteOffset, page.byteLength).getUint32(4, true);
 }
@@ -198,9 +207,13 @@ export function expectJ2w68ProgrammingAfter(
     if (logical[2] !== J2W68_PROG_CMD.PROG_SINGE_SET) throw new RangeError('Only single set and single reset were measured');
     const mode = logical[8];
     if (mode === J2W68_KEY_MODE.PROG) {
-      // A default record (stale words allowed: claude-phys-stale) or an existing macro record (edit).
-      const offset = isJ2w68KeyRecordMacro(after, row, col) ? j2w68KeyRecordOffset(row, col)
-        : requireFactoryRecord(after, row, col, 'A macro write');
+      // A default record (stale words allowed: claude-phys-stale), an existing macro
+      // record (edit), or another assignment, whose fields return to their defaults
+      // first (a macro over a remap reset the mod target: claude-x-keyover-20261123t144443z).
+      let offset: number;
+      if (isJ2w68KeyRecordMacro(after, row, col)) offset = j2w68KeyRecordOffset(row, col);
+      else if (isJ2w68KeyRecordResettable(after, row, col)) offset = clearToFactory(after, row, col, 'keep');
+      else offset = requireFactoryRecord(after, row, col, 'A macro write');
       const steps = le16(logical, 9);
       const packs = queue.slice(index + 1, index + 1 + steps);
       if (packs.length !== steps || packs.some((pack, i) => pack[0] !== 0x08 || pack[1] !== J2W68_MASTER_CMD.KEY_SEQ ||
@@ -223,8 +236,22 @@ export function expectJ2w68ProgrammingAfter(
       [J2W68_KEY_MODE.FN]: 'An FN write', [J2W68_KEY_MODE.MEDIA]: 'A MEDIA write',
     };
     if (!(mode in names)) throw new RangeError('SNAP records have no complete-page measurement');
-    const offset = requireFactoryRecord(after, row, col, names[mode]);
-    if (allStep !== allStepOf(after)) throw new RangeError('A KEY frame that changes the total step count was not measured');
+    // claude-x-keyover-20261123t144443z: a set over another assignment returns the
+    // previous mode's fields to their defaults and writes the new ones (DKS → remap,
+    // remap → FN, FN → media, media → DKS, remap over remap). A set over a macro
+    // record clears the macro: its six words become zero and the page total is
+    // the frame's KEY_ALL_STEP (the remaining total; measured with a remap).
+    let offset: number;
+    if (isJ2w68KeyRecordMacro(after, row, col) && le16(after, j2w68KeyRecordOffset(row, col) + f.progStep) > 0) {
+      const remaining = allStepOf(after) - le16(after, j2w68KeyRecordOffset(row, col) + f.progStep);
+      if (allStep !== remaining) throw new RangeError('A set over a macro must carry the layer total without that macro');
+      offset = clearToFactory(after, row, col, 'zero');
+      setAllStep(after, allStep);
+    } else {
+      offset = isJ2w68KeyRecordDefault(after, row, col) || !isJ2w68KeyRecordResettable(after, row, col)
+        ? requireFactoryRecord(after, row, col, names[mode]) : clearToFactory(after, row, col, 'keep');
+      if (allStep !== allStepOf(after)) throw new RangeError('A KEY frame that changes the total step count was not measured');
+    }
     if (mode === J2W68_KEY_MODE.MOD) {
       if (logical[9] !== 0) throw new RangeError('Only keyboard remaps were measured');
       after[offset + f.modKeyRow] = logical[10];
@@ -435,6 +462,8 @@ export function expectJ2w68MixButtomAfter(page: Uint8Array, frame: J2w68Frame) {
     after.set(logical.subarray(4, 8), 4);
     return after;
   }
+  // NONE, ASSOCIATE and DARK change only the active preset byte (claude-x-gaps-20261123t144133z).
+  if (mode === J2W68_MB_MODE.NONE || mode === J2W68_MB_MODE.ASSOCIATE || mode === J2W68_MB_MODE.DARK) return after;
   const light = J2W68_MB_LIGHTS.find(candidate => candidate.mode === mode);
   if (!light) throw new RangeError('This MB mode has no measured effect');
   const offset = j2w68MbLightOffset(mode);
@@ -448,23 +477,42 @@ export function expectJ2w68MixButtomAfter(page: Uint8Array, frame: J2w68Frame) {
 }
 
 // ---------------------------------------------------------------------------
-// MC_INIT (claude-k-auxlight). Sending a mode activates it (page[0]) and stores
-// only these fields of its mc_light record; speed2 was never stored. Only the
-// three measured modes have an expectation; the others throw.
+// MC_INIT (claude-k-auxlight, claude-x-gaps2). Sending a mode activates it
+// (page[0]) and stores only these fields of its mc_light record; speed2 is never
+// stored. Modes 0, 14 and 15 change only page[0]; other mode ids throw.
 
 export type J2w68McStoredField = 'isCustomRgb' | 'rgb' | 'speed1';
 
+// Every mode measured natively (claude-x-gaps2-20261123t144238z); speed2 is never
+// stored. Modes 0, 14 and 15 have no record and change only the mode byte.
+const mcColour: readonly J2w68McStoredField[] = ['isCustomRgb', 'rgb', 'speed1'];
 export const J2W68_MC_STORED_FIELDS: Readonly<Partial<Record<J2w68McLightName, readonly J2w68McStoredField[]>>> = {
-  breath: ['isCustomRgb', 'rgb', 'speed1'],
-  normally: ['rgb'],
+  breath: mcColour,
+  gradient: ['speed1'],
+  stream: ['speed1'],
+  star: ['speed1'],
   apmGradient: ['speed1'],
+  apmStream: ['speed1'],
+  normally: ['rgb'],
+  blink: mcColour,
+  apmReptile: mcColour,
+  timer: mcColour,
+  bump: mcColour,
+  lazer: mcColour,
+  horse: mcColour,
 };
+export const J2W68_MC_MODE_ONLY_MODES: readonly number[] = [0, 14, 15];
 
 export function expectJ2w68MixCircleAfter(page: Uint8Array, frame: J2w68Frame) {
   requireImage(page, J2W68_IMAGE_BYTES.MC, 'MC_INIT page');
   const logical = logicalOf(frame, J2W68_MASTER_CMD.MC, 'MC');
   if (logical[2] !== 0) throw new RangeError('Only the MC mode frame was measured');
   const mode = logical[3];
+  if (J2W68_MC_MODE_ONLY_MODES.includes(mode)) {
+    const after = Uint8Array.from(page);
+    after[0] = mode;
+    return after;
+  }
   const light = J2W68_MC_LIGHTS.find(candidate => candidate.mode === mode);
   const stored = light && J2W68_MC_STORED_FIELDS[light.name];
   if (!stored) throw new RangeError('This MixCircle mode has no measured effect');
@@ -486,12 +534,17 @@ export function expectJ2w68MixCircleAfter(page: Uint8Array, frame: J2w68Frame) {
 //   actived 1, mode 1: active 1, mode 1, normally A,R,G,B as sent;
 //   actived 0, mode 1: active 0, mode 1 (measured with the stored normally
 //     colour in the frame; other colours are refused);
-//   actived 1, mode 2 on an active record: mode 2, breath R,G,B as sent, the
-//     breath A byte is not written (an inactive record was not measured);
+//   mode 2 sent with the record's own on/off state: mode 2, breath R,G,B as
+//     sent, active unchanged; the breath A byte is not written (active record:
+//     claude-x-auxmap; inactive record with actived 0: claude-x-gaps2);
 //   actived 1, mode 0: active 1, mode 0, colours unchanged;
+//   actived 1, mode 3: active 1, mode 3, colours unchanged; mode 4 with the
+//     record's own on/off state: mode 4 only (claude-x-gaps2-20261123t144238z);
 //   actived ff with the record's own mode: active and mode kept, normally and
 //     breath reset to ff ff 00 ff / 00 ff 00 ff whatever colours the frame carries.
-// Anything else throws. Only the target record changes.
+// Anything else throws. Only the target record changes. A record in mode 3 or 4
+// is accepted as a preimage (the frames above were measured on modes 0–2 only;
+// the complete readback decides).
 
 export const J2W68_MT_DEFAULT_NORMALLY = [0xff, 0xff, 0x00, 0xff] as const;
 export const J2W68_MT_DEFAULT_BREATH = [0x00, 0xff, 0x00, 0xff] as const;
@@ -503,7 +556,7 @@ export function expectJ2w68MixTopAfter(page: Uint8Array, frame: J2w68Frame) {
   const [col, row, actived, mode] = logical.subarray(3, 7);
   const offset = j2w68MtRecordOffset(row, col);
   const record = page.subarray(offset, offset + J2W68_MT_RECORD_BYTES);
-  if ((record[0] !== 0 && record[0] !== 1) || record[1] > J2W68_MT_MODE.BREATH) {
+  if ((record[0] !== 0 && record[0] !== 1) || record[1] > 4) {
     throw new RangeError('This MixTop record holds an unmeasured active or mode value');
   }
   const after = Uint8Array.from(page);
@@ -524,7 +577,9 @@ export function expectJ2w68MixTopAfter(page: Uint8Array, frame: J2w68Frame) {
     return after;
   }
   if (mode === J2W68_MT_MODE.BREATH) {
-    if (actived !== 1 || record[0] !== 1) throw new RangeError('A MixTop breathing colour was measured only on an active record');
+    // On an inactive record (frame actived 0) mode 2 and the breath R,G,B are
+    // stored and the record stays inactive (claude-x-gaps2-20261123t144238z).
+    if (actived !== record[0]) throw new RangeError('A MixTop breathing colour was measured only with the record\'s own on/off state');
     after[offset + 1] = mode;
     after.set(logical.subarray(8, 11), offset + 7);
     return after;
@@ -532,6 +587,17 @@ export function expectJ2w68MixTopAfter(page: Uint8Array, frame: J2w68Frame) {
   if (mode === 0 && actived === 1) {
     after[offset] = 1;
     after[offset + 1] = 0;
+    return after;
+  }
+  // claude-x-gaps2: actived 1 with mode 3 stores active and mode only; mode 4
+  // stores the mode only (sent with the record's own on/off state).
+  if (mode === J2W68_MT_MODE.GRADIENT && actived === 1) {
+    after[offset] = 1;
+    after[offset + 1] = mode;
+    return after;
+  }
+  if (mode === 4 && actived === record[0]) {
+    after[offset + 1] = mode;
     return after;
   }
   throw new RangeError('This MixTop mode has no measured effect');

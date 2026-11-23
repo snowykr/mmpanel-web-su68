@@ -25,7 +25,9 @@
 // sized by its step count unless it fits the record's allocation of this session. init.steps = { [layer]: { [record]: steps } }
 // seeds saved steps (rows one-based). CBK frames are answered by SAVE_END.
 // MixTop (`08 08 01`) and MixEnter (`08 09 01`) record frames follow the
-// column-major rules of claude-x-auxmap/-memap (see mixTop and mixEnter below).
+// column-major rules of claude-x-auxmap/-memap (see mixTop and mixEnter below);
+// MB (`08 05`) and MixCircle (`08 0b 00`) store the measured per-mode fields, and
+// KEY sets replace any other assignment and clear a macro (claude-x-keyover).
 // stickyFlags starts with the ff flags a Fn release leaves on every later status
 // frame; api.fnRelease() emits the Fn release's SAVE_END and turns them on.
 //
@@ -328,6 +330,9 @@ export function createFakeSu68(init = {}, options = {}) {
       if (macro.steps.length < macro.count) return [];
       const index = macro.row * 15 + macro.col;
       const o = recordOffset(index);
+      // A macro over another assignment returns its fields to the defaults first
+      // (claude-x-keyover-20261123t144443z); the words are reassigned below.
+      if (page[o] !== 1) { const record = factoryRecord(macro.row, macro.col); record.set(page.subarray(o + 28, o + 52), 28); page.set(record, o); }
       page[o] = 1;
       page.set([macro.count & 0xff, macro.count >> 8, macro.isRoll, macro.isCombo, macro.rollDelay & 0xff, macro.rollDelay >> 8], o + 20);
       allocateWords(page, o, layer, index, macro.count);
@@ -335,6 +340,26 @@ export function createFakeSu68(init = {}, options = {}) {
       steps[layer].set(index, macro.steps);
       dirty[layer] = true;
       pendingMacro = null;
+      return [keyReceipt()];
+    }
+    if (logical[1] === 0x03 && logical[2] === 0x01 && [0, 2, 3, 4].includes(logical[8])) {
+      // Remap, media, FN and DKS sets (claude-m-subcommands, claude-x-keyover-20261123t144443z):
+      // the record returns to its factory image (words kept) and takes the new fields.
+      // Over a macro the macro is cleared: words zero, page total from the frame.
+      const index = logical[6] * 15 + logical[7];
+      const o = recordOffset(index);
+      const record = factoryRecord(logical[6], logical[7]);
+      const overMacro = page[o] === 1 && le16(page, o + 20) > 0;
+      if (overMacro) {
+        new DataView(page.buffer).setUint32(4, le16(logical, 4), true);
+        if (steps[layer].delete(index)) dirty[layer] = true;
+      } else record.set(page.subarray(o + 28, o + 52), 28);
+      const mode = logical[8];
+      if (mode === 0) { record[9] = logical[10]; record[10] = logical[11]; record[17] = logical[16]; }
+      if (mode === 2) { record[0] = 2; record[2] = logical[9]; record[3] = logical[10]; }
+      if (mode === 3) { record[0] = 3; record[4] = logical[9]; }
+      if (mode === 4) { record[0] = 4; record[53] = logical[10]; record[54] = logical[11]; record.set(logical.subarray(17, 19), 62); }
+      page.set(record, o);
       return [keyReceipt()];
     }
     if (logical[1] === 0x03 && logical[2] === 0x02) {
@@ -379,8 +404,46 @@ export function createFakeSu68(init = {}, options = {}) {
     return mode === 5 ? [] : [meReceipt()];
   }
 
-  // The measured effects, enough for the generic transaction. KEY frames are
-  // left to the test (`onWrite`) because their page effects are fixture data.
+  // MB (`08 05`): the preset becomes active and stores the fields of
+  // J2W68_MB_STORED_FIELDS (tools/j2w68_expect.ts); EQ stores its four configuration
+  // fields; NONE, ASSOCIATE and DARK only the mode byte. No reply.
+  const mbOrder = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23];
+  const mbStored = { 2: 'r', 4: 's', 6: 'rs', 9: 'drs', 5: 'dcrs', 7: 'dcrs', 11: 'dcrs', 18: 'dcrs' };
+  function mixButtom(logical) {
+    const page = pages[0x06];
+    const mode = logical[2];
+    page[0] = mode;
+    if (mode === 1) { page[2] = logical[8]; page[3] = logical[9]; page.set(logical.subarray(4, 8), 4); return []; }
+    const k = mbOrder.indexOf(mode);
+    if (k < 0) return [];
+    const o = 8 + 10 * k;
+    const stored = mbStored[mode] ?? 'crs';
+    if (stored.includes('d')) page[o] = logical[3];
+    if (stored.includes('c')) page[o + 2] = logical[8];
+    if (stored.includes('r')) page.set(logical.subarray(9, 12), o + 3);
+    if (stored.includes('s')) page.set(logical.subarray(4, 6), o + 6);
+    return [];
+  }
+  // MC (`08 0b 00`): claude-x-gaps2-20261123t144238z. Mode → record k and stored fields.
+  const mcRecords = { 1: [4, 's'], 2: [5, 's'], 3: [0, 'crs'], 4: [1, 's'], 5: [2, 's'], 6: [3, 's'], 7: [6, 'r'],
+    8: [7, 'crs'], 9: [8, 'crs'], 10: [9, 'crs'], 11: [10, 'crs'], 12: [11, 'crs'], 13: [12, 'crs'] };
+  function mixCircle(logical) {
+    const page = pages[0x09];
+    const mode = logical[3];
+    page[0] = mode;
+    const entry = mcRecords[mode];
+    if (!entry) return [];
+    const o = 2 + 8 * entry[0];
+    if (entry[1].includes('c')) page[o] = logical[8];
+    if (entry[1].includes('r')) page.set(logical.subarray(9, 12), o + 1);
+    if (entry[1].includes('s')) page.set(logical.subarray(4, 6), o + 4);
+    return [];
+  }
+
+  // The measured effects, enough for the generic transaction: magnetic, DEV,
+  // LIGHT_CFG, MB, MC, MixTop, MixEnter, Combo, G24, the saves, KEY sets (remap,
+  // DKS, FN, media; claude-x-keyover), resets, counter-strafe and macros. Tests
+  // can still replace any frame's effect with `onWrite`.
   function model(logical) {
     const command = logical[1];
     const macro = macroModel(logical);
@@ -417,6 +480,8 @@ export function createFakeSu68(init = {}, options = {}) {
       return [status([1, [0xc1, 0xc2, 0xc8][dev()[2]]], [8, 0xff], [12, 0xff], [14, 0xff])];
     }
     if (command === 0x11) { pages[0x11].set(logical.subarray(2, 20), 0); return []; }
+    if (command === 0x05) return mixButtom(logical);
+    if (command === 0x0b && logical[2] === 0x00) return mixCircle(logical);
     if (command === 0x08 && logical[2] === 0x01) return mixTop(logical);
     if (command === 0x09 && logical[2] === 0x01) return mixEnter(logical);
     if (command === 0x0f) { pages[0x0f][0] = logical[2]; save(0x0f); return [saveEnd()]; }
