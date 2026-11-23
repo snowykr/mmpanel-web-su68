@@ -239,7 +239,7 @@ const capabilityRows = [
   ['Programming', 'remap, DKS, FN (layer 1–2), media and single reset of any key on the active layer, on default records; complete-page readback; save per layer'],
   ['Counter-strafe', 'Off, WASD DKS and SNAP; verifies the full layer 3 page'],
   ['Lighting', 'all 18 LIGHT_CFG fields; backlight presets with their stored fields; EQ configuration (gains sent, not readable back); three measured MixCircle modes'],
-  ['Per-key lighting', 'MixTop (resting per-key layer): static colour, breathing colour, off, reset colours; MixEnter (press effect): effect mode 1–5, custom colour, raw locked flag; one key or a checked-key batch; verified against the complete page 0x07 or 0x08; MixTop saved with device settings and lighting, MixEnter with Save MixEnter; not yet run on the real keyboard through Studio'],
+  ['Per-key lighting', 'MixTop (resting per-key layer): static colour, breathing colour, off, reset colours; MixEnter (press effect): effect mode 1–5, custom colour, raw locked flag; one key or a checked-key batch; verified against the complete page 0x07 or 0x08; MixTop saved with device settings and lighting, MixEnter with Save MixEnter; every single-key action verified on the real keyboard (operator-observed); the batch and a save of these records were not'],
   ['Device settings', 'Windows-key lock, wireless sleep, sleep delays, fast sleep, Fn/Alt swap, Combo flag; raw values, physical effects unverified'],
   ['2.4 GHz AirRate', 'raw 1 or 4; self-saving'],
   ['Macros', 'set, edit and clear a keyboard macro (1–16 balanced steps on stock keys, not Fn) on the active layer; the page is verified, the steps only after "Save Programming layer" reads them back; verified on the real keyboard (layers 1 and 2)'],
