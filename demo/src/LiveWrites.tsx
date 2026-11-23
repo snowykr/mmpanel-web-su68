@@ -667,12 +667,12 @@ const meModes = [
 ] as const;
 const meModeText = (mode: number) => meModes.find(([value]) => value === mode)?.[1] ?? `mode ${mode} (not measured)`;
 const bytesText = (...values: number[]) => values.map(value => hex(value, 2)).join(' ');
-type AuxAction = 'mt-static' | 'mt-breath' | 'mt-off' | 'mt-reset-colours' | 'me-effect';
+type AuxAction = 'mt-static' | 'mt-breath' | 'mt-off' | 'mt-reset' | 'me-effect';
 const auxActionNames: Record<AuxAction, string> = {
   'mt-static': 'MixTop static colour', 'mt-breath': 'MixTop breathing colour', 'mt-off': 'MixTop off',
-  'mt-reset-colours': 'MixTop colour reset', 'me-effect': 'MixEnter press effect',
+  'mt-reset': 'MixTop reset to default', 'me-effect': 'MixEnter press effect',
 };
-const auxActionOrder: readonly AuxAction[] = ['mt-static', 'mt-breath', 'mt-off', 'mt-reset-colours', 'me-effect'];
+const auxActionOrder: readonly AuxAction[] = ['mt-static', 'mt-breath', 'mt-off', 'mt-reset', 'me-effect'];
 type Colour = { r: number; g: number; b: number };
 
 function ColourFields<T extends Colour>({ prefix, value, alpha, disabled, onChange }: {
@@ -717,7 +717,7 @@ function PerKeyLightingPanel({ busy, scene, onReadScene, onWrite, onWriteBatch }
     switch (kind) {
       case 'mt-static': return { kind, ...where, ...argb };
       case 'mt-breath': return { kind, ...where, ...breath };
-      case 'mt-off': case 'mt-reset-colours': return { kind, ...where };
+      case 'mt-off': case 'mt-reset': return { kind, ...where };
       case 'me-effect': return { kind: 'me', ...where, patch: { ...effect } };
     }
   };
@@ -754,8 +754,8 @@ function PerKeyLightingPanel({ busy, scene, onReadScene, onWrite, onWriteBatch }
       </div>
       <div className="button-row">
         <button className="quiet" type="button" disabled={busy || !topMeasured} onClick={() => single('mt-off')}>Turn MixTop off</button>
-        <button className="quiet" type="button" disabled={busy || !topMeasured} onClick={() => single('mt-reset-colours')}>Reset MixTop colours</button>
-        <span className="muted">Off sends the measured frame: off, mode 1 and the stored static colour, so a breathing key reads static colour (mode 1) afterwards; its breathing colour is kept. Reset returns both colours to ff ff 00 ff / 00 ff 00 ff and keeps on/off and the mode. Mode 0 and gradient are not offered.</span>
+        <button className="quiet" type="button" disabled={busy || !topMeasured} onClick={() => single('mt-reset')}>Reset MixTop key</button>
+        <span className="muted">Off sends the measured frame: off, mode 1 and the stored static colour, so a breathing key reads static colour (mode 1) afterwards; its breathing colour is kept. Reset returns the whole key to its default MixTop record: off, static colour (mode 1), colours ff ff 00 ff / 00 ff 00 ff, whatever it held before (claude-x-mtreset). Mode 0 and gradient are not offered.</span>
       </div>
       <p className="muted" role="status">{!enter ? 'Read the per-key lighting pages to edit MixEnter.'
         : `${target} MixEnter record ${enter.index} (page 0x08 bytes ${enter.offset}–${enter.offset + 7}): ${meModeText(enter.mode)}; custom colour ${enter.custom}, R,G,B ${bytesText(enter.r, enter.g, enter.b)}; locked flag ${enter.locked}; bytes 2–3 ${bytesText(enter.follow, enter.reserved)}.${enterMeasured ? '' : ' This record holds an unmeasured value; no MixEnter write is offered for it.'}`}</p>

@@ -110,9 +110,8 @@ test('MixTop expectation replays claude-x-auxmap-20261123t073307z byte for byte'
 test('MixTop expectation refuses every unmeasured frame and record', () => {
   const page = unhex(mixTopRecord.repeat(75)); // E: off, mode 1, ff ff 00 ff
   for (const [frame, why] of [
-    ['0808010301010255667788', 'breathing that would turn an inactive record on'],
     ['0808010301000111223344', 'actived 0 with a colour other than the stored one'],
-    ['0808010301ff0299aabbcc', 'colour reset with another mode'],
+    ['0808010301ff0399aabbcc', 'reset with mode 3 in the frame (measured with 1 and 2)'],
     ['0808010301000311223344', 'mode 3 with actived 0'],
     ['0808010301010411223344', 'mode 4 that would change the on/off state'],
     ['0808010301000011223344', 'actived 0 with mode 0'],
@@ -120,6 +119,10 @@ test('MixTop expectation refuses every unmeasured frame and record', () => {
     ['0808070301010111223344', 'all-data start'],
     ['080801030101011122334401', 'a nonzero tail'],
   ]) assert.throws(() => expectJ2w68MixTopAfter(page, raw(frame)), RangeError, why);
+  // Breathing with actived 0 on an active record (turning it off) was not measured.
+  const on = Uint8Array.from(page);
+  on[160] = 1;
+  assert.throws(() => expectJ2w68MixTopAfter(on, raw('0808010301000255667788')), /Turning a MixTop record off/);
   const odd = Uint8Array.from(page);
   odd[160] = 2;
   assert.throws(() => expectJ2w68MixTopAfter(odd, raw('0808010301010111223344')), /unmeasured active or mode/);
@@ -201,8 +204,8 @@ test('MixTop writes: one frame, no reply, verified against the complete page 0x0
   assert.equal(again.outcome, 'unchanged');
   assert.equal(fake.log.writes.length, 3);
 
-  // Reset colours: actived ff with the record's own mode.
-  const reset = await write(fake, { kind: 'mt-reset-colours', ...E }, off.after.images.mt);
+  // Reset: actived ff with mode 1 returns the whole record to the default (claude-x-mtreset).
+  const reset = await write(fake, { kind: 'mt-reset', ...E }, off.after.images.mt);
   assert.equal(reset.outcome, 'applied');
   assert.equal(fake.log.writes[3], pad('0808010301ff01ffff0000'));
   assert.deepEqual([...reset.after.images.mt.subarray(160, 170)], [...unhex(mixTopRecord)]);

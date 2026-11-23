@@ -660,7 +660,9 @@ function planMixTop(sim: Simulation, target: Uint8Array, out: NotRestored[]) {
       const st = [{ kind: 'mt-static', ...at, ...t.normally } as J2w68WriteRequest, `${item}: static colour`] as const;
       const br = [{ kind: 'mt-breath', ...at, r: t.breath.r, g: t.breath.g, b: t.breath.b } as J2w68WriteRequest, `${item}: breathing colour`] as const;
       const off = [{ kind: 'mt-off', ...at } as J2w68WriteRequest, `${item}: off`] as const;
-      const reset = [{ kind: 'mt-reset-colours', ...at } as J2w68WriteRequest, `${item}: reset colours`] as const;
+      // actived ff returns the whole record to the default (claude-x-mtreset-20261123t160417z):
+      // one frame reaches it from any state, and it is a clean start for the other sequences.
+      const reset = [{ kind: 'mt-reset', ...at } as J2w68WriteRequest, `${item}: reset to the default record`] as const;
       const mode = (m: 3 | 4) => [{ kind: 'mt-mode', ...at, mode: m } as J2w68WriteRequest, `${item}: mode ${m}`] as const;
       let bases: (readonly (readonly [J2w68WriteRequest, string])[])[] = [];
       if (t.active === 1 && t.mode === 1) bases = [[st], [st, br, st]];
@@ -673,11 +675,11 @@ function planMixTop(sim: Simulation, target: Uint8Array, out: NotRestored[]) {
         out.push({ family, item, reason: `active ${t.active}, mode ${t.mode} in the backup: no measured MixTop frame produces it` });
         continue;
       }
-      const reasons = sim.firstOf(family, [...bases, ...bases.map(sequence => [reset, ...sequence])], () => sameBytes(range(sim.images.mt!), range(target)));
+      const reasons = sim.firstOf(family, [[reset], ...bases, ...bases.map(sequence => [reset, ...sequence])], () => sameBytes(range(sim.images.mt!), range(target)));
       if (reasons !== null) {
         const current = decodeJ2w68MixTopRecord(sim.images.mt!, row, col);
         out.push({ family, item, reason: current.breath.a !== t.breath.a && t.breath.a !== 0
-          ? `the breathing A byte (${hex(t.breath.a)} in the backup) is set only by a colour reset, to 00`
+          ? `the breathing A byte (${hex(t.breath.a)} in the backup) is set only by a reset, to 00`
           : reasons.join('; ') || 'no measured MixTop sequence reproduces this record' });
       }
     }
@@ -761,7 +763,7 @@ function planDev(sim: Simulation, target: Uint8Array, out: NotRestored[]) {
 // ---------------------------------------------------------------------------
 // Device restore
 
-const driverKinds: readonly string[] = ['dev', 'light', 'mb', 'mc', 'mt-static', 'mt-breath', 'mt-off', 'mt-reset-colours', 'mt-mode'];
+const driverKinds: readonly string[] = ['dev', 'light', 'mb', 'mc', 'mt-static', 'mt-breath', 'mt-off', 'mt-reset', 'mt-mode'];
 
 export function planDeviceRestore(
   backup: DeviceBackup, shown: { images: J2w68Images; bankTokens: J2w68BankTokens }, options: RestoreOptions = {},

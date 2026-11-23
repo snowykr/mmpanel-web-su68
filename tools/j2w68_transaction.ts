@@ -391,15 +391,16 @@ export type J2w68WriteRequest =
   // One MixTop record (page 0x07) of a stock-labelled key, zero-based row and
   // column. static: on, mode 1, normally A,R,G,B; breath: mode 2, breath R,G,B,
   // sent with the record's own on/off state (an off record stays off); off:
-  // actived 0 with mode 1 and the stored static colour; reset-colours: actived ff
-  // with the record's own mode.
+  // actived 0 with mode 1 and the stored static colour; reset: actived ff with
+  // mode 1, which returns the whole record to the default (active 0, mode 1, both
+  // colours default; claude-x-mtreset-20261123t160417z).
   | { kind: 'mt-static'; row: number; col: number; a: number; r: number; g: number; b: number }
   | { kind: 'mt-breath'; row: number; col: number; r: number; g: number; b: number }
   // mode 3 (sent with actived 1: active 1, mode 3) or 4 (the record's own on/off
   // state: mode only); no colour is stored (claude-x-gaps2-20261123t144238z).
   | { kind: 'mt-mode'; row: number; col: number; mode: 3 | 4 }
   | { kind: 'mt-off'; row: number; col: number }
-  | { kind: 'mt-reset-colours'; row: number; col: number }
+  | { kind: 'mt-reset'; row: number; col: number }
   // One MixEnter record (page 0x08); unpatched fields come from the fresh record.
   // A change of `locked` stores nothing else, so it is refused together with an
   // effect change (mode, custom, r, g, b); the frame then carries the fresh effect.
@@ -756,8 +757,8 @@ function mixTopPlan(request: Extract<J2w68WriteRequest, { kind: `mt-${string}` }
         case 'mt-off':
           frame = encodeJ2w68MixTop({ ...address, actived: 0, mode: J2W68_MT_MODE.NORMALLY, ...normally });
           break;
-        case 'mt-reset-colours':
-          frame = encodeJ2w68MixTop({ ...address, actived: 0xff, mode: record.mode, ...normally });
+        case 'mt-reset':
+          frame = encodeJ2w68MixTop({ ...address, actived: 0xff, mode: J2W68_MT_MODE.NORMALLY, ...normally });
           break;
       }
       return { frame, ...exact(expectJ2w68MixTopAfter(page, frame)) };
@@ -820,7 +821,7 @@ function mixEnterPlan(request: Extract<J2w68WriteRequest, { kind: 'me' | 'me-res
 
 function planJ2w68Write(request: J2w68WriteRequest): Plan {
   switch (request.kind) {
-    case 'mt-static': case 'mt-breath': case 'mt-off': case 'mt-reset-colours': case 'mt-mode':
+    case 'mt-static': case 'mt-breath': case 'mt-off': case 'mt-reset': case 'mt-mode':
       return mixTopPlan(request);
     case 'me': case 'me-reset': case 'me-unify': case 'me-unify-reset':
       return mixEnterPlan(request);

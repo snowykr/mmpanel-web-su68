@@ -25,7 +25,7 @@ const me = () => unhex(auxLighting.mixEnter);
 
 test('Studio state: MixTop is listed under the 08 f2 group, MixEnter under its own save; batches report counts', async () => {
   assert.equal(unsavedFamilyOf({ kind: 'mt-static', ...E, a: 0, r: 0, g: 0, b: 0 }), 'driver');
-  assert.equal(unsavedFamilyOf({ kind: 'mt-reset-colours', ...E }), 'driver');
+  assert.equal(unsavedFamilyOf({ kind: 'mt-reset', ...E }), 'driver');
   assert.equal(unsavedFamilyOf({ kind: 'me', ...E, patch: { mode: 4 } }), 'me');
   const fake = await device();
   const result = await write(fake, { kind: 'me', ...E, patch: { mode: 4 } }, me());

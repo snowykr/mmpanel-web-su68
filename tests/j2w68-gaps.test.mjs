@@ -17,7 +17,8 @@ import {
   encodeJ2w68MixEnter, encodeJ2w68MixEnterReset, encodeJ2w68MixEnterUnify, j2w68FrameLogical,
 } from '../tools/j2w68_frames.ts';
 import {
-  diffJ2w68Images, expectJ2w68ComboAfter, expectJ2w68MacroSequenceBlock, expectJ2w68MixEnterAfter, expectJ2w68ProgrammingAfter,
+  diffJ2w68Images, expectJ2w68ComboAfter, expectJ2w68MacroSequenceBlock, expectJ2w68MixEnterAfter, expectJ2w68MixTopAfter,
+  expectJ2w68ProgrammingAfter,
 } from '../tools/j2w68_expect.ts';
 import {
   J2W68_MOUSE_ACTIONS, decodeJ2w68ComboPage, decodeJ2w68KeyRecord, j2w68MouseActionOf, j2w68RapidFireClicks, j2w68RapidFireInterval,
@@ -208,6 +209,43 @@ test('claude-x-key2 and -me2: Combo is_actived and clear, MixEnter unify header 
   assert.throws(() => expectJ2w68MixEnterAfter(custom, encodeJ2w68MixEnterReset('header')), /custom colour flag 0/);
 });
 
+// claude-x-mtreset-20261123t160417z (`7e4ce9a5d32649f5`): actived ff returns the whole
+// MixTop record E (page 0x07[160..170)) to the default, whatever the frame's mode and
+// the record's active/mode; the measured frames and diffs in order.
+test('claude-x-mtreset: the MixTop reset frame returns the whole record to the default', () => {
+  let mt = unhex(auxLighting.mixTop);
+  const steps = [
+    ['08080103010002000000ff', [[161, 1, 2], [167, 0xff, 0]]], // inactive breath blue
+    ['0808010301ff02ffff00ff', [[161, 2, 1], [167, 0, 0xff]]], // reset, mode 2 (the old Studio frame)
+    ['0808010301ff01ffff00ff', []], // reset, mode 1, on the default record
+    ['08080103010101ffff0000', [[160, 0, 1], [165, 0xff, 0]]], // active static red
+    ['0808010301ff0100000000', [[160, 1, 0], [165, 0, 0xff]]], // reset, mode 1 (active)
+    ['080801030101020000ff00', [[160, 0, 1], [161, 1, 2], [167, 0xff, 0], [168, 0, 0xff], [169, 0xff, 0]]], // active breath green
+    ['0808010301ff0200000000', [[160, 1, 0], [161, 2, 1], [167, 0, 0xff], [168, 0xff, 0], [169, 0, 0xff]]], // reset, mode 2 (active breath)
+  ];
+  for (const [frame, diff] of steps) {
+    const next = expectJ2w68MixTopAfter(mt, frameJ2w68Output(unhex(frame)));
+    assert.deepEqual(changes(mt, next), diff, frame);
+    mt = next;
+  }
+  assert.deepEqual(mt, unhex(auxLighting.mixTop));
+});
+
+test('restore reaches a default MixTop record from a breathing key with one reset frame (claude-studio-restore-factory)', async () => {
+  const fake = await device();
+  const breath = await write(fake, { kind: 'mt-breath', row: 1, col: 3, r: 0, g: 0, b: 0xff }, unhex(auxLighting.mixTop));
+  assert.equal(breath.outcome, 'applied');
+  const reset = await write(fake, { kind: 'mt-reset', row: 1, col: 3 }, breath.after.images.mt);
+  assert.equal(reset.outcome, 'applied', reset.problems.join(' '));
+  assert.equal(fake.log.writes.at(-1), pad('0808010301ff01ffff00ff'));
+  assert.deepEqual(reset.after.images.mt, unhex(auxLighting.mixTop));
+  // An active record too: the planner uses the single reset to reach the default record.
+  const active = await write(fake, { kind: 'mt-static', row: 1, col: 3, a: 0xff, r: 0xff, g: 0, b: 0 }, reset.after.images.mt);
+  const scene = { images: { mt: active.after.images.mt }, bankTokens: {}, firmware: '1.5.7' };
+  const predicted = predictJ2w68Write({ kind: 'mt-reset', row: 1, col: 3 }, scene);
+  assert.deepEqual(predicted.expected, unhex(auxLighting.mixTop));
+});
+
 test('claude-x-mstep: mouse steps land in the mouse array with column and row 0', () => {
   const key7 = expectJ2w68MacroSequenceBlock([
     { row: 0, col: 0, button: 1, down: true, interval: 0 }, { row: 0, col: 0, button: 1, down: false, interval: 50 }]);
@@ -352,6 +390,7 @@ test('restore uses the new writes: locked keys, mouse remaps, rapid fire, DKS mo
   combo = (await apply({ kind: 'combo-command', slot: 2, keys: [{ row: 3, col: 5 }] }, combo)).combo;
   combo = (await apply({ kind: 'combo-active', slot: 2, actived: 0 }, combo)).combo;
   await apply({ kind: 'me-unify', mode: 4, custom: 1, r: 0x10, g: 0x20, b: 0x30 }, unhex(auxLighting.mixEnter));
+  await apply({ kind: 'mt-breath', row: 1, col: 3, r: 0, g: 0, b: 0xff }, unhex(auxLighting.mixTop)); // E: inactive, breathing blue
   await fake.device.close();
   const first = await readOwnedSu68Scene(hid, signal(), deviceBackupKeys, undefined, { firmware: true });
   const backup = readDeviceBackup(JSON.parse(JSON.stringify(buildDeviceBackup({
@@ -360,7 +399,7 @@ test('restore uses the new writes: locked keys, mouse remaps, rapid fire, DKS mo
   // Return the keyboard to the reference pages (a restart without saving would do the same).
   for (const [selector, bytes] of Object.entries(pages())) fake.pages[selector].set(bytes);
   const scene = await readOwnedSu68Scene(hid, signal(), deviceBackupKeys, first, { firmware: true });
-  const plan = planDeviceRestore(backup, scene, { families: ['p1', 'combo', 'me'], saves: ['p1', 'me'] });
+  const plan = planDeviceRestore(backup, scene, { families: ['p1', 'combo', 'me', 'mt'], saves: ['p1', 'me'] });
   assert.equal(plan.refused, null);
   assert.deepEqual(plan.notRestored.filter(entry => !/token/.test(entry.item)), []);
   const kinds = plan.steps.map(entry => entry.kind === 'save' ? `save:${entry.request.kind}` : entry.request.kind);
@@ -374,9 +413,25 @@ test('restore uses the new writes: locked keys, mouse remaps, rapid fire, DKS mo
   assert.equal(outcome.failure, undefined);
   assert.equal(outcome.results.length, plan.steps.length);
   const final = await readOwnedSu68Scene(hid, signal(), deviceBackupKeys, first, { firmware: true });
-  for (const key of ['p1', 'combo', 'me']) {
+  for (const key of ['p1', 'combo', 'me', 'mt']) {
     const mask = bytes => ['p1', 'me'].includes(key) ? bytes.subarray(4) : bytes;
     assert.deepEqual(mask(final.images[key]), mask(backup.images[key]), key);
+  }
+  // claude-studio-restore-factory-20261123t160056z: the factory backup back over the
+  // feature state; MixTop E (inactive breathing) reaches its default record with one reset.
+  const factory = readDeviceBackup(JSON.parse(JSON.stringify(buildDeviceBackup({
+    images: scene.images, bankTokens: scene.bankTokens, firmware: '1.5.7', macroSteps: [{}, {}, {}], createdAt: new Date(),
+  }))));
+  const back = planDeviceRestore(factory, final, { families: ['p1', 'combo', 'me', 'mt'] });
+  assert.deepEqual(back.notRestored.filter(entry => !/token/.test(entry.item)), []);
+  assert.deepEqual(back.steps.filter(entry => entry.family === 'mt').map(entry => entry.request.kind), ['mt-reset']);
+  const undo = await runOwnedSu68Steps(hid, signal(), back.steps, back.shown, final);
+  assert.equal(undo.failure, undefined);
+  assert.ok(undo.results.every(entry => ['applied', 'unchanged'].includes(entry.result.outcome)), JSON.stringify(undo.results.map(entry => entry.result.problems)));
+  const clean = await readOwnedSu68Scene(hid, signal(), deviceBackupKeys, first, { firmware: true });
+  for (const key of ['p1', 'combo', 'me', 'mt']) {
+    const mask = bytes => ['p1', 'me'].includes(key) ? bytes.subarray(4) : bytes;
+    assert.deepEqual(mask(clean.images[key]), mask(factory.images[key]), key);
   }
 });
 

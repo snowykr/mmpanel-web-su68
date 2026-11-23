@@ -404,7 +404,7 @@ export function createFakeSu68(init = {}, options = {}) {
 
   // Per-key lighting (claude-x-auxmap/-memap-20261123t07*, claude-phys4-*). Both
   // tables are column-major: record col × 5 + row. MixTop: actived ff resets the
-  // two colours to ff ff 00 ff / 00 ff 00 ff and keeps active and mode; otherwise
+  // whole record to active 0, mode 1, ff ff 00 ff / 00 ff 00 ff (claude-x-mtreset); otherwise
   // active and mode are stored, mode 1 stores normally A,R,G,B, mode 2 breath R,G,B
   // (not A), mode 0 nothing else. No reply. MixEnter: a frame whose locked equals
   // the record's stores mode, custom and R,G,B; one that differs stores only
@@ -414,7 +414,9 @@ export function createFakeSu68(init = {}, options = {}) {
     const [col, row, actived, mode] = logical.subarray(3, 7);
     if (col > 14 || row > 4) throw new Error(`Fake SU68: MixTop frame outside the matrix ${toHex(logical)}`);
     const record = pages[0x07].subarray((col * 5 + row) * 10, (col * 5 + row) * 10 + 10);
-    if (actived === 0xff) { record.set([0xff, 0xff, 0x00, 0xff, 0x00, 0xff, 0x00, 0xff], 2); return []; }
+    // claude-x-mtreset-20261123t160417z: actived ff returns the whole record to the
+    // default (active 0, mode 1, both colours), whatever the frame's mode.
+    if (actived === 0xff) { record.set([0x00, 0x01, 0xff, 0xff, 0x00, 0xff, 0x00, 0xff, 0x00, 0xff], 0); return []; }
     record[0] = actived;
     record[1] = mode;
     if (mode === 1) record.set(logical.subarray(7, 11), 2);

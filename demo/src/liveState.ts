@@ -159,7 +159,7 @@ export function unsavedFamilyOf(request: J2w68WriteRequest): UnsavedFamily | nul
       return j2w68ProgrammingKey(request.layer);
     case 'counter-strafe': return 'p3';
     case 'dev': case 'light': case 'mb': case 'mb-eq': case 'mc':
-    case 'mt-static': case 'mt-breath': case 'mt-off': case 'mt-reset-colours': case 'mt-mode': return 'driver';
+    case 'mt-static': case 'mt-breath': case 'mt-off': case 'mt-reset': case 'mt-mode': return 'driver';
     case 'me': case 'me-reset': case 'me-unify': case 'me-unify-reset': return 'me';
     case 'g24': case 'combo-trigger': case 'combo-command': case 'combo-reset': case 'combo-active': case 'combo-clear': return null;
   }

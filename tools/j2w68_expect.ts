@@ -671,14 +671,21 @@ export function expectJ2w68MixCircleAfter(page: Uint8Array, frame: J2w68Frame) {
 //   actived 1, mode 0: active 1, mode 0, colours unchanged;
 //   actived 1, mode 3: active 1, mode 3, colours unchanged; mode 4 with the
 //     record's own on/off state: mode 4 only (claude-x-gaps2-20261123t144238z);
-//   actived ff with the record's own mode: active and mode kept, normally and
-//     breath reset to ff ff 00 ff / 00 ff 00 ff whatever colours the frame carries.
+//   actived ff (with mode 1 or 2): the whole record returns to the default
+//     record, active 0, mode 1, normally ff ff 00 ff, breath 00 ff 00 ff, whatever
+//     the frame's mode and colours and the record's active and mode were
+//     (claude-x-mtreset-20261123t160417z: inactive breathing, active static and
+//     active breathing records, frames with mode 1 and 2). The earlier reading
+//     "active and mode kept" was measured only on a record already at active 0,
+//     mode 1, and made a Studio restore stop (claude-studio-restore-factory-…).
 // Anything else throws. Only the target record changes. A record in mode 3 or 4
 // is accepted as a preimage (the frames above were measured on modes 0–2 only;
 // the complete readback decides).
 
 export const J2W68_MT_DEFAULT_NORMALLY = [0xff, 0xff, 0x00, 0xff] as const;
 export const J2W68_MT_DEFAULT_BREATH = [0x00, 0xff, 0x00, 0xff] as const;
+// The default MixTop record: active 0, mode 1, normally A,R,G,B, breath A,R,G,B.
+export const J2W68_MT_DEFAULT_RECORD = [0x00, J2W68_MT_MODE.NORMALLY, ...J2W68_MT_DEFAULT_NORMALLY, ...J2W68_MT_DEFAULT_BREATH] as const;
 
 export function expectJ2w68MixTopAfter(page: Uint8Array, frame: J2w68Frame) {
   requireImage(page, J2W68_IMAGE_BYTES.MT, 'MT_INIT page');
@@ -692,9 +699,8 @@ export function expectJ2w68MixTopAfter(page: Uint8Array, frame: J2w68Frame) {
   }
   const after = Uint8Array.from(page);
   if (actived === 0xff) {
-    if (mode !== record[1]) throw new RangeError('A MixTop colour reset was measured only with the record\'s own mode');
-    after.set(J2W68_MT_DEFAULT_NORMALLY, offset + 2);
-    after.set(J2W68_MT_DEFAULT_BREATH, offset + 6);
+    if (mode !== J2W68_MT_MODE.NORMALLY && mode !== J2W68_MT_MODE.BREATH) throw new RangeError('A MixTop reset was measured only with mode 1 or 2 in the frame');
+    after.set(J2W68_MT_DEFAULT_RECORD, offset);
     return after;
   }
   if (actived !== 0 && actived !== 1) throw new RangeError('Unmeasured MixTop actived byte');
@@ -709,8 +715,13 @@ export function expectJ2w68MixTopAfter(page: Uint8Array, frame: J2w68Frame) {
   }
   if (mode === J2W68_MT_MODE.BREATH) {
     // On an inactive record (frame actived 0) mode 2 and the breath R,G,B are
-    // stored and the record stays inactive (claude-x-gaps2-20261123t144238z).
-    if (actived !== record[0]) throw new RangeError('A MixTop breathing colour was measured only with the record\'s own on/off state');
+    // stored and the record stays inactive (claude-x-gaps2-20261123t144238z). With
+    // actived 1 on an inactive record it is turned on as well (claude-x-mtreset-
+    // 20261123t160417z, "active breath green"); actived 0 on an active record was not measured.
+    if (actived !== record[0] && !(actived === 1 && record[0] === 0)) {
+      throw new RangeError('Turning a MixTop record off with a breathing colour was not measured');
+    }
+    after[offset] = actived;
     after[offset + 1] = mode;
     after.set(logical.subarray(8, 11), offset + 7);
     return after;
