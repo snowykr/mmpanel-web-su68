@@ -549,6 +549,95 @@ No J2W68 view, string or builder sets a wired USB polling rate or NKRO. The deco
 
 `INIT_CMD` has no EQ selector; `LIGHT_INIT_CMD.EQ_INIT_CMD = 4` is a separate enum with no `INIT_CMD` counterpart. The only EQ value `HidRcvProc` takes from the keyboard is `eq_spec_style`, from byte 7 of a `FAST_CONN` frame (`IL_197e`–`IL_1983`, `FC_EQ_SPEC_STYLE`). The gain arrays are fresh host allocations (`IL_1916`, `IL_2fce`) filled from `EQ_GAIN.bin` (`IL_1b2f`), and `MONITOR_CFG_INIT` goes to the shared discard path. Together with the [native snapshot comparison](PROTOCOL.md#complete-light_cfg-and-per-preset-mb-fields), this leaves no known way to read EQ gains back.
 
+### 5.4.1.0 Programming targets, macro steps, limits and bulk transfer
+
+**Static only.** Nothing below was sent to a keyboard, and no MMPanel code was executed. On 2026-11-24 the installed `MMPanel.exe` still hashed to `a92dfca9…`, the analysed 5.4.1.0 build. The bodies were read with a private flattening resolver (`artifacts/mmpanel/claude/deflat.py`, SHA-256 `70078646a2c0e23924a16fe566cfcefe85f5fc77f8190a0ec1d80874dd8f2d4f`, with `exprout.py` `2fd2e533…` and `filebody.py` `1eabb8bc…`; uv, `dnfile==0.18.0`, `dncil==1.0.2`). The resolver loads the protected bodies as `tools/dump_mmpanel_il.py` does and follows the `switch` dispatcher with constant states. It resolves the opaque predicates: `ldsfld; ret` is false (null) and `ldsfld; ldnull; ceq; ret` is true. Delegate fields are resolved through the decoded dispatch map, and the reachable code prints as expressions. Offsets are body-relative, as in the current dumper. The outputs are kept in `artifacts/mmpanel/claude/deflat-out/`. Slider limits come from the decoded `artifacts/mmpanel/541-baml/xaml-j2w68/Fullkeyprog/*.xaml`. Where these host facts imply firmware behaviour, that is a prediction to measure, not a result.
+
+#### Common `08 03` set header
+
+The editors share one shape of set frame. Each sets the host model, then queues one frame through one of these serializers: `SendModData` (`0x06008085`), `SendDKSData` (`0x06007ff3`), `SendMediaData` (`0x06008064`), `SendFnData` (`0x0600801c`), the layer-key FN builder (`0x06008050`) or `SendProgData` (`0x060080ca`). Every one writes bytes 0–1 `08 03` and byte 2 = the subtype argument. Bytes 4–5 hold LE16 `UpdateAllStep()`, recomputed after the host change. Bytes 6–7 hold the zero-based physical row and column. Byte 8 is **`(key.locked << 4) | family mode`**: MOD `| 0` (`0x06008085 IL_09c1`), macro `| 1` (`0x060080ca IL_1263`), media `| key.mode` (2, `0x06008064 IL_0663`), FN `| key.mode` (3, `0x0600801c IL_0231`), DKS `| 4` (`0x06007ff3 IL_0149`). No serializer writes byte 3 (`KEY_MEM`). Unwritten bytes repeat the old contents of the send-ring row ([above](#5410-auxiliary-lighting-preset-and-device-mode-builders)). The subtype argument is 1 from the editors and 3 when answering a bulk request (below). The macro header is the exception: its byte 2 is the literal 1 even then (`IL_01b5`).
+
+The stock **LOCK** command (`0x06008040`) toggles `key.locked` (`IL_05a7`, `IL_04c1`). It then sends subtype 1 with byte 8 = `locked << 4` alone (`IL_023a`) and writes nothing from byte 9 on. The lock bit in byte 8 is therefore a host field. A native frame that puts only the mode in byte 8 carries `locked = 0`. Whether the firmware then clears a lock was not determined.
+
+| Family | Bytes 9 onward (logical) |
+| --- | --- |
+| MOD / remap (`0x06008085`) | 9 `type` (`IL_04c3`). Type 0: 10 `key_row` (one-based), 11 `key_col` (`IL_063b`, `IL_06c1`). Type 1: 10 `ms_button` (`IL_0ad5`), 11–12 `ms_x` LE16 (`IL_0bf9`, `IL_043d`), 13–14 `ms_y` LE16 (`IL_01b7`, `IL_08dc`), 15 `ms_wheel` (`IL_0758`). Then 16 `mode` (`IL_0a59`), 17–18 `interval` LE16 (`IL_085e`, `IL_07d6`). |
+| DKS (`0x06007ff3`) | Bytes 9–15 as for MOD (`IL_0446`, `IL_02d8`/`IL_0228`, `IL_04c2`–`IL_05cc`). Byte 16 is not written. 17–18 `interval` LE16 from the slider (`IL_0934`, `IL_0d48`, `IL_089f`); 19 = `ApplyToAll ? 1 : 0` (`IL_054d`, `IL_06df`). With `ApplyToAll` the DKS save also copies the interval into every host record (`0x06007ff4 IL_010a`). |
+| Media (`0x06008064`) | 9 `index` (`IL_0496`), 10 `data` (`IL_0337`). `MEIDA_UP_CLEAR` (byte 11) is never written. |
+| FN (`0x0600801c`) | 9 `layer_num` (`IL_0430`). |
+| FN from the layer-key command (`0x06008050`) | Byte 8 is the literal `locked << 4 \| 3` (`IL_0681`), byte 9 is the argument (`IL_0133`), which `KeyLayerCmd_Execute` (`0x0600803c`) takes from `get_KeyMemNum`, i.e. `dev_cfg.key_layer` (`0x0600802f IL_0061`). `get_IsLayerKeyChecked` (`0x06008030`) returns a constant 0. |
+
+**Remap and DKS targets.** `key_type_t` (`0x02001266`) declares `KEY = 0` and `MOUSE = 1` only. `ModMouseCmd_Execute` (`0x06008081`) and `DKSMouseCmd_Execute` (`0x06007fef`) first set type 1 and clear `ms_button`, `ms_wheel`, `ms_x` and `ms_y` (`0x06008081 IL_0773`–`IL_0191`). They then set one field. Codes from `0x06008081`; the DKS method stores the same values:
+
+| Button | Field set | IL |
+| --- | --- | --- |
+| `LEFT_BUTTON` / `RIGHT_BUTTON` / `MIDDLE_BUTTON` | `ms_button` 1 / 2 / 4 | `IL_0877`, `IL_088e`, `IL_02e6` |
+| `WHEEL_UP` / `WHEEL_DOWN` | `ms_wheel` 1 / `0xff` | `IL_0313`, `IL_09cb` |
+| `UP` / `DOWN` | `ms_y` `0xfff8` (−8) / 8 | `IL_0240`, `IL_0a16` |
+| `LEFT` / `RIGHT` | `ms_x` `0xfff8` (−8) / 8 | `IL_075c`, `IL_0177` |
+
+The file-backed `KeyList..cctor` (`0x06007edc`, `IL_00ed`–`IL_019a`) names `MOUSE_CHAR_LIST` 1 `MS. L`, 2 `MS. R`, 4 `MS. M`, 5–10 wheel up/down and mouse up/down/left/right. Indexes 5–10 are display names only (`WHEEL_UP_INDEX` … `MOUSE_RIGHT_INDEX`, `IL_00b3`–`IL_00a3`); the frame carries those actions in `ms_wheel`, `ms_x` and `ms_y`. No stock control produces another button value, wheel step or movement distance. Mouse targets are not consumer usages: media has its own family.
+
+**Remap `mode` and the rapid-fire interval.** The MOD save (`0x06008086`) chooses the mode. With **IsHot** set it is 2, with `interval` from the slider (`IL_03e1`, `IL_026d`). A type-0 target equal to the key itself (`key_row == row + 1`, `key_col == col`, `IL_0146`, `IL_0181`) gives mode 0 (`IL_00e8`); anything else gives mode 1 (`IL_0381`). Setting `IsHot = 1` resets the interval to 20 (`0x06008074 IL_0090`). The rapid-fire slider (`Modmodeview.xaml`, `sldHot`) runs from 1 to 30. It is bound to `Interval` through `IntervalToFreConverter`: Convert shows `min(500 / (interval + 1), 30)` (`0x060002b8 IL_007a`, `IL_0154`), and ConvertBack stores `500 / f − 1` (`0x060002b9 IL_00e6`). `HotFreTextConverter` (`0x0600040a`) labels the value `Click/Sec`. The stock UI therefore sends intervals from 15 (30 clicks/s) to 499 (1 click/s); the default 20 shows as 23. The 500 implies two edges per click with an `(interval + 1)` ms half-period, but that is the host's model, not a measured firmware unit.
+
+**DKS duration.** `sldDuration` runs from Minimum 10 to Maximum 100 (`Dksmodeview.xaml`) and is labelled in ms (`DurationTextConverter`, `0x06000410`). The host default is 20 (`Key_DKSReset`, `0x06008042 IL_03cf`).
+
+**Media codes** (`MeidaKeyCmd_Execute`, `0x06008063`; `PageCmd_Execute` OPEN, `0x06008060`, decodes them the same way):
+
+| `index` | `data` values |
+| --- | --- |
+| 1 | `VOL_MUTE` 1, `VOL_UP` 2, `VOL_DOWN` 4, `COMPUTER` 8, `CALC` 16, `PLAY` 32, `PLAY_PREVIOUS` 64, `PLAY_NEXT` 128 (bits); `NULL` 0, which with index 1 is the default record (`Key_MediaReset`, `0x06008045`) |
+| 2 | `MAIN_PAGE` 2, `WWW_BACK` 4, `WWW_FORWARD` 8 (bits) |
+| `0xff` | `COPY` 1, `PASTE` 2, `CANCEL` (undo icon) 3, `CUT` 4, `SAVE` 5, `REDO` 6, an enumeration: OPEN decodes it with `switch(data − 1)` (`0x06008060 IL_07f8`), not as bits |
+
+Examples: `COMPUTER` `IL_03d9`/`IL_083c`, `PLAY_NEXT` `IL_0eb8`/`IL_1043`, `WWW_BACK` `IL_1208`/`IL_0ac6`, `COPY` `IL_11d2`/`IL_121e`, `REDO` `IL_113e`/`IL_04b9`.
+
+**FN `layer_num`.** `Fnmodeview.xaml` has three radio buttons, `FN1`, `FN2` and `FN3`, bound to `FnChecked[0..2]`. Their tooltips use `cvtLayer1KeyTip`…`cvtLayer3KeyTip`, and the resources `按键层1`–`按键层3` read "key layer 1–3". SAVE (`0x0600801d`) stores the index of the checked button, so `layer_num` is 0, 1 or 2 (`IL_0185`). OPEN (`0x0600801b`, `switch` at `IL_0434`) maps 0, 1 and 2 back to the three buttons. `Key_LayerReset` (`0x06008046 IL_0051`) stores 0xff for "no layer". The labels and the layer-key command (`dev_cfg.key_layer`, 0–2) indicate zero-based Programming layers: stock "FN3" is `layer_num = 2`, and stock "FN1" is `layer_num = 0`. No stock path produces a value above 2.
+
+#### Macro step frames, step types and limits
+
+`SendProgData` (`0x060080ca`) sends one step per `08 04` frame (`step / 1` packs, last-pack size 1; `IL_02f5`, `IL_0381`). Its fields: byte 2 = subtype argument (`IL_0fc9`); 3–4 pack count = `step` (`IL_12ee`, `IL_140e`); 5–6 pack index (`IL_0e0b`, `IL_0adf`); 7 = 1 (`IL_0f26`); 8 column and 9 row of the destination (`IL_0977`, `IL_0e81`); 10–11 `step` (`IL_0c36`, `IL_137c`); 12–13 the **low 16 bits** of the host `UInt32` interval (`IL_11a8`, `IL_0820`). Bytes 14–15 are never written. Byte 16 is `type` (`IL_0420`). For type 0 (`IL_0afa`), 17 = `key_col` (`IL_0258`) and 18 = `key_row` (`IL_02dd`). For type 1 (`IL_1109`), 17 = `ms_button` (`IL_052b`), and byte 18 is not written. Any other type writes neither byte. Byte 19 is `status` (`IL_0b79`).
+
+Only types 0 and 1 are produced:
+
+- **Keyboard steps:** type 0. The low-level hook path (`0x060080dd`) maps the VK through `KeyList.VK_TO_INDEX` and drops unmapped keys (row or column 0xff, `0x060080c6 IL_0201`). The on-screen path is `0x060080e4`. Both store status 1 on press and 0 on release.
+- **Mouse steps:** type 1 (`0x060080ea IL_0114`). `ms_button` (`IL_01e4`) and status (`IL_0172`) come from the editor's three buttons, `CommandParameter` `"1,1"`/`"0,1"` (left), `"1,2"`/`"0,2"` (right) and `"1,4"`/`"0,4"` (middle). `ProgMouseCmd_Execute` (`0x060080c2`) splits them into status and button and queues a type-1 FIFO entry (`IL_009d`). `key_col` and `key_row` of a mouse step stay 0.
+- **No other step family:** there are no wheel, movement, media or consumer macro steps. `prog_step.get_Name` (`0x06007f18`) names types 0 and 1 and throws `ProgStep：Name未知的类型` ("unknown type") for anything else (`IL_0174`).
+
+The [sequence receiver](#macro-descriptors-sequence-reads-and-import) reads the button from the fifth array. The host therefore expects the firmware to store step byte 17 of a type-1 step in that array rather than in `key_col`. That is untested.
+
+**Stock limits.**
+
+- `prog_key.MAX_PROG_STEP = 600` (`0x04007fba`). Recording appends a step only while `step < 600` (`0x060080dd IL_0623`, `IL_091d`; `0x060080e4 IL_018b`, `IL_027b`; `0x060080ea IL_0092`). Otherwise it shows `ProgFullTipShow`, the `编程上限提示` ("programming limit") label.
+- The save (`0x060080cb`) stores the new record and then recomputes `UpdateAllStep` (`IL_09a6`). That method sums `prog.step` over the mode-1 records of **the current layer's** 75 records only (`0x06008048 IL_0165`). Above 600 (`IL_0138`) the save calls `ResetKey(curPhyRow, curPhyCol)` (`IL_0362`), which sends `08 03 02` for that key, and shows `芯片剩余存储空间不足。` ("not enough storage left on the chip", `IL_0486`). There is no cross-layer total, no byte-size calculation and no check against the firmware.
+- A recording with no steps is saved as `ResetKey` (`08 03 02`) rather than as an empty macro.
+- Step intervals: the per-step box and the uniform-delay popup are `ListNumBox` 0–6000 (`progmodeview-dnspy.xaml` lines 71 and 176). `APPLY_DELAY` sets step 0 to 0 and every other step to `TotalDelay` (`0x060080c5 IL_0171`, `IL_01a3`), and `set_Interval` converts with `ToUInt16` (`0x06007f1b IL_0082`). Recorded delays from `MultiTimer.GetDelay` (`0x060080c2 IL_0327`) are not clamped, and the frame carries their low 16 bits.
+- `roll_delay`: the save clamps it to 1–6000 (`IL_04a0`/`IL_08d7` and `IL_03b7`/`IL_0583` for a new recording; `IL_0305`/`IL_0414` and `IL_052d`/`IL_03e9` for an edited record). `set_IsRoll(1)` sets it to 30 when it is zero (`0x060080ac IL_00cc`–`IL_00ec`), and `Key_ProgReset` resets it to 30 (`0x06008044 IL_019e`). The editor markup has no `RollDelay` binding, so the user cannot set it in the stock UI.
+- `is_roll` and `is_combo`: each setter clears the other ([above](#macro-toggle-serialization)). The save copies both getters (`IL_081c`, `IL_0763`; `IL_02a0`, `IL_04bd`), and no serializer or receiver enforces the exclusion. The only stated reason is the UI's: "loop while pressed" and "synchronous trigger" are alternative playback modes. Nothing in the host code shows what the firmware does with both set.
+
+#### Setting a record that is not default
+
+None of the stock editor saves sends `08 03 02` before its set frame. Each first resets the **host** copies of the other families, then sets `key.mode` and queues the single set frame:
+
+| Save | Host resets before the frame | `key.mode` |
+| --- | --- | --- |
+| MOD `0x06008086` | `Key_ProgReset` `IL_043a`, `Key_MediaReset` `IL_023d`, `Key_DKSReset` `IL_01fc` | 0 (`IL_03ca`) |
+| DKS `0x06007ff4` | Prog `IL_00c9`, Media `IL_036c`, Mod `IL_03bc` | 4 (`IL_0173`) |
+| Media `0x06008065` | Prog `IL_0085`, Mod `IL_01ae` | 2 (`IL_016d`) |
+| FN `0x0600801d` | Prog `IL_0200`, Mod `IL_014d` | 3 (`IL_00e3`) |
+| Macro `0x060080cb` | Mod `IL_08a1`, Media `IL_0602`, DKS `IL_06c1` | 1 (`IL_0864`) |
+
+The `Key_*Reset` methods have no send-queue stores. `layer_num` is reset only by `ResetKey` (`0x06008047 IL_013a`). On the wire, a set over a non-default record therefore differs from a set over a default one only in byte 8 (the new mode) and bytes 4–5. `Key_ProgReset` zeroes the host step count before `UpdateAllStep` runs, so the aggregate excludes a replaced macro. The frame carries only the new family's fields. Whether the firmware clears the old family's bytes (for example `prog.step`, `is_roll`, `is_combo` and `roll_delay`, the six RAM-address words, the DKS pair or `layer_num`) cannot be determined from the host code.
+
+#### Bulk transfer: `.J2W68K`, `.J2W68C` and Combo clear
+
+- **Programming import** (`full_key_prog_page_cmd.IMPORT`, `0x06008034`): `BinFileToMem(key_layer, file, −1)` (`IL_06bd`). On success it calls `MemToBinFile(key_layer, 0, null)` (`IL_0553`) and `ReloadAllPhyProgKey` (`IL_047a`). `HBJJTx6qJle` (`IL_0569`) then queues the only frame the host starts: `08 03 05 <dev_cfg.key_layer>` (`0x0600804f IL_0203`, `IL_0105`), `PROG_ALL_DATA_START`. The rest is driven by the keyboard. In the live branch of `HidRcvProc` (`0x06008514`), a report whose logical byte 1 is `0x03` (`IL_ad82` → `IL_aa87` → `IL_5a95`–`IL_5a98`) is answered as follows. The host reads row = byte 6 (`IL_64bf`–`IL_64c4`) and column = byte 7 (`IL_ad03`–`IL_ad08`). It switches on `key[row, col].mode` of the current layer's model (`IL_c210`) and calls the family serializer with **subtype 3**: MOD `IL_7557`–`IL_758f`, macro `IL_5ee7`–`IL_5f1f`, media `IL_3803`–`IL_383b`, FN `IL_4c93`–`IL_4ccb`, DKS `IL_a044`–`IL_a07c`. Mode 5 (SNAP) has no case. On the traced path no test of byte 2 sits between the byte-1 test and the dispatch. The device's request layout (expected `03 06 … row col`, `PROG_ALL_DATA_GET = 6`) is therefore inferred from the enum only. A macro record is answered with an `08 03 01` header (literal subtype) followed by `08 04 03 …` steps. **Export** (`IL_0730`) calls `MemToBinFile(key_layer, 1, file)` only and sends nothing. `PROG_ALL_SET` (3) occurs only in these answers; no J2W68 view model builds `PROG_ALL_RESET` (4) or `APPLY_TO_ALL` (7).
+- **Combo import** (`0x06007fc3`): `BinFileToMem(64, file, −1)` (`IL_084b`), then `MemToBinFile(64, 0, null)` (`IL_059c`). `M1DJD8yL4RN` queues exactly `08 0d 04` (`0x06007fcd IL_00c4`–`IL_0185`). Each keyboard request with byte 1 `0x0d`, byte 2 `0x05` and slot byte 3 is answered by `cbk_trig_cmd(slot, 1, 6)` and `cbk_cmd_cmd(slot, 1, 7)` ([above](#slot-transfer-behind-the-combo-import-header)). Subtype 6 takes the pairs from the host record and writes `ff ff` for an unset pair (`0x06007f87 IL_0ccf`–`IL_03ce`). Subtype 1 takes them from the recorded list instead (`IL_17b4`, `IL_10d9`–`IL_029c`). Export calls `MemToBinFile(64, 1, file)` only.
+- **Combo CLEAR** (page command 21, `0x06007fc3`): `CBK_Reset` runs for slots 0–9 (`IL_08ce`–`IL_0895`); each queues `08 0d 03 <slot>` and writes no byte from 4 on (`0x06007fcb IL_00f6`–`IL_01ac`). The page is then redrawn and `08 0d 08` (`CBK_CLEAR`) follows (`0x06007fce IL_0134`–`IL_0237`).
+- **`is_actived`:** every stock path supplies 1. The trigger SAVE calls `cbk_trig_cmd(cbk_cur_num, 1, 1)` (`0x06007f86 IL_0264`), the import answers pass 1 (`HidRcvProc IL_5859`, `IL_6195`), and `CBK_Reset` sets the host flag to 1 (`0x06007fca IL_01bc`). `cbk_trig_cmd` copies its argument into the host model (`IL_1796`). No stock frame carries `is_actived = 0`. A slot holds at most five trigger and five command keys (`rec_list` count tests at `0x06007f87 IL_10d9`–`IL_0933`).
+
+The hardware status of these frames is in the [protocol dictionary](PROTOCOL.md#frame-field-indexes) and [the open list](../todo.md#3-open-list). This section only adds the host-side layouts and limits.
+
 ## Feature declarations
 
 A byte-only `dnfile` scan of the pinned assembly found these TypeDef declarations under `MMPanel.Keyboard.J3W68`:
