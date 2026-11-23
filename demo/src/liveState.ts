@@ -9,8 +9,16 @@ import {
 } from './liveReadSession.ts';
 import { J2W68_DRIVER_SAVE_KEYS, J2w68FirmwareError, J2w68StaleError, j2w68BankKey, j2w68ProgrammingKey } from '../../tools/j2w68_transaction.ts';
 
-export const disconnectedNote = 'The keyboard disconnected. Unsaved RAM edits on it are gone; read it again.';
+export const disconnectedNote = 'The keyboard disconnected. Unsaved RAM edits on it are gone, except device settings and lighting saved by a Fn release; read it again.';
 export const ramOnlyNote = 'Applied (RAM only): lost on reconnect or power cycle until it is saved to the keyboard.';
+// Every Fn release on the keyboard makes the firmware run the 08 f2 save itself
+// (unsolicited SAVE_END, claude-fn-save-* 2026-11-23); banks and layers are not saved.
+export const fnSaveNote = 'Pressing Fn on the keyboard makes the firmware save device settings and lighting (as 08 f2 does), so those edits may already be saved; magnetic and Programming edits are not affected. A Fn press during a Studio write or save makes it unconfirmed.';
+export const driverRamOnlyNote = 'Applied (RAM only): lost on reconnect or power cycle unless saved; any Fn release on the keyboard also saves device settings and lighting.';
+
+export function ramOnlyNoteFor(family: UnsavedFamily | null) {
+  return family === 'driver' ? driverRamOnlyNote : ramOnlyNote;
+}
 
 // One entry per table a save command persists.
 export type UnsavedFamily = 'm1' | 'm2' | 'm3' | 'p1' | 'p2' | 'p3' | 'driver' | 'me';
@@ -195,14 +203,15 @@ export function afterWrite(
   }
   let next = result.after ? adoptScene(state, result.after) : state;
   if (result.persistence !== 'self-saved') next = recordUnsaved(next, unsavedFamilyOf(request), label, result.before);
+  const ramNote = ramOnlyNoteFor(unsavedFamilyOf(request));
   if (result.outcome === 'sent-unverifiable') {
-    return { state: next, note: { tone: 'alert', text: `${label}: sent once, but no readable field can confirm it. The readback is unchanged as expected; EQ gains cannot be read back or restored. ${ramOnlyNote}` } };
+    return { state: next, note: { tone: 'alert', text: `${label}: sent once, but no readable field can confirm it. The readback is unchanged as expected; EQ gains cannot be read back or restored. ${ramNote}` } };
   }
   const text = result.persistence === 'self-saved'
     ? `${label}: applied and verified. G24_SET is self-saving: the keyboard saved it itself.`
     : result.persistence === 'unknown'
       ? `${label}: applied and verified, but the keyboard did not report its self-save; persistence is unknown.`
-      : `${label}: verified by complete readback. ${ramOnlyNote}`;
+      : `${label}: verified by complete readback. ${ramNote}`;
   return { state: next, note: { tone: 'status', text } };
 }
 

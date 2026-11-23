@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { su68Labels, su68Matrix } from './su68Matrix';
-import { ramOnlyNote, unsavedFamilyLabels, type UnsavedEntry } from './liveState';
+import { driverRamOnlyNote, fnSaveNote, ramOnlyNote, unsavedFamilyLabels, type UnsavedEntry } from './liveState';
 import type { J2w68ImageKey, J2w68SaveRequest, J2w68WriteRequest, LiveScene } from './liveReadSession';
 import { lightEffects } from '../../tools/encode_j2w68_remap';
 import {
@@ -278,7 +278,7 @@ function LightingPanel({ busy, scene, onReadScene, onWrite }: LiveWritesProps) {
 
   return (
     <Section title="Lighting">
-      <p className="muted">Each lighting write is built from the fresh complete page, sends one frame and is verified by complete readback of pages 0x11 and 0x06 (and 0x09 for MixCircle). {ramOnlyNote} Use "Save device settings and lighting" above.</p>
+      <p className="muted">Each lighting write is built from the fresh complete page, sends one frame and is verified by complete readback of pages 0x11 and 0x06 (and 0x09 for MixCircle). {driverRamOnlyNote} Use "Save device settings and lighting" above.</p>
       <div className="button-row">
         <button className="quiet" type="button" disabled={busy} onClick={() => onReadScene(['light', 'mb', 'mc'])}>Read lighting pages</button>
       </div>
@@ -375,7 +375,7 @@ function DevicePanel({ busy, scene, onReadScene, onWrite }: LiveWritesProps) {
   const airRate = g24 ? decodeJ2w68G24Config(g24).speed : null;
   return (
     <Section title="Device settings">
-      <p className="muted">One field per write, built from the fresh complete DEV_INIT and verified against the exact expected DEV_INIT. {ramOnlyNote} DEV is saved together with lighting by "Save device settings and lighting" above. Raw values; delay units and physical effects are unverified. dev_mode, trans_mode, pfm_mode and FPS Enhance (which reboots the keyboard) are not offered.</p>
+      <p className="muted">One field per write, built from the fresh complete DEV_INIT and verified against the exact expected DEV_INIT. {driverRamOnlyNote} DEV is saved together with lighting by "Save device settings and lighting" above. Raw values; delay units and physical effects are unverified. dev_mode, trans_mode, pfm_mode and FPS Enhance (which reboots the keyboard) are not offered.</p>
       <div className="button-row">
         <button className="quiet" type="button" disabled={busy} onClick={() => onReadScene(['dev', 'g24'])}>Read device settings</button>
       </div>
@@ -412,11 +412,13 @@ function SavePanel({ busy, scene, unsaved, onSave, onReadScene }: LiveWritesProp
   const driverMissing = J2W68_DRIVER_SAVE_KEYS.filter(key => !scene?.images[key]);
   return (
     <Section title="Save to keyboard" open>
-      <p className="muted">Writes are applied in RAM only and are lost on reconnect or power cycle. A save sends one command with a fresh token derived from the saved content (so the vendor app's cache is invalidated; arbitrary tokens were accepted and kept across a restart in captures claude-s-tokens-*), waits for SAVE_END and verifies the image is unchanged apart from its token. A save is never resent.</p>
+      <p className="status" role="note">{fnSaveNote}</p>
+      <p className="muted">Writes are applied in RAM only and are lost on reconnect or power cycle unless saved. A save sends one command with a fresh token derived from the saved content (so the vendor app's cache is invalidated; arbitrary tokens were accepted and kept across a restart in captures claude-s-tokens-*), waits for SAVE_END and verifies the image is unchanged apart from its token. A save is never resent.</p>
       <section aria-label="Unsaved changes">
         {unsaved.length === 0 ? <p className="muted" role="status">No verified RAM-only change is recorded in this page session.</p> : <>
           <p className="status" role="status">Unsaved (RAM only) in this page session:</p>
-          <ul>{unsaved.map(entry => <li key={entry.family}>{unsavedFamilyLabels[entry.family]}: {entry.changes.join('; ')}</li>)}</ul>
+          <ul>{unsaved.map(entry => <li key={entry.family}>{unsavedFamilyLabels[entry.family]}: {entry.changes.join('; ')}
+            {entry.family === 'driver' && <span className="muted"> (may already be saved if Fn was pressed on the keyboard since)</span>}</li>)}</ul>
         </>}
         <p className="muted">This list is kept only in this page. A reload forgets it although the keyboard still holds the RAM edits until it reconnects or loses power, which is why the save buttons stay available without it.</p>
       </section>

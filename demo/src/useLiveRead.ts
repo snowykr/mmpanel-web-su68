@@ -7,7 +7,7 @@ import {
 } from './liveReadSession';
 import {
   adoptScene, adoptSnapshot, afterBatch, afterBatchFailure, afterFailure, afterMagneticEdit, afterSave, afterWrite,
-  disconnectedNote, emptyLiveState, hidDisconnected, ramOnlyNote, saveBase, savedFamilyOf, sessionDisconnected,
+  disconnectedNote, driverRamOnlyNote, emptyLiveState, hidDisconnected, ramOnlyNote, saveBase, savedFamilyOf, sessionDisconnected,
   unsavedFamilyOf, writeBase, type InFlightTask, type LiveNote, type LiveState,
 } from './liveState';
 import { lightPageSelector, readCounterStrakeMode, readProgrammingBindings } from '../../tools/encode_j2w68_remap';
@@ -301,7 +301,7 @@ export function useLiveRead() {
         });
         if (next && result.outcome !== 'unconfirmed') setBank(target);
         setWriteNote(result.outcome === 'applied'
-          ? { tone: 'status', text: `M${target} is active (only DEV_INIT byte 11 changed; all three banks unchanged). ${ramOnlyNote}` }
+          ? { tone: 'status', text: `M${target} is active (only DEV_INIT byte 11 changed; all three banks unchanged). ${driverRamOnlyNote}` }
           : note ?? null);
       },
       failure => {

@@ -105,6 +105,23 @@ test('outcome wording: unverifiable EQ is never "verified"; AirRate is self-savi
   assert.deepEqual(unknown.state.unsaved.map(e => e.family), ['m1'], 'only a confirmed save clears the entry');
 });
 
+test('outcome wording: DEV and lighting notes say a Fn release saves them; magnetic and KEY notes do not', () => {
+  const scene = { images: {}, bankTokens: {} };
+  const base = { framesSent: 1, frame: null, before: scene, expected: new Uint8Array(), statuses: [], problems: [], after: null };
+  const applied = { ...base, outcome: 'applied', persistence: 'ram', receipt: 'not-expected' };
+  for (const request of [{ kind: 'dev', field: 'isWinLock', value: 1 }, { kind: 'light', field: 'swBright', value: 65 }, { kind: 'mc', mode: 3 }]) {
+    const { note } = afterWrite(emptyLiveState, request, { ...applied, target: request.kind }, 'x', [request.kind]);
+    assert.match(note.text, /any Fn release on the keyboard also saves device settings and lighting/, request.kind);
+  }
+  const eq = afterWrite(emptyLiveState, { kind: 'mb-eq' }, { ...applied, outcome: 'sent-unverifiable', target: 'mb' }, 'EQ', ['mb']);
+  assert.match(eq.note.text, /Fn release/);
+  for (const request of [{ kind: 'mag', bank: 0, row: 4, col: 5, patch: {} }, { kind: 'key-reset', layer: 0, row: 0, col: 7 }]) {
+    const { note } = afterWrite(emptyLiveState, request, { ...applied, target: 'm1' }, 'x', ['m1']);
+    assert.doesNotMatch(note.text, /Fn/, request.kind);
+    assert.match(note.text, /lost on reconnect or power cycle until it is saved/);
+  }
+});
+
 test('a pre-send failure changes nothing; any other failure forgets the images', async () => {
   const { hid } = rig();
   const state = adoptSnapshot(emptyLiveState, await readOwnedSu68Session(hid, signal(), undefined, { bank: 1 }));

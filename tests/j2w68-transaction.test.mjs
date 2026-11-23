@@ -678,3 +678,58 @@ test('counter-strafe waits (bounded) for a late receipt so it cannot land in the
   assert.equal((await write(quick, { kind: 'counter-strafe', mode: 'snap' }, Uint8Array.from(quick.pages[0x13]))).outcome, 'applied');
   assert.ok(Date.now() - t0 < 2000, 'returns as soon as the receipt arrives');
 });
+
+// The unsolicited SAVE_END the keyboard sends about 200 ms after every Fn release
+// (claude-fn-save-stage-20261123t045906z). Its shape is not a classified status.
+const fnReleaseSaveEnd = unhex('00fe000000c100c900000000ff000000ff00ff00');
+
+test('a Fn-release SAVE_END during a write or a save makes it unconfirmed, never retried', async () => {
+  // After a DEV write (a family that produces no reply at all).
+  const afterSend = await device({}, {
+    onWrite(logical, f) {
+      if (logical[1] !== 0x02) return undefined;
+      f.pages[0x01].set(logical.subarray(2, 15), 0);
+      return [fnReleaseSaveEnd];
+    },
+  });
+  const a = await write(afterSend, { kind: 'dev', field: 'isWinLock', value: 1 }, unhex(bases.devInit));
+  assert.equal(a.outcome, 'unconfirmed');
+  assert.match(a.problems.join(' '), /unrecognized input report/);
+  assert.equal(afterSend.log.writes.length, 1);
+
+  // In the middle of the readback of a lighting write.
+  let sent = false;
+  let injected = false;
+  const duringRead = await device({}, {
+    onWrite(logical) { if (logical[1] === 0x11) sent = true; return undefined; },
+    onRequest(logical, f) {
+      if (sent && !injected && logical[0] === 0x08 && logical[1] === 0 && logical[2] === 0x11) {
+        injected = true;
+        f.emit(fnReleaseSaveEnd);
+      }
+    },
+  });
+  const b = await write(duringRead, { kind: 'light', field: 'baoheR', value: 0xde }, unhex(bases.lightCfg));
+  assert.equal(b.outcome, 'unconfirmed');
+  assert.match(b.problems.join(' '), /readback did not complete/);
+  assert.equal(duringRead.log.writes.length, 1);
+
+  // A save cannot take it for its own SAVE_END: alone, or next to the real one.
+  for (const replies of [f => [fnReleaseSaveEnd], f => [f.saveEnd(), fnReleaseSaveEnd]]) {
+    const fake = await device({}, {
+      onWrite(logical, f) {
+        if (logical[1] !== 0xc9) return undefined;
+        f.bankTokens[0] = new DataView(logical.buffer).getUint32(3, true);
+        return replies(f);
+      },
+    });
+    const c = await save(fake, { kind: 'mag', bank: 0 }, { m1: unhex(bases.magBank) });
+    assert.equal(c.outcome, 'unconfirmed');
+    assert.match(c.problems.join(' '), /unrecognized input report/);
+    assert.equal(fake.log.writes.length, 1);
+  }
+  const driver = await device({}, { onWrite: (logical, f) => logical[1] === 0xf2 ? [f.saveEnd(), fnReleaseSaveEnd] : undefined });
+  const d = await save(driver, { kind: 'driver' }, driverBase());
+  assert.equal(d.outcome, 'unconfirmed');
+  assert.equal(driver.log.writes.length, 1);
+});

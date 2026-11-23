@@ -229,7 +229,7 @@ function LiveProfiles({ snapshot, reading }: { snapshot: Snapshot | null; readin
 
 const capabilityRows = [
   ['Every write', 'fresh complete preimage must equal the shown image; one frame; complete readback must equal the exact expected image, other read images unchanged; otherwise unconfirmed (no retry, no rollback)'],
-  ['Persistence', 'writes are RAM only (lost on reconnect or power cycle) until the matching save; AirRate and Combo slots save themselves'],
+  ['Persistence', 'writes are RAM only (lost on reconnect or power cycle) until the matching save; AirRate and Combo slots save themselves; any Fn release on the keyboard also saves device settings and lighting'],
   ['Read M1/M2/M3 matrix', 'verified here'],
   ['Magnetic records', 'all seven raw fields of any record in M1, M2 or M3, active or not; verified against all three banks and DEV_INIT; save per bank'],
   ['Magnetic bank activation', 'any bank; one-field DEV write verified against DEV_INIT and all three banks'],
@@ -532,7 +532,7 @@ export function LiveSnapshot({
         <p className="muted">Close MMPanel before reading or editing. The live snapshot and per-key editor are separate from the demo draft.</p>
         <p className="muted">On this SU68, browser M1 reads matched a native read. AP and RT threshold edits, physical actuation change, and restoration were verified by readback and by pressing the physical key.</p>
         <p className="muted">Immediate readback does not confirm persistence. A verified M1 RT Head edit was lost after USB reconnect. Reread the bank after reconnecting.</p>
-        <p className="muted">Every write is applied in RAM only and is lost on reconnect or power cycle until you use the matching button under "Save to keyboard".</p>
+        <p className="muted">Every write is applied in RAM only and is lost on reconnect or power cycle until you use the matching button under "Save to keyboard". Exception: pressing Fn on the keyboard saves device settings and lighting (not magnetic or Programming edits).</p>
         <label className="field"><span>Magnetic bank</span>
           <select value={bank} disabled={status === 'reading'} onChange={event => setBank(Number(event.currentTarget.value) as 1 | 2 | 3)}>
             <option value={1}>M1</option>

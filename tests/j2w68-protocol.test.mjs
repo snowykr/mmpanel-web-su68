@@ -186,6 +186,12 @@ test('rejects page fragments, version replies and malformed status frames', () =
     '00c100c90000000000000000000eff0000000000', // stray byte
     '01c900000000000000000000ff00000000000000', // nonzero head
     '00c300000000000000000000ff00000000000000', // unknown id
+    // Unsolicited SAVE_END after a Fn release (claude-phys-settings, claude-fn-save-stage, claude-fn-save-idle
+    // 2026-11-23): ff also at bytes 12 and 16, a shape no host-triggered SAVE_END had. It must not pass as the
+    // answer to a Studio save, so it stays unclassified and makes a transaction unconfirmed.
+    '00fe00000000000000000000ff000000ff00ff00',
+    '00fe000000c100c900000000ff000000ff00ff00',
+    '00fe0000000000000000e200ff000000ff00ff00',
   ]) assert.equal(classifyJ2w68Status(unhex(text)), null, text);
   assert.equal(classifyJ2w68Status([0, 0xfe]), null);
 });
