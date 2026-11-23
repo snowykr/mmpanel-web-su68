@@ -33,8 +33,9 @@
 //
 // The keyboard keeps a saved copy of every table, updated by the save commands
 // (KEY/MAG/ME CRC, 08 f2 and a Fn release, the self-saving CBK and G24_SET). A
-// DEV frame whose fps_enhance differs from the current value reboots it as
-// measured (claude-y-fps-20261123t074257z): no reply, DEV saved from the frame,
+// DEV frame whose fps_enhance or pfm_mode (0/1) differs from the current value
+// reboots it as measured (claude-y-fps-20261123t074257z,
+// claude-y-pfm-20261123t171153z): no reply, DEV saved from the frame,
 // the device leaves `api.hid` after rebootDisconnectMs (181), every page returns
 // to its saved copy, and a new device object connects after rebootReconnectMs
 // (1690). rebootNoDisconnect / rebootNoReconnect suppress those steps,
@@ -523,7 +524,9 @@ export function createFakeSu68(init = {}, options = {}) {
       return [status([1, 0xc9 + dev()[11]], [12, 0xff])];
     }
     if (command === 0x02) {
-      if (logical[14] !== dev()[12]) { reboot(logical); return []; }
+      // pfm_mode 2 and 3 are never sent; the keyboard's response to 2 (USB drops after every boot) is not modelled.
+      if (logical[5] !== dev()[3] && logical[5] > 1) throw new Error(`Fake SU68 refuses pfm_mode ${logical[5]}`);
+      if (logical[14] !== dev()[12] || logical[5] !== dev()[3]) { reboot(logical); return []; }
       dev().set(logical.subarray(2, 15), 0);
       return [];
     }
@@ -568,7 +571,7 @@ export function createFakeSu68(init = {}, options = {}) {
   // keyboard sends its own SAVE_END (byte-identical to any other in this session).
   const fnRelease = () => { sticky = true; save(...driverSaved); emit(saveEnd(true)); };
 
-  // FPS Enhance: save DEV from the frame, leave the bus, reload every table as
+  // FPS Enhance or pfm_mode: save DEV from the frame, leave the bus, reload every table as
   // last saved, then come back as a new device object.
   function reboot(logical) {
     log.reboots++;

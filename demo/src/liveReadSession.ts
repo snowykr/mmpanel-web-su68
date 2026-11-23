@@ -2,9 +2,10 @@ import { readJ2w68Layer1MacroOnOpenHidDevice, readJ2w68M1OnOpenHidDevice, readJ2
 import { decodeJ2w68BankBytes, j2w68BankBytes, j2w68MagneticRecordBytes, j2w68PageCrcOpcodes } from '../../tools/decode_j2w68.ts';
 import type { J2w68Bank, J2w68Trace } from '../../tools/read_j2w68.ts';
 import {
-  J2W68_BANK_KEYS, j2w68BankKey, readJ2w68ImagesOnOpenHidDevice, runJ2w68FpsEnhanceOnOpenHidDevice, runJ2w68MagBatchOnOpenHidDevice, runJ2w68SaveOnOpenHidDevice, runJ2w68StepsOnOpenHidDevice, runJ2w68WriteOnOpenHidDevice, runJ2w68WritesOnOpenHidDevice, type J2w68ImageKey, type J2w68Images, type J2w68MagFields,
-  type J2w68FpsEnhanceResult, type J2w68RunResult, type J2w68RunStep, type J2w68SaveRequest, type J2w68SaveResult, type J2w68Scene, type J2w68WriteRequest, type J2w68WriteResult,
+  J2W68_BANK_KEYS, j2w68BankKey, readJ2w68ImagesOnOpenHidDevice, runJ2w68DevRebootOnOpenHidDevice, runJ2w68MagBatchOnOpenHidDevice, runJ2w68SaveOnOpenHidDevice, runJ2w68StepsOnOpenHidDevice, runJ2w68WriteOnOpenHidDevice, runJ2w68WritesOnOpenHidDevice, type J2w68ImageKey, type J2w68Images, type J2w68MagFields,
+  type J2w68DevRebootResult, type J2w68FpsEnhanceResult, type J2w68RunResult, type J2w68RunStep, type J2w68SaveRequest, type J2w68SaveResult, type J2w68Scene, type J2w68WriteRequest, type J2w68WriteResult,
 } from '../../tools/j2w68_transaction.ts';
+import type { J2w68RebootDevField } from '../../tools/j2w68_frames.ts';
 import { isSu68SettingsDevice, requestSu68Device, type HidChooser, type HidDeviceMetadata } from './hidIdentity.ts';
 import { su68Matrix } from './su68Matrix.ts';
 
@@ -26,7 +27,7 @@ export type LiveScene = J2w68Scene;
 export type LivePage = Awaited<ReturnType<typeof readJ2w68PageOnOpenHidDevice>>;
 export type {
   J2w68WriteRequest, J2w68WriteResult, J2w68SaveRequest, J2w68SaveResult, J2w68ImageKey, J2w68Images, J2w68FpsEnhanceResult,
-  J2w68RunStep, J2w68RunResult,
+  J2w68DevRebootResult, J2w68RebootDevField, J2w68RunStep, J2w68RunResult,
 };
 
 type OpenDevice = Parameters<typeof readJ2w68M1OnOpenHidDevice>[0];
@@ -598,16 +599,25 @@ async function findReturningSu68(hid: LiveHid, old: LiveHidDevice, signal: Abort
   }
 }
 
-// FPS Enhance: one DEV frame that saves DEV_INIT and reboots the keyboard. The
-// disconnect that follows the frame is expected; `onSent` runs right before the
-// frame so the caller can treat it so. The returning keyboard is opened, checked
-// (firmware, DEV_INIT) and closed again; the result's `after` is bound to it.
-export async function setOwnedSu68FpsEnhance(
-  hid: LiveHid, signal: AbortSignal, value: 0 | 1, base: Uint8Array, bound: object,
-  { trace, onSent, disconnectTimeoutMs, reconnectTimeoutMs }: {
-    trace?: J2w68Trace; onSent?: () => void; disconnectTimeoutMs?: number; reconnectTimeoutMs?: number;
-  } = {},
+type RebootSessionOptions = {
+  trace?: J2w68Trace; onSent?: () => void; disconnectTimeoutMs?: number; reconnectTimeoutMs?: number;
+};
+
+// FPS Enhance or the performance mode (pfm_mode 0/1 only): one DEV frame that
+// saves DEV_INIT and reboots the keyboard. The disconnect that follows the frame
+// is expected; `onSent` runs right before the frame so the caller can treat it
+// so. The returning keyboard is opened, checked (firmware, DEV_INIT) and closed
+// again; the result's `after` is bound to it.
+export function setOwnedSu68FpsEnhance(
+  hid: LiveHid, signal: AbortSignal, value: 0 | 1, base: Uint8Array, bound: object, options: RebootSessionOptions = {},
 ): Promise<J2w68FpsEnhanceResult> {
+  return setOwnedSu68DevReboot(hid, signal, 'fpsEnhance', value, base, bound, options);
+}
+
+export async function setOwnedSu68DevReboot(
+  hid: LiveHid, signal: AbortSignal, field: J2w68RebootDevField, value: 0 | 1, base: Uint8Array, bound: object,
+  { trace, onSent, disconnectTimeoutMs, reconnectTimeoutMs }: RebootSessionOptions = {},
+): Promise<J2w68DevRebootResult> {
   signal.throwIfAborted();
   const device = boundDevice(bound);
   if (ownedDevices.has(device)) throw new Error('A SU68 session is still in flight on this device.');
@@ -630,7 +640,7 @@ export async function setOwnedSu68FpsEnhance(
   hid.addEventListener('disconnect', onDisconnect);
   try {
     await untilAborted(device.open(), session);
-    const result = await runJ2w68FpsEnhanceOnOpenHidDevice(device, value, base, {
+    const result = await runJ2w68DevRebootOnOpenHidDevice(device, field, value, base, {
       sent() { sent = true; onSent?.(); },
       waitForDisconnect: (wait, timeoutMs) => left ? Promise.resolve(true) : new Promise<boolean>((resolve, reject) => {
         const timer = setTimeout(() => finish(false), timeoutMs);

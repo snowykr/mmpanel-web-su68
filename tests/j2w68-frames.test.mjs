@@ -144,10 +144,34 @@ test('DEV sends 13 dev_cfg_t bytes, reports changed fields and gates fps_enhance
   assert.deepEqual([reboot.changed, reboot.reboots], [['fpsEnhance'], true]);
 });
 
-test('DEV refuses dev_mode, trans_mode, pfm_mode and the untransmitted byte, and validates ranges', () => {
+test('DEV gates pfm_mode 0/1 as a reboot and refuses pfm_mode 2 and 3 even when acknowledged', () => {
+  // claude-y-pfm-20261123t171153z: pfm_mode 1 -> 0 rebooted like FPS Enhance; 2 made USB drop after every boot.
+  const preimage = unhex(devOriginal);
+  const beast = Uint8Array.from(preimage);
+  beast[3] = 0;
+  assert.throws(() => encodeJ2w68DevConfig(beast, preimage), J2w68RebootRequiredError);
+  const reboot = encodeJ2w68DevConfig(beast, preimage, { acknowledgeReboot: true });
+  assert.equal(logical(reboot), '0802050000000100010a01370000010000000000');
+  assert.deepEqual([reboot.changed, reboot.reboots], [['pfmMode'], true]);
+  assert.equal(encodeJ2w68DevConfig(preimage, beast, { acknowledgeReboot: true }).reboots, true, 'Beast back to Eye');
+  for (const value of [2, 3, 4, 0xff]) {
+    const image = Uint8Array.from(preimage);
+    image[3] = value;
+    assert.throws(() => encodeJ2w68DevConfig(image, preimage, { acknowledgeReboot: true }), RangeError, `pfm_mode ${value}`);
+  }
+  const balance = Uint8Array.from(preimage);
+  balance[3] = 2;
+  assert.throws(() => encodeJ2w68DevConfig(balance, preimage, { acknowledgeReboot: true }), /drop off USB/);
+  // A keyboard already reporting another value keeps it in unrelated frames (the byte is not changed).
+  const win = Uint8Array.from(balance);
+  win[5] = 1;
+  assert.equal(encodeJ2w68DevConfig(win, balance).reboots, false);
+});
+
+test('DEV refuses dev_mode, trans_mode and the untransmitted byte, and validates ranges', () => {
   const preimage = unhex(devOriginal);
   const variant = (offset, value) => { const image = Uint8Array.from(preimage); image[offset] = value; return image; };
-  for (const offset of [0, 1, 3, 13]) assert.throws(() => encodeJ2w68DevConfig(variant(offset, preimage[offset] ^ 1), preimage), RangeError);
+  for (const offset of [0, 1, 13]) assert.throws(() => encodeJ2w68DevConfig(variant(offset, preimage[offset] ^ 1), preimage), RangeError);
   assert.throws(() => encodeJ2w68DevConfig(variant(2, 3), preimage), RangeError, 'key_layer 3');
   assert.throws(() => encodeJ2w68DevConfig(variant(11, 3), preimage), RangeError, 'mag_cfg_layer 3');
   assert.throws(() => encodeJ2w68DevConfig(variant(5, 2), preimage), RangeError, 'is_win_lock is a flag');

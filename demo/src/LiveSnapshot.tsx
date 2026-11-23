@@ -69,8 +69,8 @@ type LiveSnapshotProps = {
   selfSavedUnknown?: LiveWritesProps['selfSavedUnknown'];
   onWriteCounterStrafe?: LiveWritesProps['onWriteCounterStrafe'];
   onWriteBatch?: LiveWritesProps['onWriteBatch'];
-  onSetFpsEnhance?: LiveWritesProps['onSetFpsEnhance'];
-  fpsEnhanceConfirmation?: LiveWritesProps['fpsEnhanceConfirmation'];
+  onSetRebootSetting?: LiveWritesProps['onSetRebootSetting'];
+  rebootConfirmation?: LiveWritesProps['rebootConfirmation'];
   // Planned runs: profile apply, full-device backup and restore, cleaning stale macro words.
   progress?: RunProgress;
   fullFirmware?: string | null;
@@ -312,13 +312,14 @@ const capabilityRows = [
   ['Per-key lighting', 'MixTop (resting per-key layer): static colour, breathing colour, off, reset to the default record, and the mode-only frames mode 0, gradient (3) and mode 4 (verified on the real keyboard, light output not observed); MixEnter (press effect): effect mode 1–5, custom colour, locked (stock "disable") flag, key reset, and the unify header with its reset (verified on the real keyboard; effect not observed); one key or a checked-key batch; verified against the complete page 0x07 or 0x08; MixTop saved with device settings and lighting, MixEnter with Save MixEnter; every single-key action, the checked-key batch and both saves verified on the real keyboard (operator-observed effects except MixEnter CUSTOM and the locked flag)'],
   ['Device settings', 'Windows-key lock, wireless sleep, sleep delays, fast sleep, Fn/Alt swap, Combo flag; raw values; each written and undone on the real keyboard; Win lock suppresses the Win key, Fn/Alt swap showed no effect on a wired Windows host, other effects and delay units unverified'],
   ['FPS Enhance', 'separate confirmed action: one DEV frame that saves DEV_INIT and reboots the keyboard (every other unsaved edit is lost); verified by reading DEV_INIT after the keyboard returns; physical effect unmeasured; off and on verified on the real keyboard'],
+  ['Performance mode', 'separate confirmed action like FPS Enhance: Beast (pfm_mode 0) or Eye (1) only, one DEV frame that saves DEV_INIT and reboots the keyboard, verified by reading DEV_INIT after it returns; Balance (2) is never sent because it made the wired SU68 drop off USB after every boot, Energy (3) is untested and never sent; physical effect unmeasured; the reboot to Beast was measured with a native harness, the Studio control runs on the simulated keyboard only'],
   ['2.4 GHz AirRate', 'raw 1–4 (all four verified on the real keyboard; 2 and 3 are stored as sent); self-saving; the SU68 is wired-only, so no value has an expected effect'],
   ['Profile apply', 'writes a saved single-bank profile to M1, M2 or M3: one verified type-1 write per differing record, stops at the first unconfirmed, optional Save Mx; verified on the real keyboard'],
   ['Full-device backup and restore', 'backup of all 14 images, tokens, firmware and known macro steps; restore planned from a fresh full read with only the verified writes above, every unrestorable item listed, optional saves per table; verified on the real keyboard, also with lock, mouse, rapid-fire, DKS mouse, disabled Combo and unify-header records'],
   ['Macros', 'set, edit and clear a macro (1–300 balanced key or mouse-button steps; keys are stock keys, not Fn) on the active layer; repeat while held and press-and-hold may both be on; the page is verified, the steps only after "Save Programming layer" reads them back; macros up to 40 steps, mouse steps and both playback flags verified on the real keyboard (layers 1–3; a 40-step Set takes about 12 s), longer macros on the simulated keyboard only (300 steps measured natively)'],
   ['Combo slots', 'set trigger keys (2–5), command keys (1–5) and reset of slots 1–10, enable/disable a slot (is_actived) and clear all slots; each write saves itself; set and reset verified on the real keyboard (slots 1 and 10), enable/disable and clear all verified on the real keyboard too (a disabled slot is never reset or cleared)'],
   ['Macro descriptors', 'read-only listing'],
-  ['dev/transport/performance modes, Fn as a macro or Combo key', 'no device controls in this build (Fn has no HID code and its release saves the 08 f2 group)'],
+  ['dev/transport modes, Balance and Energy performance modes, Fn as a macro or Combo key', 'no device controls in this build (Fn has no HID code and its release saves the 08 f2 group)'],
   ['Firmware update, bootloader, factory reset, calibration, lag test, apply-to-all', 'excluded by the safety gates'],
 ] as const;
 
@@ -587,7 +588,7 @@ export function LiveSnapshot({
   status, error, snapshot, batch, restorePosition, bank, setBank, firmware, pageCrcs, page, trace,
   onRead, onActivateMagneticBank, onReadInfo, onReadPageCrcs, onReadPage, onReadLayer1Macro, onDisconnect, onApply,
   onApplyMagneticBatch, onRestore, canRestore, onResetMagnetic, scene = null, writeNote = null, unsaved = [], macroSteps = {}, selfSavedUnknown = [], onReadScene, onWrite, onSave, onWriteCounterStrafe,
-  onWriteBatch, onSetFpsEnhance, fpsEnhanceConfirmation, progress = null, fullFirmware = null, onReadAll, backupFile, onRunPlan,
+  onWriteBatch, onSetRebootSetting, rebootConfirmation, progress = null, fullFirmware = null, onReadAll, backupFile, onRunPlan,
   sessionMacroSteps = [],
 }: LiveSnapshotProps) {
   const titleId = useId();
@@ -603,8 +604,8 @@ export function LiveSnapshot({
     error: '',
   }[status];
   const errorText = error || (status === 'error' ? 'The device operation failed.' : '');
-  const writes = onReadScene && onWrite && onSave && onWriteCounterStrafe && onWriteBatch && onSetFpsEnhance && fpsEnhanceConfirmation && onRunPlan
-    ? { onReadScene, onWrite, onSave, onWriteCounterStrafe, onWriteBatch, onSetFpsEnhance, fpsEnhanceConfirmation, onRunPlan } : null;
+  const writes = onReadScene && onWrite && onSave && onWriteCounterStrafe && onWriteBatch && onSetRebootSetting && rebootConfirmation && onRunPlan
+    ? { onReadScene, onWrite, onSave, onWriteCounterStrafe, onWriteBatch, onSetRebootSetting, rebootConfirmation, onRunPlan } : null;
 
   return (
     <section className="surface" aria-labelledby={titleId}>

@@ -741,7 +741,7 @@ function planG24(sim: Simulation, target: Uint8Array, out: NotRestored[]) {
 const devReasons: Partial<Record<typeof J2W68_DEV_CFG_FIELDS[number], string>> = {
   devMode: 'dev_mode changes are refused (not part of the measured write set)',
   transMode: 'trans_mode changes are refused (the stock UI warns that it changes sleep behaviour)',
-  pfmMode: 'pfm_mode changes are refused (the stock UI warns that it reboots the keyboard)',
+  pfmMode: 'The performance mode is a separate action that saves DEV_INIT and reboots the keyboard (Beast or Eye only; Balance and Energy are never sent), discarding every unsaved edit including this restore; set it on its own after the restore is saved',
   fpsEnhance: 'FPS Enhance is a separate action that saves DEV_INIT and reboots the keyboard, discarding every unsaved edit including this restore; set it on its own after the restore is saved',
   reserved: 'DEV_INIT byte 13 is not transmitted',
 };

@@ -2,13 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   activateOwnedSu68MagneticBank, applyOwnedSu68Edit, applyOwnedSu68MagneticBatch, resetOwnedSu68MagneticRecord, readOwnedSu68Info,
   readOwnedSu68Layer1Macro, readOwnedSu68Page, readOwnedSu68PageCrcs, readOwnedSu68Scene, readOwnedSu68Session,
-  runOwnedSu68Steps, saveOwnedSu68, setOwnedSu68FpsEnhance, Su68BatchEditError, writeOwnedSu68, writeOwnedSu68Steps,
+  runOwnedSu68Steps, saveOwnedSu68, setOwnedSu68DevReboot, Su68BatchEditError, writeOwnedSu68, writeOwnedSu68Steps,
   type J2w68ImageKey, type J2w68SaveRequest, type J2w68WriteRequest, type LiveHid, type LiveScene, type MagneticRecord, type Su68BatchChange,
 } from './liveReadSession';
 import {
-  adoptScene, adoptSnapshot, afterBatch, afterRun, saveReads, afterBatchFailure, afterFailure, afterFpsEnhance, afterMagneticEdit, afterSave, afterWrite, afterWriteBatch,
+  adoptScene, adoptSnapshot, afterBatch, afterRun, saveReads, afterBatchFailure, afterFailure, afterDevReboot, afterMagneticEdit, afterSave, afterWrite, afterWriteBatch,
   disconnectedNote, driverRamOnlyNote, emptyLiveState, forgetMacroSteps, hidDisconnected, isPreSendFailure, knownMacroSteps, ramOnlyNote, saveBase, savedFamilyOf, sessionDisconnected,
-  fpsEnhanceConfirmation, rebootedState, unsavedFamilyOf, writeBase, type InFlightTask, type LiveNote, type LiveState, type WriteBatchStep,
+  rebootConfirmation, rebootSettingLabel, rebootedState, unsavedFamilyOf, writeBase, type InFlightTask, type LiveNote, type LiveState, type WriteBatchStep,
 } from './liveState';
 import { lightPageSelector, readCounterStrakeMode, readProgrammingBindings } from '../../tools/encode_j2w68_remap';
 import { j2w68ComboPageSelector, readJ2w68ComboBaseline, readJ2w68DeviceConfig, readJ2w68MacroDescriptor } from '../../tools/decode_j2w68';
@@ -17,7 +17,7 @@ import { isSameLiveDevice } from './liveReadSession';
 import { afterCounterStrafe, planCounterStrafe, runCounterStrafe, type CounterStrafeOutcome } from './liveCounterStrafe';
 import { buildDeviceBackup, deviceBackupKeys, missingBackupImages } from './deviceBackup';
 import type { RestorePlan } from './restorePlan';
-import type { J2w68CounterStrafeMode } from '../../tools/j2w68_frames';
+import type { J2w68CounterStrafeMode, J2w68RebootDevField } from '../../tools/j2w68_frames';
 import type { J2w68Bank } from '../../tools/read_j2w68';
 
 export { ramOnlyNote };
@@ -74,8 +74,9 @@ export function useLiveRead() {
   const active = useRef<AbortController | null>(null);
   // The write or save in progress, so the UI Disconnect can list it as "outcome unknown".
   const inFlight = useRef<InFlightTask | null>(null);
-  // Set once the FPS Enhance frame is sent: the disconnect that follows is the expected reboot.
-  const expectingReboot = useRef(false);
+  // Set to the task label once a reboot frame (FPS Enhance, performance mode) is
+  // sent: the disconnect that follows is the expected reboot.
+  const expectingReboot = useRef<string | null>(null);
   const mounted = useRef(true);
   // Every transition goes through the pure module; the ref lets a task read the
   // state it started from without waiting for a render.
@@ -100,11 +101,12 @@ export function useLiveRead() {
     // A disconnect discards the keyboard's RAM edits: drop the images, the
     // snapshot, the restore handle and the unsaved list of that device.
     const onDisconnect = (event: Event) => {
-      if (expectingReboot.current && hidDisconnected(liveRef.current, event) !== liveRef.current) {
-        // Like a restart, without dropping the FPS Enhance task that caused it.
-        expectingReboot.current = false;
+      const rebooting = expectingReboot.current;
+      if (rebooting && hidDisconnected(liveRef.current, event) !== liveRef.current) {
+        // Like a restart, without dropping the reboot task that caused it.
+        expectingReboot.current = null;
         setLive(rebootedState);
-        setWriteNote({ tone: 'status', text: 'FPS Enhance: the keyboard left the bus as expected and is rebooting; waiting up to 10 s for it to return…' });
+        setWriteNote({ tone: 'status', text: `${rebooting}: the keyboard left the bus as expected and is rebooting; waiting up to 10 s for it to return…` });
         return;
       }
       const before = liveRef.current;
@@ -304,21 +306,22 @@ export function useLiveRead() {
     );
   }
 
-  // FPS Enhance: one DEV frame that saves DEV_INIT and reboots the keyboard. The
-  // caller has shown fpsEnhanceConfirmation() and the user confirmed it.
-  function setFpsEnhance(value: 0 | 1) {
+  // FPS Enhance or the performance mode (Beast/Eye): one DEV frame that saves
+  // DEV_INIT and reboots the keyboard. The caller has shown rebootConfirmation()
+  // and the user confirmed it.
+  function setRebootSetting(field: J2w68RebootDevField, value: 0 | 1) {
     const owner = bound();
     const base = liveRef.current.scene?.images.dev;
-    if (!owner || !base) { setError('Read device settings before changing FPS Enhance. No settings frame was sent.'); return; }
+    const label = rebootSettingLabel(field, value);
+    if (!owner || !base) { setError(`Read device settings before setting ${label}. No settings frame was sent.`); return; }
     setWriteNote(null);
-    const label = `FPS Enhance ${value}`;
     return task(
-      (hid, signal) => setOwnedSu68FpsEnhance(hid, signal, value, base, owner, {
-        trace: record, onSent: () => { expectingReboot.current = true; },
-      }).finally(() => { expectingReboot.current = false; }),
+      (hid, signal) => setOwnedSu68DevReboot(hid, signal, field, value, base, owner, {
+        trace: record, onSent: () => { expectingReboot.current = label; },
+      }).finally(() => { expectingReboot.current = null; }),
       result => {
         let note: LiveNote | undefined;
-        setLive(state => { const next = afterFpsEnhance(state, result, value); note = next.note; return next.state; });
+        setLive(state => { const next = afterDevReboot(state, result, value); note = next.note; return next.state; });
         setWriteNote(note ?? null);
       },
       failure => {
@@ -529,7 +532,7 @@ export function useLiveRead() {
     restorePosition: canRestore && previous ? { row: previous.record.row, column: previous.record.column } : null,
     onRead: read, onActivateMagneticBank: activateMagneticBank, onReadInfo: readInfo, onReadPageCrcs: readPageCrcs,
     onReadPage: readPage, onReadLayer1Macro: () => readPage(0x02, true), onReadScene: readScene, onWrite: write,
-    onSave: save, onWriteBatch: writeBatch, onSetFpsEnhance: setFpsEnhance, fpsEnhanceConfirmation: (value: 0 | 1) => fpsEnhanceConfirmation(live, value), onWriteCounterStrafe: writeCounterStrafe, onDisconnect: disconnect, onApply, onResetMagnetic: resetMagnetic, onRestore, canRestore,
+    onSave: save, onWriteBatch: writeBatch, onSetRebootSetting: setRebootSetting, rebootConfirmation: (field: J2w68RebootDevField, value: 0 | 1) => rebootConfirmation(live, field, value), onWriteCounterStrafe: writeCounterStrafe, onDisconnect: disconnect, onApply, onResetMagnetic: resetMagnetic, onRestore, canRestore,
     onApplyMagneticBatch: applyMagneticBatch };
 }
 

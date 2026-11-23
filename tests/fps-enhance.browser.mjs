@@ -15,10 +15,17 @@ import { createFakeSu68 } from './fixtures/fake-su68-hid.mjs';
 //          unsaved list and show fps_enhance 0; then set it back on.
 // lost:    the keyboard never returns; Studio must report "not confirmed" after
 //          one frame and show nothing from the old keyboard.
+// performance (verifyPerformanceMode): the same reboot flow for pfm_mode; set
+//          Beast (0), check the confirmation and the note, then Eye (1) again.
+//          Balance (2) and Energy (3) have no button.
 export async function verifyFpsEnhance(page, url) {
   const applied = await run(page, url, 'applied');
   const lost = await run(page, url, 'lost');
   return { applied, lost };
+}
+
+export async function verifyPerformanceMode(page, url) {
+  return run(page, url, 'performance');
 }
 
 async function run(page, url, scenario) {
@@ -65,6 +72,25 @@ async function run(page, url, scenario) {
       await click('Set static colour');
       await note('MixTop static colour on E (row 1, column 3): verified by complete readback');
       await click('Read device settings');
+      if (scenario === 'performance') {
+        await note('Performance mode (pfm_mode, DEV_INIT byte 3): Eye (1).');
+        const labels = [...document.querySelectorAll('button')].map(el => el.textContent.trim());
+        if (labels.some(text => /Balance|Energy/.test(text))) throw Error(`A Balance or Energy button is offered: ${labels}`);
+        await click('Set performance mode to Beast (0) (reboots the keyboard)');
+        notes.push(await note('Setting Performance mode to Beast (0) sends one DEV frame'));
+        const lost = [...document.querySelectorAll('ul[aria-label="Unsaved edits the reboot discards"] li')].map(li => li.textContent);
+        if (!lost.some(text => text.includes('MixTop static colour on E'))) throw Error(`Confirmation does not list the unsaved edit: ${lost}`);
+        await click('Reboot and save DEV_INIT');
+        notes.push(await note('Performance mode Beast (0): the keyboard saved DEV_INIT and rebooted'));
+        await poll('unsaved list cleared', () => unsaved().includes('No verified RAM-only change is recorded'));
+        await note('Performance mode (pfm_mode, DEV_INIT byte 3): Beast (0).');
+        await click('Set performance mode to Eye (1) (reboots the keyboard)');
+        await click('Reboot and save DEV_INIT');
+        notes.push(await note('Performance mode Eye (1): the keyboard saved DEV_INIT and rebooted'));
+        await note('Performance mode (pfm_mode, DEV_INIT byte 3): Eye (1).');
+        return { scenario, notes, lost, writes: [...fake.log.writes], reboots: fake.log.reboots,
+          opened: fake.device.opened, viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
+      }
       await note('FPS Enhance (fps_enhance, DEV_INIT byte 12): 1.');
       await click('Set FPS Enhance off (reboots the keyboard)');
       notes.push(await note('Setting FPS Enhance to 0 sends one DEV frame'));
@@ -92,6 +118,14 @@ async function run(page, url, scenario) {
     assert.ok(result.width <= 1280, `no horizontal scroll (${result.width})`);
     assert.equal(result.opened, false);
     assert.equal(result.writes[0], '08080103010101ffff0000000000000000000000');
+    if (scenario === 'performance') {
+      assert.deepEqual(result.writes.slice(1), [
+        '0802050000000100010a01370000010000000000', // DEV as shown, pfm_mode 0 (Beast)
+        '0802050000010100010a01370000010000000000', // pfm_mode 1 (Eye)
+      ]);
+      assert.equal(result.reboots, 2);
+      return result;
+    }
     assert.equal(result.writes[1], '0802050000010100010a01370000000000000000', 'DEV as shown, fps_enhance 0');
     if (scenario === 'lost') {
       assert.equal(result.writes.length, 2, 'the reboot frame was not resent');

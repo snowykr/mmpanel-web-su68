@@ -351,19 +351,33 @@ export function encodeJ2w68DriverEnd() {
 
 // ---------------------------------------------------------------------------
 // DEV (`08 02`): bytes 2–14 are dev_cfg_t bytes 0–12; the unnamed byte 13 is
-// not sent. dev_mode, trans_mode and pfm_mode must equal the preimage. A
-// changed fps_enhance makes the keyboard save DEV, drop off USB ~180 ms later
-// and re-enumerate, so it is refused unless `acknowledgeReboot` is set, and
-// the result always reports `reboots`.
+// not sent. dev_mode and trans_mode must equal the preimage. A changed
+// fps_enhance or pfm_mode makes the keyboard save DEV, drop off USB ~180 ms
+// later and re-enumerate (claude-y-fps-20261123t074257z,
+// claude-y-pfm-20261123t171153z), so either is refused unless
+// `acknowledgeReboot` is set, and the result always reports `reboots`.
+// pfm_mode may change only to 0 (Beast) or 1 (Eye): 2 (Balance) made the wired
+// SU68 drop off USB again after every boot until the original DEV image was
+// sent in a brief enumeration window, and 3 (Energy) was never tried.
 
-const frozenDevFields: readonly J2w68DevCfgField[] = ['devMode', 'transMode', 'pfmMode'];
+const frozenDevFields: readonly J2w68DevCfgField[] = ['devMode', 'transMode'];
+export const J2W68_REBOOT_DEV_FIELDS = ['fpsEnhance', 'pfmMode'] as const satisfies readonly J2w68DevCfgField[];
+export type J2w68RebootDevField = typeof J2W68_REBOOT_DEV_FIELDS[number];
 const devFlagFields: readonly J2w68DevCfgField[] = [
   'cbkActived', 'isWinLock', 'wirelessSleep', 'fastSleep', 'isFnAltSwap', 'fpsEnhance',
 ];
 
+// Why a pfm_mode value is never sent (null for the two offered values).
+export function j2w68PfmModeRefusal(value: number) {
+  if (value === 0 || value === 1) return null;
+  if (value === 2) return 'pfm_mode 2 (Balance) is never sent: on the wired SU68 it was saved in flash and made the keyboard drop off USB again after every boot (claude-y-pfm-20261123t171153z).';
+  if (value === 3) return 'pfm_mode 3 (Energy) is never sent: it was not tried after pfm_mode 2 made the wired SU68 drop off USB repeatedly.';
+  return `pfm_mode ${value} is not a stock performance mode.`;
+}
+
 export class J2w68RebootRequiredError extends Error {
   constructor() {
-    super('Changing fps_enhance reboots the keyboard; pass acknowledgeReboot to encode it.');
+    super('Changing fps_enhance or pfm_mode reboots the keyboard; pass acknowledgeReboot to encode it.');
     this.name = 'J2w68RebootRequiredError';
   }
 }
@@ -384,10 +398,14 @@ export function encodeJ2w68DevConfig(
   const frozen = changed.filter(name => frozenDevFields.includes(name));
   if (frozen.length) throw new RangeError(`Refusing to change ${frozen.join(', ')}`);
   if (changed.includes('reserved')) throw new RangeError('dev_cfg_t byte 13 is not transmitted and cannot change');
+  if (changed.includes('pfmMode')) {
+    const refusal = j2w68PfmModeRefusal(image[3]);
+    if (refusal) throw new RangeError(refusal);
+  }
   J2W68_DEV_CFG_FIELDS.forEach((name, i) => { if (devFlagFields.includes(name)) flag(name, image[i]); });
   layerIndex('key_layer', image[2]);
   layerIndex('mag_cfg_layer', image[11]);
-  const reboots = changed.includes('fpsEnhance');
+  const reboots = changed.some(name => (J2W68_REBOOT_DEV_FIELDS as readonly string[]).includes(name));
   if (reboots && !acknowledgeReboot) throw new J2w68RebootRequiredError();
   const logical = new Uint8Array(20);
   logical.set([J2W68_HEAD.MASTER_PROC, J2W68_MASTER_CMD.DEV]);

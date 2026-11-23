@@ -550,8 +550,8 @@ export function expectJ2w68MacroSequenceBlock(steps: readonly J2w68MacroStepValu
 
 // ---------------------------------------------------------------------------
 // DEV_INIT. Only one-field changes were measured (key_layer, mag_cfg_layer
-// and each of the seven settings fields); a changed fps_enhance reboots the
-// keyboard instead of producing a RAM after-image.
+// and each of the seven settings fields); a changed fps_enhance or pfm_mode
+// reboots the keyboard instead of producing a RAM after-image.
 
 export function expectJ2w68DevInitAfter(devInit: Uint8Array, frame: J2w68Frame) {
   requireImage(devInit, J2W68_IMAGE_BYTES.DEV_INIT, 'DEV_INIT');
@@ -559,9 +559,11 @@ export function expectJ2w68DevInitAfter(devInit: Uint8Array, frame: J2w68Frame) 
   const after = Uint8Array.from(devInit);
   after.set(logical.subarray(2, 15), 0);
   const changed = diffJ2w68Images(devInit, after).map(i => J2W68_DEV_CFG_FIELDS[i]);
-  const frozen: readonly J2w68DevCfgField[] = ['devMode', 'transMode', 'pfmMode'];
-  if (changed.some(name => frozen.includes(name))) throw new RangeError('dev_mode, trans_mode and pfm_mode changes are not supported');
-  if (changed.includes('fpsEnhance')) throw new RangeError('A changed fps_enhance reboots the keyboard; there is no RAM after-image');
+  const frozen: readonly J2w68DevCfgField[] = ['devMode', 'transMode'];
+  if (changed.some(name => frozen.includes(name))) throw new RangeError('dev_mode and trans_mode changes are not supported');
+  if (changed.includes('fpsEnhance') || changed.includes('pfmMode')) {
+    throw new RangeError('A changed fps_enhance or pfm_mode reboots the keyboard; there is no RAM after-image');
+  }
   if (changed.length > 1) throw new RangeError('Only one-field DEV changes were measured');
   return after;
 }

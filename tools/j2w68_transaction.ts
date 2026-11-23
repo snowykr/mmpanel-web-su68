@@ -58,9 +58,9 @@ import {
   encodeJ2w68KeyReset, encodeJ2w68KeySave,
   encodeJ2w68LightConfig, encodeJ2w68Macro, encodeJ2w68MagSave, encodeJ2w68MagSingleReset, encodeJ2w68MagSingleSet, encodeJ2w68MbEq, encodeJ2w68MbPreset,
   encodeJ2w68McMode, encodeJ2w68MixEnter, encodeJ2w68MixEnterReset, encodeJ2w68MixEnterSave, encodeJ2w68MixEnterUnify,
-  encodeJ2w68MixTop, isJ2w68MouseStep, j2w68FrameLogical,
+  encodeJ2w68MixTop, isJ2w68MouseStep, j2w68FrameLogical, j2w68PfmModeRefusal,
   J2W68_MB_MODE_ONLY, J2W68_MC_MODE_ONLY,
-  type J2w68ComboKey, type J2w68CounterStrafeMode, type J2w68Frame, type J2w68MacroStep, type J2w68MbPreset, type J2w68McMode,
+  type J2w68ComboKey, type J2w68CounterStrafeMode, type J2w68Frame, type J2w68RebootDevField, type J2w68MacroStep, type J2w68MbPreset, type J2w68McMode,
 } from './j2w68_frames.ts';
 import {
   expectJ2w68ComboAfter, expectJ2w68CounterStrafeAfter, expectJ2w68DevInitAfter, expectJ2w68G24After,
@@ -322,9 +322,9 @@ export const J2W68_MAG_FIELDS: readonly (keyof J2w68MagFields)[] = [
   'rtOn', 'rtHeadValue', 'rtDownValue', 'rtUpValue', 'fixDownValue', 'fixUpValue', 'fixDeadValue',
 ];
 
-// DEV fields Studio may change, one at a time. dev_mode, trans_mode and
-// pfm_mode are never offered; fps_enhance reboots the keyboard and is refused
-// here: it has its own action, runJ2w68FpsEnhanceOnOpenHidDevice below.
+// DEV fields Studio may change, one at a time. dev_mode and trans_mode are
+// never offered; fps_enhance and pfm_mode reboot the keyboard and are refused
+// here: they have their own action, runJ2w68DevRebootOnOpenHidDevice below.
 export const J2W68_DEV_WRITABLE_FIELDS = [
   'cbkActived', 'isWinLock', 'wirelessSleep', 'sleepDelay', 'fastSleep', 'fastSleepDelay', 'isFnAltSwap',
   'keyLayer', 'magCfgLayer',
@@ -1498,23 +1498,29 @@ async function checkSavedSteps(
 }
 
 // ---------------------------------------------------------------------------
-// FPS Enhance (DEV_INIT[12], frame byte 14): the self-saving reboot.
+// FPS Enhance (DEV_INIT[12], frame byte 14) and the performance mode
+// (pfm_mode, DEV_INIT[3], frame byte 5): the self-saving reboot.
 //
-// Measured (claude-c-settings, claude-d-persist*, claude-y-fps-20261123t074257z):
-// a plain `08 02` frame whose fps_enhance differs from the current value gets no
-// reply; the HID stream ends 178–192 ms later, the keyboard re-enumerates and can
-// be opened again after ~1.7 s. The frame's complete DEV image is saved (other DEV
-// fields in it too), and every other unsaved RAM edit is discarded as by a
-// restart. The physical effect of FPS Enhance is not measured.
+// Measured (claude-c-settings, claude-d-persist*, claude-y-fps-20261123t074257z,
+// claude-y-pfm-20261123t171153z): a plain `08 02` frame whose fps_enhance or
+// pfm_mode differs from the current value gets no reply; the HID stream ends
+// 178–192 ms later, the keyboard re-enumerates and can be opened again after
+// ~1.7 s. The frame's complete DEV image is saved (other DEV fields in it too),
+// and every other unsaved RAM edit is discarded as by a restart. Only pfm_mode
+// 0 (Beast) and 1 (Eye) are sent: 2 (Balance) made the wired SU68 drop off USB
+// again after every boot, and 3 (Energy) was not tried. The physical effects
+// of FPS Enhance and of the performance modes are not measured.
 //
 // The frame is the fresh DEV_INIT (which must equal the shown image) with only
-// byte 12 changed. It is sent once; the outcome is applied only when the
+// the one field changed. It is sent once; the outcome is applied only when the
 // keyboard leaves the bus, the same keyboard returns, passes the firmware gate,
 // and its DEV_INIT equals the sent image. Anything else is unconfirmed; nothing
 // is retried.
 
 export const J2W68_REBOOT_DISCONNECT_TIMEOUT_MS = 3000;
 export const J2W68_REBOOT_RECONNECT_TIMEOUT_MS = 10_000;
+
+const rebootFieldNames: Record<J2w68RebootDevField, string> = { fpsEnhance: 'fps_enhance', pfmMode: 'pfm_mode' };
 
 export type J2w68RebootHooks = {
   // Called right before the frame is sent (from then on a disconnect is expected).
@@ -1525,9 +1531,10 @@ export type J2w68RebootHooks = {
   reconnect(signal: AbortSignal, timeoutMs: number): Promise<J2w68HidDevice | null>;
 };
 
-export type J2w68FpsEnhanceResult = {
+export type J2w68DevRebootResult = {
+  field: J2w68RebootDevField;
   // applied: DEV saved and the keyboard rebooted, verified after the reconnect;
-  // unchanged: fps_enhance already holds the value (no frame, no reboot);
+  // unchanged: the field already holds the value (no frame, no reboot);
   // unconfirmed: no disconnect, no reconnect, a failed gate or read, or a DEV_INIT
   //   that differs from the sent image. Never retried.
   outcome: 'applied' | 'unchanged' | 'unconfirmed';
@@ -1541,36 +1548,55 @@ export type J2w68FpsEnhanceResult = {
   statuses: J2w68Status[];
   problems: string[];
 };
+export type J2w68FpsEnhanceResult = J2w68DevRebootResult;
 
-// The frame and the expected DEV_INIT: the preimage with only fps_enhance changed.
-export function planJ2w68FpsEnhance(dev: Uint8Array, value: number) {
+// Refuses a value Studio never sends, before any I/O.
+function checkRebootValue(field: J2w68RebootDevField, value: number) {
+  if (field === 'pfmMode') {
+    intIn('pfm_mode', value, 0, 255);
+    const refusal = j2w68PfmModeRefusal(value);
+    if (refusal) throw new RangeError(refusal);
+  } else if (field === 'fpsEnhance') {
+    intIn('fps_enhance', value, 0, 1);
+  } else {
+    throw new RangeError(`${String(field)} is not a reboot field`);
+  }
+}
+
+// The frame and the expected DEV_INIT: the preimage with only that field changed.
+export function planJ2w68DevReboot(dev: Uint8Array, field: J2w68RebootDevField, value: number) {
   if (!(dev instanceof Uint8Array) || dev.length !== J2W68_IMAGE_BYTES.DEV_INIT) throw new RangeError('A complete DEV_INIT is required');
-  const index = J2W68_DEV_CFG_FIELDS.indexOf('fpsEnhance');
-  intIn('fps_enhance', value, 0, 1);
-  if (dev[index] !== 0 && dev[index] !== 1) throw new RangeError('The keyboard reports an unmeasured fps_enhance value');
+  checkRebootValue(field, value);
+  const name = rebootFieldNames[field];
+  const index = J2W68_DEV_CFG_FIELDS.indexOf(field);
+  if (dev[index] !== 0 && dev[index] !== 1) throw new RangeError(`The keyboard reports an unmeasured ${name} value (${dev[index]})`);
   const expected = Uint8Array.from(dev);
   expected[index] = value;
   const frame = encodeJ2w68DevConfig(expected, dev, { acknowledgeReboot: true });
-  if (frame.changed.some(name => name !== 'fpsEnhance')) throw new RangeError('Only fps_enhance may differ in the reboot frame');
+  if (frame.changed.some(changed => changed !== field)) throw new RangeError(`Only ${name} may differ in the reboot frame`);
   return { frame, expected, changes: frame.changed.length > 0 };
 }
 
+export const planJ2w68FpsEnhance = (dev: Uint8Array, value: number) => planJ2w68DevReboot(dev, 'fpsEnhance', value);
+
 const reason = (failure: unknown) => failure instanceof Error ? failure.message : String(failure);
 
-export async function runJ2w68FpsEnhanceOnOpenHidDevice(
-  device: J2w68HidDevice, value: 0 | 1, base: Uint8Array, hooks: J2w68RebootHooks,
-  options: J2w68TransactionOptions & { disconnectTimeoutMs?: number; reconnectTimeoutMs?: number },
-): Promise<J2w68FpsEnhanceResult> {
+export type J2w68RebootOptions = J2w68TransactionOptions & { disconnectTimeoutMs?: number; reconnectTimeoutMs?: number };
+
+export async function runJ2w68DevRebootOnOpenHidDevice(
+  device: J2w68HidDevice, field: J2w68RebootDevField, value: number, base: Uint8Array, hooks: J2w68RebootHooks,
+  options: J2w68RebootOptions,
+): Promise<J2w68DevRebootResult> {
   const {
     signal, trace, disconnectTimeoutMs = J2W68_REBOOT_DISCONNECT_TIMEOUT_MS, reconnectTimeoutMs = J2W68_REBOOT_RECONNECT_TIMEOUT_MS,
   } = options;
-  intIn('fps_enhance', value, 0, 1);
+  checkRebootValue(field, value);
   const result = await withJ2w68HidChannel(device, signal, async channel => {
     const before = await preRead(channel, ['dev'], { signal, trace });
     assertBase(before, base, 'dev');
-    const { frame, expected, changes } = planJ2w68FpsEnhance(image(before, 'dev'), value);
-    const outcome: J2w68FpsEnhanceResult = {
-      outcome: 'unchanged', framesSent: 0, frame: j2w68FrameLogical(frame), expected, before, after: null,
+    const { frame, expected, changes } = planJ2w68DevReboot(image(before, 'dev'), field, value);
+    const outcome: J2w68DevRebootResult = {
+      field, outcome: 'unchanged', framesSent: 0, frame: j2w68FrameLogical(frame), expected, before, after: null,
       disconnected: false, reconnected: null, statuses: [], problems: [],
     };
     if (!changes) return outcome;
@@ -1636,6 +1662,12 @@ export async function runJ2w68FpsEnhanceOnOpenHidDevice(
   }
   if (result.problems.length === 0) result.outcome = 'applied';
   return result;
+}
+
+export function runJ2w68FpsEnhanceOnOpenHidDevice(
+  device: J2w68HidDevice, value: 0 | 1, base: Uint8Array, hooks: J2w68RebootHooks, options: J2w68RebootOptions,
+) {
+  return runJ2w68DevRebootOnOpenHidDevice(device, 'fpsEnhance', value, base, hooks, options);
 }
 
 // ---------------------------------------------------------------------------
