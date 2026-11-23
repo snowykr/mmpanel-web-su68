@@ -9,8 +9,9 @@ import {
 } from './liveReadSession.ts';
 import {
   J2W68_DRIVER_SAVE_KEYS, J2w68FirmwareError, J2w68StaleError, j2w68BankKey, j2w68ProgrammingKey, j2w68WriteTarget, type J2w68KnownMacroSteps,
-  type J2w68StepCheck,
+  type J2w68FpsEnhanceResult, type J2w68StepCheck,
 } from '../../tools/j2w68_transaction.ts';
+import { J2W68_DEV_CFG_FIELDS } from '../../tools/j2w68_protocol.ts';
 import type { J2w68MacroStep } from '../../tools/j2w68_frames.ts';
 
 export const disconnectedNote = 'The keyboard disconnected. Unsaved RAM edits on it are gone, except device settings and lighting saved by a Fn release; read it again.';
@@ -454,4 +455,52 @@ export function afterBatchFailure(state: LiveState, failure: unknown, label: str
     next = recordUnsaved(next, j2w68BankKey(bank - 1), `${label} (${stopped.applied.length} record(s), then stopped)`, stopped.baseline);
   }
   return afterFailure(next, failure, label, ['dev', 'm1', 'm2', 'm3']);
+}
+
+// ---------------------------------------------------------------------------
+// FPS Enhance: a DEV frame that saves DEV_INIT and reboots the keyboard
+// (claude-y-fps-20261123t074257z). Every other unsaved RAM edit is discarded.
+
+const fpsIndex = J2W68_DEV_CFG_FIELDS.indexOf('fpsEnhance');
+
+// What the confirmation must say before the frame is sent: the DEV_INIT that will
+// be saved (the shown image, only fps_enhance changed) and every unsaved entry of
+// this keyboard, all of which the reboot discards (DEV changes in the 08 f2 entry
+// are saved with DEV_INIT).
+export function fpsEnhanceConfirmation(state: LiveState, value: 0 | 1) {
+  const dev = state.scene?.images.dev;
+  const owner = state.snapshot ?? state.scene;
+  const ownList = owner && state.unsavedDevice && isSameLiveDevice(state.unsavedDevice, owner) ? state.unsaved : [];
+  const lost = ownList.map(entry => `${unsavedFamilyLabels[entry.family]}: ${entry.changes.join('; ')}`);
+  const unknown = owner && state.unsavedDevice && isSameLiveDevice(state.unsavedDevice, owner) ? state.selfSavedUnknown.map(entry => entry.text) : [];
+  const fields = dev ? J2W68_DEV_CFG_FIELDS.slice(0, 13).map((name, i) => i === fpsIndex ? `${name} ${dev[i]} → ${value}` : `${name} ${dev[i]}`).join(', ') : '';
+  const text = !dev ? 'Read device settings first.' : [
+    `Setting FPS Enhance to ${value} sends one DEV frame that makes the keyboard save its DEV_INIT and reboot.`,
+    `The DEV_INIT shown here is saved as it is, with only fps_enhance changed: ${fields}.`,
+    lost.length
+      ? `The reboot discards every unsaved RAM edit on this keyboard, including these ${lost.length} unsaved entr${lost.length === 1 ? 'y' : 'ies'} of this page session (device-setting changes among them are saved with DEV_INIT; lighting and MixTop changes are lost unless a Fn press already saved them):`
+      : 'The reboot discards every unsaved RAM edit on this keyboard. This page session lists none, but edits made before this page was loaded or by another tool are discarded too.',
+  ].join(' ');
+  return { text, lost, unknown, changes: dev ? dev[fpsIndex] !== value : false };
+}
+
+// The keyboard rebooted (an expected disconnect after the FPS Enhance frame):
+// like a restart, every image, the snapshot and the unsaved list are gone. The
+// generation is kept, so the FPS Enhance task itself still reports its outcome.
+export function rebootedState(state: LiveState): LiveState {
+  return { ...emptyLiveState, generation: state.generation };
+}
+
+export function afterFpsEnhance(state: LiveState, result: J2w68FpsEnhanceResult, value: 0 | 1): { state: LiveState; note: LiveNote } {
+  if (result.outcome === 'unchanged') {
+    return { state, note: { tone: 'status', text: `FPS Enhance is already ${value}; no settings frame was sent and the keyboard did not reboot.` } };
+  }
+  if (result.outcome === 'applied') {
+    const next = adoptScene(rebootedState(state), result.after!);
+    return { state: next, note: { tone: 'status', text: `FPS Enhance ${value}: the keyboard saved DEV_INIT and rebooted; after it reconnected, DEV_INIT read back exactly as sent (firmware ${result.after!.firmware}). Every other unsaved edit was discarded by the reboot; read the keyboard again before another write.` } };
+  }
+  if (result.disconnected) {
+    return { state: rebootedState(state), note: { tone: 'alert', text: `FPS Enhance ${value} was not confirmed. ${result.problems.join(' ')} The frame was sent once and the keyboard left the bus, so its unsaved RAM edits are gone. Nothing was retried; read the keyboard again.` } };
+  }
+  return { state: forget(state, ['dev']), note: { tone: 'alert', text: `FPS Enhance ${value} was not confirmed. ${result.problems.join(' ')} The frame was sent once; the keyboard may still reboot or may hold a changed DEV_INIT in RAM. Nothing was retried; read the keyboard again before another write.` } };
 }

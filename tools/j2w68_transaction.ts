@@ -319,7 +319,8 @@ export const J2W68_MAG_FIELDS: readonly (keyof J2w68MagFields)[] = [
 ];
 
 // DEV fields Studio may change, one at a time. dev_mode, trans_mode and
-// pfm_mode are never offered; fps_enhance reboots the keyboard and is refused.
+// pfm_mode are never offered; fps_enhance reboots the keyboard and is refused
+// here: it has its own action, runJ2w68FpsEnhanceOnOpenHidDevice below.
 export const J2W68_DEV_WRITABLE_FIELDS = [
   'cbkActived', 'isWinLock', 'wirelessSleep', 'sleepDelay', 'fastSleep', 'fastSleepDelay', 'isFnAltSwap',
   'keyLayer', 'magCfgLayer',
@@ -1287,6 +1288,147 @@ async function checkSavedSteps(
     result.problems.push(`The step check after the save did not complete: ${failure instanceof Error ? failure.message : String(failure)}`);
   }
   steps.interleaves = interleaves.length;
+}
+
+// ---------------------------------------------------------------------------
+// FPS Enhance (DEV_INIT[12], frame byte 14): the self-saving reboot.
+//
+// Measured (claude-c-settings, claude-d-persist*, claude-y-fps-20261123t074257z):
+// a plain `08 02` frame whose fps_enhance differs from the current value gets no
+// reply; the HID stream ends 178–192 ms later, the keyboard re-enumerates and can
+// be opened again after ~1.7 s. The frame's complete DEV image is saved (other DEV
+// fields in it too), and every other unsaved RAM edit is discarded as by a
+// restart. The physical effect of FPS Enhance is not measured.
+//
+// The frame is the fresh DEV_INIT (which must equal the shown image) with only
+// byte 12 changed. It is sent once; the outcome is applied only when the
+// keyboard leaves the bus, the same keyboard returns, passes the firmware gate,
+// and its DEV_INIT equals the sent image. Anything else is unconfirmed; nothing
+// is retried.
+
+export const J2W68_REBOOT_DISCONNECT_TIMEOUT_MS = 3000;
+export const J2W68_REBOOT_RECONNECT_TIMEOUT_MS = 10_000;
+
+export type J2w68RebootHooks = {
+  // Called right before the frame is sent (from then on a disconnect is expected).
+  sent?(): void;
+  // True once the device has left the bus (tracking starts before the call), false after timeoutMs.
+  waitForDisconnect(signal: AbortSignal, timeoutMs: number): Promise<boolean>;
+  // The same keyboard after re-enumeration, already opened, or null after timeoutMs.
+  reconnect(signal: AbortSignal, timeoutMs: number): Promise<J2w68HidDevice | null>;
+};
+
+export type J2w68FpsEnhanceResult = {
+  // applied: DEV saved and the keyboard rebooted, verified after the reconnect;
+  // unchanged: fps_enhance already holds the value (no frame, no reboot);
+  // unconfirmed: no disconnect, no reconnect, a failed gate or read, or a DEV_INIT
+  //   that differs from the sent image. Never retried.
+  outcome: 'applied' | 'unchanged' | 'unconfirmed';
+  framesSent: number;
+  frame: Uint8Array;
+  expected: Uint8Array; // DEV_INIT expected after the reboot
+  before: J2w68Scene;
+  after: J2w68Scene | null; // DEV_INIT (and firmware) of the reconnected keyboard
+  disconnected: boolean;
+  reconnected: J2w68HidDevice | null;
+  statuses: J2w68Status[];
+  problems: string[];
+};
+
+// The frame and the expected DEV_INIT: the preimage with only fps_enhance changed.
+export function planJ2w68FpsEnhance(dev: Uint8Array, value: number) {
+  if (!(dev instanceof Uint8Array) || dev.length !== J2W68_IMAGE_BYTES.DEV_INIT) throw new RangeError('A complete DEV_INIT is required');
+  const index = J2W68_DEV_CFG_FIELDS.indexOf('fpsEnhance');
+  intIn('fps_enhance', value, 0, 1);
+  if (dev[index] !== 0 && dev[index] !== 1) throw new RangeError('The keyboard reports an unmeasured fps_enhance value');
+  const expected = Uint8Array.from(dev);
+  expected[index] = value;
+  const frame = encodeJ2w68DevConfig(expected, dev, { acknowledgeReboot: true });
+  if (frame.changed.some(name => name !== 'fpsEnhance')) throw new RangeError('Only fps_enhance may differ in the reboot frame');
+  return { frame, expected, changes: frame.changed.length > 0 };
+}
+
+const reason = (failure: unknown) => failure instanceof Error ? failure.message : String(failure);
+
+export async function runJ2w68FpsEnhanceOnOpenHidDevice(
+  device: J2w68HidDevice, value: 0 | 1, base: Uint8Array, hooks: J2w68RebootHooks,
+  options: J2w68TransactionOptions & { disconnectTimeoutMs?: number; reconnectTimeoutMs?: number },
+): Promise<J2w68FpsEnhanceResult> {
+  const {
+    signal, trace, disconnectTimeoutMs = J2W68_REBOOT_DISCONNECT_TIMEOUT_MS, reconnectTimeoutMs = J2W68_REBOOT_RECONNECT_TIMEOUT_MS,
+  } = options;
+  intIn('fps_enhance', value, 0, 1);
+  const result = await withJ2w68HidChannel(device, signal, async channel => {
+    const before = await preRead(channel, ['dev'], { signal, trace });
+    assertBase(before, base, 'dev');
+    const { frame, expected, changes } = planJ2w68FpsEnhance(image(before, 'dev'), value);
+    const outcome: J2w68FpsEnhanceResult = {
+      outcome: 'unchanged', framesSent: 0, frame: j2w68FrameLogical(frame), expected, before, after: null,
+      disconnected: false, reconnected: null, statuses: [], problems: [],
+    };
+    if (!changes) return outcome;
+    await flushPending(channel, signal, trace);
+    // From here on the frame may have landed: never throw, never retry.
+    outcome.outcome = 'unconfirmed';
+    try {
+      signal.throwIfAborted();
+      hooks.sent?.();
+      trace?.('tx', frame.data);
+      outcome.framesSent = 1;
+      await channel.send(frame.reportId, frame.data, signal);
+    } catch (failure) {
+      outcome.problems.push(`The reboot frame may not have been sent completely: ${reason(failure)}`);
+    }
+    try {
+      outcome.disconnected = await hooks.waitForDisconnect(signal, disconnectTimeoutMs);
+    } catch (failure) {
+      outcome.problems.push(`Waiting for the keyboard to leave the bus failed: ${reason(failure)}`);
+    }
+    // Anything the keyboard sent before it left: no reply is expected.
+    for (;;) {
+      let input: J2w68Input | null = null;
+      try { input = await channel.next(signal, 0); } catch { break; }
+      if (!input) break;
+      trace?.('rx', wireOf(input));
+      const status = classifyJ2w68Status(decodeJ2w68Input(input.reportId, input.data));
+      if (status) outcome.statuses.push(status);
+      outcome.problems.push(`The keyboard sent ${status ? `a ${status.kind} status frame` : 'an unrecognized report'} after the reboot frame, which is never answered.`);
+    }
+    if (!outcome.disconnected) {
+      outcome.problems.push(`The keyboard did not leave the bus within ${disconnectTimeoutMs} ms, so it did not reboot as measured; its DEV_INIT may have changed in RAM.`);
+    }
+    return outcome;
+  });
+  if (result.outcome !== 'unconfirmed' || !result.disconnected) return result;
+  let next: J2w68HidDevice | null = null;
+  try {
+    next = await hooks.reconnect(signal, reconnectTimeoutMs);
+  } catch (failure) {
+    result.problems.push(`Finding the keyboard again failed: ${reason(failure)}`);
+  }
+  if (!next) {
+    if (!result.problems.some(text => text.startsWith('Finding'))) {
+      result.problems.push(`The keyboard did not come back within ${reconnectTimeoutMs} ms.`);
+    }
+    return result;
+  }
+  result.reconnected = next;
+  try {
+    const after = await withJ2w68HidChannel(next, signal, async channel => {
+      await flushPending(channel, signal, trace);
+      return readJ2w68Scene(channel, ['dev'], { signal, trace }, null, { firmware: true });
+    });
+    result.after = after;
+    if (after.firmware !== J2W68_VERIFIED_FIRMWARE) {
+      result.problems.push(`After the reboot the keyboard reports firmware ${after.firmware ?? 'none'}, not ${J2W68_VERIFIED_FIRMWARE}.`);
+    } else if (!sameBytes(after.images.dev, result.expected)) {
+      result.problems.push('After the reboot DEV_INIT differs from the image that was sent.');
+    }
+  } catch (failure) {
+    result.problems.push(`Reading DEV_INIT after the reboot failed: ${reason(failure)}`);
+  }
+  if (result.problems.length === 0) result.outcome = 'applied';
+  return result;
 }
 
 // ---------------------------------------------------------------------------

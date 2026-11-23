@@ -32,6 +32,9 @@ export type LiveWritesProps = {
   onWriteCounterStrafe: (mode: J2w68CounterStrafeMode) => void;
   // One-record writes of one table on several keys, each its own verified transaction.
   onWriteBatch: (steps: readonly WriteBatchStep[], label: string) => void;
+  // FPS Enhance (saves DEV_INIT and reboots the keyboard) and the confirmation shown before it.
+  onSetFpsEnhance: (value: 0 | 1) => void;
+  fpsEnhanceConfirmation: (value: 0 | 1) => { text: string; lost: readonly string[]; unknown: readonly string[]; changes: boolean };
 };
 
 const programmingKeys = ['p1', 'p2', 'p3'] as const;
@@ -666,7 +669,7 @@ const devLabels: Record<Exclude<J2w68DevWritableField, 'keyLayer' | 'magCfgLayer
 };
 const devFields = Object.keys(devLabels) as (keyof typeof devLabels)[];
 
-function DevicePanel({ busy, scene, onReadScene, onWrite }: LiveWritesProps) {
+function DevicePanel({ busy, scene, onReadScene, onWrite, onSetFpsEnhance, fpsEnhanceConfirmation }: LiveWritesProps) {
   const dev = scene?.images.dev;
   const g24 = scene?.images.g24;
   const [fieldIndex, setFieldIndex] = useState(0);
@@ -677,9 +680,15 @@ function DevicePanel({ busy, scene, onReadScene, onWrite }: LiveWritesProps) {
   const shown = Number.isNaN(value) ? current : value;
   const [label, max] = devLabels[field];
   const airRate = g24 ? decodeJ2w68G24Config(g24).speed : null;
+  const [fpsConfirm, setFpsConfirm] = useState<0 | 1 | null>(null);
+  const fps = config?.fpsEnhance;
+  const fpsTarget = fps === 0 ? 1 : fps === 1 ? 0 : null;
+  // Only fps_enhance may differ in the reboot frame: an unapplied device-setting value must be applied or cleared first.
+  const pendingDraft = !Number.isNaN(value) && value !== current;
+  const confirmation = fpsConfirm === null ? null : fpsEnhanceConfirmation(fpsConfirm);
   return (
     <Section title="Device settings">
-      <p className="muted">One field per write, built from the fresh complete DEV_INIT and verified against the exact expected DEV_INIT. {driverRamOnlyNote} DEV is saved together with lighting by "Save device settings and lighting" above. Raw values; delay units and physical effects are unverified. dev_mode, trans_mode, pfm_mode and FPS Enhance (which reboots the keyboard) are not offered.</p>
+      <p className="muted">One field per write, built from the fresh complete DEV_INIT and verified against the exact expected DEV_INIT. {driverRamOnlyNote} DEV is saved together with lighting by "Save device settings and lighting" above. Raw values; delay units and physical effects are unverified. dev_mode, trans_mode and pfm_mode are not offered; FPS Enhance has its own action below because it reboots the keyboard.</p>
       <div className="button-row">
         <button className="quiet" type="button" disabled={busy} onClick={() => onReadScene(['dev', 'g24'])}>Read device settings</button>
       </div>
@@ -693,6 +702,25 @@ function DevicePanel({ busy, scene, onReadScene, onWrite }: LiveWritesProps) {
         <button className="quiet" type="button" disabled={busy || !dev || !valid(shown, 0, max) || shown === current}
           onClick={() => { onWrite({ kind: 'dev', field, value: shown }, label); setValue(NaN); }}>Apply device setting</button>
       </div>
+      <p className="muted" role="status">{!config ? 'Read device settings to change FPS Enhance.'
+        : `FPS Enhance (fps_enhance, DEV_INIT byte 12): ${config.fpsEnhance}.`}</p>
+      <div className="button-row">
+        <button className="quiet" type="button" disabled={busy || fpsTarget === null || pendingDraft || fpsConfirm !== null}
+          onClick={() => fpsTarget !== null && setFpsConfirm(fpsTarget)}>Set FPS Enhance {fpsTarget === 0 ? 'off' : 'on'} (reboots the keyboard)</button>
+        <span className="muted">{pendingDraft ? 'Apply or clear the pending device setting first: the reboot frame may change only fps_enhance. '
+          : ''}Changing fps_enhance makes the keyboard save its complete DEV_INIT and reboot (measured: no reply, off the bus after about 180 ms, back after about 1.7 s, every other unsaved edit discarded). Its physical effect is not measured.</span>
+      </div>
+      {confirmation && fpsConfirm !== null && <div role="group" aria-label="Confirm FPS Enhance">
+        <p className="status" role="alert">{confirmation.text}</p>
+        {confirmation.lost.length > 0 && <ul aria-label="Unsaved edits the reboot discards">{confirmation.lost.map((entry, i) => <li key={i}>{entry}</li>)}</ul>}
+        {confirmation.unknown.length > 0 && <ul aria-label="Self-saving writes with an unknown outcome">{confirmation.unknown.map((entry, i) => <li key={i}>{entry}</li>)}</ul>}
+        <p className="muted">Studio sends the frame once and expects no reply and a disconnect, then waits up to 10 s for the same keyboard to return, checks its firmware and verifies that DEV_INIT equals the sent image. It never resends the frame.</p>
+        <div className="button-row">
+          <button className="primary" type="button" disabled={busy || !confirmation.changes}
+            onClick={() => { const target = fpsConfirm; setFpsConfirm(null); onSetFpsEnhance(target); }}>Reboot and save DEV_INIT</button>
+          <button className="quiet" type="button" onClick={() => setFpsConfirm(null)}>Cancel</button>
+        </div>
+      </div>}
       <p className="muted" role="status">{airRate === null ? 'Read device settings to show the 2.4 GHz AirRate.'
         : `2.4 GHz AirRate (raw G24_INIT[0]): ${airRate}. Not a wired polling rate.`}</p>
       <div className="button-row">

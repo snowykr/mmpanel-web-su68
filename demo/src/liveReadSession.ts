@@ -2,14 +2,15 @@ import { readJ2w68Layer1MacroOnOpenHidDevice, readJ2w68M1OnOpenHidDevice, readJ2
 import { decodeJ2w68BankBytes, j2w68BankBytes, j2w68MagneticRecordBytes, j2w68PageCrcOpcodes } from '../../tools/decode_j2w68.ts';
 import type { J2w68Bank, J2w68Trace } from '../../tools/read_j2w68.ts';
 import {
-  J2W68_BANK_KEYS, j2w68BankKey, readJ2w68ImagesOnOpenHidDevice, runJ2w68MagBatchOnOpenHidDevice, runJ2w68SaveOnOpenHidDevice, runJ2w68WriteOnOpenHidDevice, runJ2w68WritesOnOpenHidDevice, type J2w68ImageKey, type J2w68Images, type J2w68MagFields,
-  type J2w68SaveRequest, type J2w68SaveResult, type J2w68Scene, type J2w68WriteRequest, type J2w68WriteResult,
+  J2W68_BANK_KEYS, j2w68BankKey, readJ2w68ImagesOnOpenHidDevice, runJ2w68FpsEnhanceOnOpenHidDevice, runJ2w68MagBatchOnOpenHidDevice, runJ2w68SaveOnOpenHidDevice, runJ2w68WriteOnOpenHidDevice, runJ2w68WritesOnOpenHidDevice, type J2w68ImageKey, type J2w68Images, type J2w68MagFields,
+  type J2w68FpsEnhanceResult, type J2w68SaveRequest, type J2w68SaveResult, type J2w68Scene, type J2w68WriteRequest, type J2w68WriteResult,
 } from '../../tools/j2w68_transaction.ts';
-import { requestSu68Device, type HidChooser, type HidDeviceMetadata } from './hidIdentity.ts';
+import { isSu68SettingsDevice, requestSu68Device, type HidChooser, type HidDeviceMetadata } from './hidIdentity.ts';
 import { su68Matrix } from './su68Matrix.ts';
 
 export type LiveHidDevice = HidDeviceMetadata & EventTarget & {
   readonly opened: boolean;
+  readonly productName?: string;
   open(): Promise<void>;
   close(): Promise<void>;
   sendReport(reportId: number, data: Uint8Array<ArrayBuffer>): Promise<void>;
@@ -23,7 +24,7 @@ export type LiveSnapshot = {
 };
 export type LiveScene = J2w68Scene;
 export type LivePage = Awaited<ReturnType<typeof readJ2w68PageOnOpenHidDevice>>;
-export type { J2w68WriteRequest, J2w68WriteResult, J2w68SaveRequest, J2w68SaveResult, J2w68ImageKey, J2w68Images };
+export type { J2w68WriteRequest, J2w68WriteResult, J2w68SaveRequest, J2w68SaveResult, J2w68ImageKey, J2w68Images, J2w68FpsEnhanceResult };
 
 type OpenDevice = Parameters<typeof readJ2w68M1OnOpenHidDevice>[0];
 // Every snapshot, scene and page read here is bound to the device it came from;
@@ -510,4 +511,101 @@ export async function writeOwnedSu68Steps(
   }
   for (const result of results) { bind(result.before, device); if (result.after) bind(result.after, device); }
   return { results };
+}
+
+// The same keyboard after a re-enumeration: a new granted SU68 settings
+// interface (another object than `old`) with the same product name, found by the
+// WebHID `connect` event or by polling getDevices(). Null after `timeoutMs`; more
+// than one candidate is refused.
+async function findReturningSu68(hid: LiveHid, old: LiveHidDevice, signal: AbortSignal, timeoutMs: number) {
+  const deadline = Date.now() + timeoutMs;
+  let wake: (() => void) | undefined;
+  const onConnect = () => wake?.();
+  hid.addEventListener('connect', onConnect);
+  try {
+    for (;;) {
+      signal.throwIfAborted();
+      const candidates = (await (hid.getDevices?.() ?? Promise.resolve([]))).filter(device => device !== old &&
+        isSu68SettingsDevice(device) && (old.productName === undefined || device.productName === old.productName));
+      if (candidates.length > 1) throw new Error('More than one SU68 settings interface appeared; none was used.');
+      if (candidates.length === 1) return candidates[0];
+      const left = deadline - Date.now();
+      if (left <= 0) return null;
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(done, Math.min(250, left));
+        function done() { clearTimeout(timer); signal.removeEventListener('abort', onAbort); wake = undefined; resolve(); }
+        function onAbort() { clearTimeout(timer); wake = undefined; reject(signal.reason); }
+        wake = done;
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
+    }
+  } finally {
+    hid.removeEventListener('connect', onConnect);
+  }
+}
+
+// FPS Enhance: one DEV frame that saves DEV_INIT and reboots the keyboard. The
+// disconnect that follows the frame is expected; `onSent` runs right before the
+// frame so the caller can treat it so. The returning keyboard is opened, checked
+// (firmware, DEV_INIT) and closed again; the result's `after` is bound to it.
+export async function setOwnedSu68FpsEnhance(
+  hid: LiveHid, signal: AbortSignal, value: 0 | 1, base: Uint8Array, bound: object,
+  { trace, onSent, disconnectTimeoutMs, reconnectTimeoutMs }: {
+    trace?: J2w68Trace; onSent?: () => void; disconnectTimeoutMs?: number; reconnectTimeoutMs?: number;
+  } = {},
+): Promise<J2w68FpsEnhanceResult> {
+  signal.throwIfAborted();
+  const device = boundDevice(bound);
+  if (ownedDevices.has(device)) throw new Error('A SU68 session is still in flight on this device.');
+  if (device.opened) throw new Error('The SU68 interface is already open; close the other session first.');
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
+  // Before the frame a disconnect aborts the session; after it, it is the expected reboot.
+  const beforeSend = new AbortController();
+  const session = AbortSignal.any([deadline, beforeSend.signal]);
+  let sent = false;
+  let left = false;
+  let onLeft: (() => void) | undefined;
+  const onDisconnect = (event: Event) => {
+    if ((event as Event & { device?: LiveHidDevice }).device !== device) return;
+    left = true;
+    onLeft?.();
+    if (!sent) beforeSend.abort(new DOMException('SU68 disconnected', 'NetworkError'));
+  };
+  let reopened: LiveHidDevice | null = null;
+  ownedDevices.add(device);
+  hid.addEventListener('disconnect', onDisconnect);
+  try {
+    await untilAborted(device.open(), session);
+    const result = await runJ2w68FpsEnhanceOnOpenHidDevice(device, value, base, {
+      sent() { sent = true; onSent?.(); },
+      waitForDisconnect: (wait, timeoutMs) => left ? Promise.resolve(true) : new Promise<boolean>((resolve, reject) => {
+        const timer = setTimeout(() => finish(false), timeoutMs);
+        function finish(value: boolean) { clearTimeout(timer); wait.removeEventListener('abort', onAbort); onLeft = undefined; resolve(value); }
+        function onAbort() { clearTimeout(timer); onLeft = undefined; reject(wait.reason); }
+        onLeft = () => finish(true);
+        wait.addEventListener('abort', onAbort, { once: true });
+      }),
+      async reconnect(wait, timeoutMs) {
+        const next = await findReturningSu68(hid, device, wait, timeoutMs);
+        if (!next) return null;
+        if (ownedDevices.has(next) || next.opened) throw new Error('The returning SU68 interface is already in use.');
+        ownedDevices.add(next);
+        reopened = next;
+        await untilAborted(next.open(), wait);
+        return next;
+      },
+    }, { signal: session, trace, disconnectTimeoutMs, reconnectTimeoutMs });
+    bind(result.before, device);
+    if (result.after && result.reconnected) bind(result.after, result.reconnected as LiveHidDevice);
+    return result;
+  } finally {
+    hid.removeEventListener('disconnect', onDisconnect);
+    if (!left && device.opened) await device.close().catch(() => undefined);
+    ownedDevices.delete(device);
+    const next = reopened as LiveHidDevice | null;
+    if (next) {
+      if (next.opened) await next.close().catch(() => undefined);
+      ownedDevices.delete(next);
+    }
+  }
 }

@@ -29,6 +29,18 @@
 // stickyFlags starts with the ff flags a Fn release leaves on every later status
 // frame; api.fnRelease() emits the Fn release's SAVE_END and turns them on.
 //
+// The keyboard keeps a saved copy of every table, updated by the save commands
+// (KEY/MAG/ME CRC, 08 f2 and a Fn release, the self-saving CBK and G24_SET). A
+// DEV frame whose fps_enhance differs from the current value reboots it as
+// measured (claude-y-fps-20261123t074257z): no reply, DEV saved from the frame,
+// the device leaves `api.hid` after rebootDisconnectMs (181), every page returns
+// to its saved copy, and a new device object connects after rebootReconnectMs
+// (1690). rebootNoDisconnect / rebootNoReconnect suppress those steps,
+// firmwareAfterReboot changes the DEV_INFO version, and
+// onReboot(api) runs after the pages were restored. `api.device` is the current
+// device object; `api.hid` is a navigator.hid stand-in (getDevices, connect and
+// disconnect events, no chooser).
+//
 // The function is self-contained (no imports, no outer references) so browser
 // smoke tests can inject `createFakeSu68.toString()` into a page.
 export function createFakeSu68(init = {}, options = {}) {
@@ -52,7 +64,8 @@ export function createFakeSu68(init = {}, options = {}) {
   }
   const bankTokens = Array.from(init.bankTokens ?? [0x11111111, 0x22222222, 0x33333333]);
   const programmingSelectors = [0x02, 0x04, 0x13];
-  const log = { writes: [], requests: [], hands: 0, statuses: [], versionReads: 0 };
+  const log = { writes: [], requests: [], hands: 0, statuses: [], versionReads: 0, reboots: 0 };
+  const driverSaved = [0x01, 0x11, 0x06, 0x09, 0x07];
   const firmware = Array.from(init.firmware ?? [1, 5, 7]);
   let pending = [];
   const sequenceSelectors = [0x03, 0x05, 0x14];
@@ -64,16 +77,40 @@ export function createFakeSu68(init = {}, options = {}) {
   let wordCursor = 0x20003568;
   let lastTransfer = new Uint8Array(0);
   let lastSelector = null;
+  // What a restart reloads: pages, bank tokens and macro steps as last saved.
+  const saved = Object.fromEntries(Object.entries(pages).map(([selector, page]) => [selector, Uint8Array.from(page)]));
+  const savedTokens = Array.from(bankTokens);
+  const savedSteps = steps.map(map => new Map(map));
+  const save = (...selectors) => { for (const selector of selectors) saved[selector] = Uint8Array.from(pages[selector]); };
 
   const reports = [{ reportId: 4, items: [{ reportSize: 8, reportCount: 20 }] }];
-  const device = new EventTarget();
-  Object.assign(device, {
-    vendorId: 0x2233, productId: 0x0061, opened: false,
-    collections: [{ usagePage: 0x0c, usage: 0, inputReports: reports, outputReports: reports }],
-    async open() { device.opened = true; },
-    async close() { device.opened = false; },
-    async sendReport(reportId, data) {
-      if (!device.opened || reportId !== 4 || data.length !== 20) throw new Error('Unexpected HID report');
+  let device = null;
+  let connected = true;
+  const gone = () => new DOMException('Fake SU68: the device left the bus', 'NetworkError');
+  function makeDevice() {
+    const own = new EventTarget();
+    Object.assign(own, {
+      vendorId: 0x2233, productId: 0x0061, productName: 'SU68', opened: false,
+      collections: [{ usagePage: 0x0c, usage: 0, inputReports: reports, outputReports: reports }],
+      async open() { if (own !== device || !connected) throw gone(); own.opened = true; },
+      async close() { own.opened = false; },
+      async sendReport(reportId, data) {
+        if (own !== device || !connected) throw gone();
+        if (!own.opened || reportId !== 4 || data.length !== 20) throw new Error('Unexpected HID report');
+        return handle(data);
+      },
+    });
+    return own;
+  }
+  device = makeDevice();
+  const hid = new EventTarget();
+  Object.assign(hid, {
+    getDevices: async () => connected ? [device] : [],
+    requestDevice: async () => { throw new Error('Fake SU68: no chooser'); },
+  });
+  const announce = (type, target) => hid.dispatchEvent(Object.assign(new Event(type), { device: target }));
+
+  async function handle(data) {
       const logical = Uint8Array.from(data, (byte, i) => byte ^ txMask[i]);
       if (logical[0] === 0x04) {
         log.hands++;
@@ -107,8 +144,7 @@ export function createFakeSu68(init = {}, options = {}) {
       }
       const sendDelay = options.sendDelayMs?.(logical) ?? 0;
       if (sendDelay > 0) await new Promise(resolve => setTimeout(resolve, sendDelay));
-    },
-  });
+  }
 
   // Measured SAVE_END delays on firmware 1.5.7 (claude-* captures), used when
   // `hardwareTimings` is set: magnetic ~170 ms, KEY ~615 ms, MixEnter ~340 ms,
@@ -132,6 +168,7 @@ export function createFakeSu68(init = {}, options = {}) {
   // magnetic receipts at 6 and 10 (the "fixed press" shape).
   let sticky = options.stickyFlags === true;
   function emit(logical) {
+    if (!connected) return;
     const frame = new Uint8Array(20);
     frame.set(logical.subarray(0, 20));
     if (sticky && frame[0] === 0) {
@@ -356,6 +393,7 @@ export function createFakeSu68(init = {}, options = {}) {
         pages[0x0d][o] = logical[4];
         pages[0x0d].set(logical.subarray(5, 15), o + (logical[2] === 0x01 ? 2 : 12));
       } else throw new Error(`Fake SU68 has no model for ${toHex(logical)}`);
+      save(0x0d);
       return [saveEnd(true)];
     }
     if (command === 0x31 && logical[2] === 0x01) {
@@ -365,7 +403,11 @@ export function createFakeSu68(init = {}, options = {}) {
       bank.set(logical.subarray(7, 19), offset + 2);
       return [status([1, 0xc9 + dev()[11]], [12, 0xff])];
     }
-    if (command === 0x02) { dev().set(logical.subarray(2, 15), 0); return []; }
+    if (command === 0x02) {
+      if (logical[14] !== dev()[12]) { reboot(logical); return []; }
+      dev().set(logical.subarray(2, 15), 0);
+      return [];
+    }
     if (command === 0x03 && [0x09, 0x0a, 0x0b].includes(logical[2])) {
       // Counter-strafe selectors: key_t.mode of W/A/S/D (or A/D for SNAP) on the active layer.
       const page = pages[programmingSelectors[dev()[2]]];
@@ -377,23 +419,63 @@ export function createFakeSu68(init = {}, options = {}) {
     if (command === 0x11) { pages[0x11].set(logical.subarray(2, 20), 0); return []; }
     if (command === 0x08 && logical[2] === 0x01) return mixTop(logical);
     if (command === 0x09 && logical[2] === 0x01) return mixEnter(logical);
-    if (command === 0x0f) { pages[0x0f][0] = logical[2]; return [saveEnd()]; }
-    if (command === 0xf2) return [saveEnd()];
+    if (command === 0x0f) { pages[0x0f][0] = logical[2]; save(0x0f); return [saveEnd()]; }
+    if (command === 0xf2) { save(...driverSaved); return [saveEnd()]; }
     const token = new DataView(logical.buffer, logical.byteOffset).getUint32(3, true);
-    if (command >= 0xc9 && command <= 0xcb) { bankTokens[logical[2]] = token; return [saveEnd()]; }
+    if (command >= 0xc9 && command <= 0xcb) {
+      bankTokens[logical[2]] = token;
+      save(0x19 + command - 0xc9);
+      savedTokens[logical[2]] = token;
+      return [saveEnd()];
+    }
     if ([0xc1, 0xc2, 0xc8].includes(command)) {
       new DataView(pages[programmingSelectors[logical[2]]].buffer).setUint32(0, token, true);
       // The saved layer's steps are what the sequence page reports from now on.
-      if (logical[2] === [0xc1, 0xc2, 0xc8].indexOf(command)) dirty[logical[2]] = false;
+      if (logical[2] === [0xc1, 0xc2, 0xc8].indexOf(command)) {
+        dirty[logical[2]] = false;
+        save(programmingSelectors[logical[2]]);
+        savedSteps[logical[2]] = new Map(steps[logical[2]]);
+      }
       return [saveEnd()];
     }
-    if (command === 0xc5) { new DataView(pages[0x08].buffer).setUint32(0, token, true); return [saveEnd()]; }
+    if (command === 0xc5) { new DataView(pages[0x08].buffer).setUint32(0, token, true); save(0x08); return [saveEnd()]; }
     throw new Error(`Fake SU68 has no model for ${toHex(logical)}`);
   }
 
   // A Fn release on the keyboard: from now on statuses carry the ff flags, and the
   // keyboard sends its own SAVE_END (byte-identical to any other in this session).
-  const fnRelease = () => { sticky = true; emit(saveEnd(true)); };
-  const api = { pages, bankTokens, log, status, saveEnd, keyReceipt, meReceipt, steps, dirty, device, fnRelease, emit: frame => emit(bytesOf(frame)) };
+  const fnRelease = () => { sticky = true; save(...driverSaved); emit(saveEnd(true)); };
+
+  // FPS Enhance: save DEV from the frame, leave the bus, reload every table as
+  // last saved, then come back as a new device object.
+  function reboot(logical) {
+    log.reboots++;
+    const image = Uint8Array.from(saved[0x01]);
+    image.set(logical.subarray(2, 15), 0);
+    saved[0x01] = image;
+    if (options.rebootNoDisconnect) return;
+    setTimeout(() => {
+      connected = false;
+      device.opened = false;
+      announce('disconnect', device);
+      for (const [selector, page] of Object.entries(pages)) page.set(saved[selector]);
+      bankTokens.splice(0, 3, ...savedTokens);
+      savedSteps.forEach((map, layer) => { steps[layer] = new Map(map); dirty[layer] = false; });
+      sticky = false;
+      pending = [];
+      pendingMacro = null;
+      lastSelector = null;
+      if (options.firmwareAfterReboot) firmware.splice(0, 3, ...options.firmwareAfterReboot);
+      options.onReboot?.(api);
+      if (options.rebootNoReconnect) return;
+      setTimeout(() => {
+        device = makeDevice();
+        connected = true;
+        announce('connect', device);
+      }, options.rebootReconnectMs ?? 1690);
+    }, options.rebootDisconnectMs ?? 181);
+  }
+  const api = { pages, bankTokens, log, status, saveEnd, keyReceipt, meReceipt, steps, dirty, hid, saved, fnRelease, emit: frame => emit(bytesOf(frame)) };
+  Object.defineProperty(api, 'device', { get: () => device, enumerable: true });
   return api;
 }

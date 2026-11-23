@@ -58,6 +58,8 @@ type LiveSnapshotProps = {
   selfSavedUnknown?: LiveWritesProps['selfSavedUnknown'];
   onWriteCounterStrafe?: LiveWritesProps['onWriteCounterStrafe'];
   onWriteBatch?: LiveWritesProps['onWriteBatch'];
+  onSetFpsEnhance?: LiveWritesProps['onSetFpsEnhance'];
+  fpsEnhanceConfirmation?: LiveWritesProps['fpsEnhanceConfirmation'];
 };
 
 function downloadSnapshot(snapshot: Snapshot, filename = `su68-m${snapshot.bank}-snapshot.json`) {
@@ -241,11 +243,12 @@ const capabilityRows = [
   ['Lighting', 'all 18 LIGHT_CFG fields; backlight presets with their stored fields; EQ configuration (gains sent, not readable back); three measured MixCircle modes'],
   ['Per-key lighting', 'MixTop (resting per-key layer): static colour, breathing colour, off, reset colours; MixEnter (press effect): effect mode 1–5, custom colour, raw locked flag; one key or a checked-key batch; verified against the complete page 0x07 or 0x08; MixTop saved with device settings and lighting, MixEnter with Save MixEnter; every single-key action verified on the real keyboard (operator-observed); the batch and a save of these records were not'],
   ['Device settings', 'Windows-key lock, wireless sleep, sleep delays, fast sleep, Fn/Alt swap, Combo flag; raw values, physical effects unverified'],
+  ['FPS Enhance', 'separate confirmed action: one DEV frame that saves DEV_INIT and reboots the keyboard (every other unsaved edit is lost); verified by reading DEV_INIT after the keyboard returns; physical effect unmeasured; not yet run through Studio on the real keyboard'],
   ['2.4 GHz AirRate', 'raw 1 or 4; self-saving'],
   ['Macros', 'set, edit and clear a keyboard macro (1–16 balanced steps on stock keys, not Fn) on the active layer; the page is verified, the steps only after "Save Programming layer" reads them back; verified on the real keyboard (layers 1 and 2)'],
   ['Combo slots', 'set trigger keys (2–5), command keys (1–5) and reset of slots 1–10; each write saves itself; verified on the real keyboard (slots 1 and 10)'],
   ['Macro descriptors', 'read-only listing'],
-  ['MixTop gradient and mode 0, MixEnter unify fields, FPS Enhance, dev/transport/performance modes', 'no device controls in this build'],
+  ['MixTop gradient and mode 0, MixEnter unify fields, dev/transport/performance modes', 'no device controls in this build'],
   ['Firmware update, bootloader, factory reset, calibration, lag test, apply-to-all', 'excluded by the safety gates'],
 ] as const;
 
@@ -514,7 +517,7 @@ export function LiveSnapshot({
   status, error, snapshot, batch, restorePosition, bank, setBank, firmware, pageCrcs, page, trace,
   onRead, onActivateMagneticBank, onReadInfo, onReadPageCrcs, onReadPage, onReadLayer1Macro, onDisconnect, onApply,
   onApplyMagneticBatch, onRestore, canRestore, scene = null, writeNote = null, unsaved = [], macroSteps = {}, selfSavedUnknown = [], onReadScene, onWrite, onSave, onWriteCounterStrafe,
-  onWriteBatch,
+  onWriteBatch, onSetFpsEnhance, fpsEnhanceConfirmation,
 }: LiveSnapshotProps) {
   const titleId = useId();
   const [selected, setSelected] = useState(positionId(su68Matrix[0]));
@@ -529,8 +532,8 @@ export function LiveSnapshot({
     error: '',
   }[status];
   const errorText = error || (status === 'error' ? 'The device operation failed.' : '');
-  const writes = onReadScene && onWrite && onSave && onWriteCounterStrafe && onWriteBatch
-    ? { onReadScene, onWrite, onSave, onWriteCounterStrafe, onWriteBatch } : null;
+  const writes = onReadScene && onWrite && onSave && onWriteCounterStrafe && onWriteBatch && onSetFpsEnhance && fpsEnhanceConfirmation
+    ? { onReadScene, onWrite, onSave, onWriteCounterStrafe, onWriteBatch, onSetFpsEnhance, fpsEnhanceConfirmation } : null;
 
   return (
     <section className="surface" aria-labelledby={titleId}>
