@@ -4,13 +4,13 @@ import { bases, cases } from './fixtures/j2w68-hardware.mjs';
 import { frameJ2w68Output } from '../tools/decode_j2w68.ts';
 import {
   encodeJ2w68ComboCommand, encodeJ2w68ComboTrigger, encodeJ2w68DevConfig, encodeJ2w68KeyDks, encodeJ2w68KeyFn, encodeJ2w68KeyMedia,
-  encodeJ2w68KeyRemap, encodeJ2w68MacroHeader, encodeJ2w68MbPreset, encodeJ2w68McMode, encodeJ2w68McModeFromPage,
+  encodeJ2w68KeyRemap, encodeJ2w68KeyReset, encodeJ2w68Macro, encodeJ2w68MacroHeader, encodeJ2w68MbPreset, encodeJ2w68McMode, encodeJ2w68McModeFromPage,
   j2w68FrameLogical,
 } from '../tools/j2w68_frames.ts';
 import {
   J2W68_MB_STORED_FIELDS, J2W68_MC_STORED_FIELDS, diffJ2w68Images, expectJ2w68MixCircleAfter, expectJ2w68TokenAfter, j2w68Crc32, expectJ2w68ComboAfter, expectJ2w68DevInitAfter, expectJ2w68G24After,
   expectJ2w68LightConfigAfter, expectJ2w68MacroSequenceBlock, expectJ2w68MagBankAfter, expectJ2w68MixButtomAfter,
-  expectJ2w68ProgrammingAfter, maskJ2w68MacroWords,
+  expectJ2w68ProgrammingAfter, hasJ2w68MacroLeftovers, maskJ2w68MacroWords,
 } from '../tools/j2w68_expect.ts';
 import { J2W68_MB_LIGHTS } from '../tools/j2w68_protocol.ts';
 
@@ -152,7 +152,7 @@ test('MB expectations follow the measured per-preset stored-field table, includi
 
 // claude-x-keyover-20261123t144443z: on layer-1 key 7 (record 7, offset 456) a set
 // over another assignment returns the old mode's fields to their defaults.
-test('a set over another assignment replaces it; a set over a macro clears the macro and its words', () => {
+test('a set over another assignment replaces it; a set over a macro ends it, zeroes its words and keeps its count and flags', () => {
   const page = unhex(bases.programming);
   const o = 456;
   const steps = [
@@ -177,7 +177,9 @@ test('a set over another assignment replaces it; a set over a macro clears the m
     [[0, 2], [3, 0xe9], [2, 3]].sort((a, b) => a[0] - b[0]), // layer_num back to ff
     [[0, 4], [53, 2], [54, 2], [62, 30]], // media back to 1/0
   ]);
-  // A remap over a macro: mode, counts and all six words cleared, page total from the frame.
+  // A remap over a macro: mode and target written, all six words zero, page total
+  // from the frame, but step count, is_roll, is_combo and roll_delay stay
+  // (claude-studio-clean-stale-20261123t152141z).
   const macro = after(byName('macro write layer 1 (0,5)'));
   const record = 8 + 64 * 5;
   const held = macro[record + 20];
@@ -186,10 +188,32 @@ test('a set over another assignment replaces it; a set over a macro clears the m
   assert.equal(new DataView(over.expected.buffer).getUint32(4, true), total - held);
   assert.deepEqual([...over.expected.subarray(record + 28, record + 52)], new Array(24).fill(0));
   assert.equal(over.expected[record], 0);
-  assert.equal(over.expected[record + 20], 0);
+  assert.deepEqual([...over.expected.subarray(record + 20, record + 28)], [...macro.subarray(record + 20, record + 28)]);
+  assert.equal(over.expected[record + 20], held);
+  assert.equal(hasJ2w68MacroLeftovers(over.expected, 0, 5), true);
+  // A further set over those remains was not measured.
+  assert.throws(() => expectJ2w68ProgrammingAfter(over.expected, encodeJ2w68KeyRemap({ row: 0, col: 5, desRow: 2, desCol: 5, allStep: total - held })),
+    /ended macro.*reset the key first/);
   // Then a reset leaves the factory record byte for byte (claude-x-wipe2-…144608z).
   const reset = expectJ2w68ProgrammingAfter(over.expected, frameJ2w68Output(unhex(`08030200${(total - held).toString(16).padStart(2, '0')}000005`)));
   assert.deepEqual([...reset.expected.subarray(record, record + 64)], [...page.subarray(record, record + 64)]);
+});
+
+// claude-studio-clean-stale-20261123t152141z (Studio on the real keyboard, layer-1
+// key 7 = record 0x02[456..520)): a 2-step macro (is_combo 0) and a remap to (1,7)
+// mode 1 with all_step 0 left exactly [473] 00->01 [476] 00->02 [479] 01->00 against
+// the factory record, words zero; the reset then gave the factory record.
+test('a remap over a macro keeps the step count and flags; the reset clears them (claude-studio-clean-stale)', () => {
+  const page = unhex(bases.programming);
+  const steps = [{ row: 1, col: 7, down: true, interval: 0 }, { row: 1, col: 7, down: false, interval: 20 }];
+  const macro = expectJ2w68ProgrammingAfter(page, encodeJ2w68Macro({ row: 0, col: 7, allStep: 2, isRoll: 0, isCombo: 0, rollDelay: 30, steps }));
+  const written = Uint8Array.from(macro.expected);
+  written.set([0x68, 0x35, 0, 0x20, 0x78, 0x35, 0, 0x20, 0x88, 0x35, 0, 0x20, 0x98, 0x35, 0, 0x20, 0xa8, 0x35, 0, 0x20, 0xb8, 0x35, 0, 0x20], 456 + 28);
+  assert.ok(macro.matches(written));
+  const remap = expectJ2w68ProgrammingAfter(written, encodeJ2w68KeyRemap({ row: 0, col: 7, desRow: 1, desCol: 7, allStep: 0 }));
+  assert.deepEqual(diffJ2w68Images(page, remap.expected).map(i => [i, page[i], remap.expected[i]]), [[473, 0, 1], [476, 0, 2], [479, 1, 0]]);
+  const reset = expectJ2w68ProgrammingAfter(remap.expected, encodeJ2w68KeyReset({ row: 0, col: 7, allStep: 0 }));
+  assert.deepEqual(reset.expected, page);
 });
 
 test('FN and MEDIA sets and their single resets predict the complete page (claude-m-subcommands)', () => {

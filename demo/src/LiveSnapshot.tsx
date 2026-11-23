@@ -299,7 +299,7 @@ const capabilityRows = [
   ['Read M1/M2/M3 matrix', 'verified here'],
   ['Magnetic records', 'all seven raw fields of any record in M1, M2 or M3, active or not; verified against all three banks and DEV_INIT; save per bank'],
   ['Magnetic bank activation', 'any bank; one-field DEV write verified against DEV_INIT and all three banks'],
-  ['Programming', 'remap, DKS, FN (layer_num 0–3), media and single reset of any key on the active layer; a set replaces another assignment and clears a macro; complete-page readback; save per layer; stale macro words can be cleaned (macro, remap over it, reset)'],
+  ['Programming', 'remap, DKS, FN (layer_num 0–3), media and single reset of any key on the active layer; a set replaces another assignment and ends a macro (its count and flags stay until a reset); complete-page readback; save per layer; stale macro words can be cleaned (macro, remap over it, reset)'],
   ['Counter-strafe', 'Off, WASD DKS and SNAP; verifies the full layer 3 page'],
   ['Lighting', 'all 18 LIGHT_CFG fields; backlight presets with their stored fields; EQ configuration (gains sent, not readable back); the 13 MixCircle modes with a record'],
   ['Per-key lighting', 'MixTop (resting per-key layer): static colour, breathing colour, off, reset colours; MixEnter (press effect): effect mode 1–5, custom colour, raw locked flag; one key or a checked-key batch; verified against the complete page 0x07 or 0x08; MixTop saved with device settings and lighting, MixEnter with Save MixEnter; every single-key action, the checked-key batch and both saves verified on the real keyboard (operator-observed effects except MixEnter CUSTOM and the locked flag)'],

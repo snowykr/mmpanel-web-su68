@@ -329,3 +329,23 @@ test('simulated keyboard: a remap over a macro clears it (words zero, remaining 
   assert.deepEqual(state.macroSteps, {}, 'the macro written and cleared in the run leaves no known steps');
   assert.equal(state.unsaved[0].family, 'p1');
 });
+
+// claude-studio-clean-stale-20261123t152141z: a set over a macro keeps the macro's
+// step count and flags, so restoring a remap over a macro record plans set, reset, set.
+test('restore a remap over a macro record: remap, reset (clears the count and flags it leaves), remap again', () => {
+  const current = shownFrom(pages());
+  const p1 = current.images.p1;
+  p1[record(1, 5)] = 1;
+  p1[record(1, 5) + 20] = 2;
+  p1[record(1, 5) + 23] = 0;
+  p1.set([0x68, 0x35, 0, 0x20, 0x78, 0x35, 0, 0x20, 0x88, 0x35, 0, 0x20, 0x98, 0x35, 0, 0x20, 0xa8, 0x35, 0, 0x20, 0xb8, 0x35, 0, 0x20], record(1, 5) + 28);
+  new DataView(p1.buffer).setUint32(4, 2, true);
+  const backupShown = shownFrom(pages());
+  backupShown.images.p1[record(1, 5) + 9] = 3;
+  backupShown.images.p1[record(1, 5) + 10] = 2;
+  backupShown.images.p1[record(1, 5) + 17] = 1;
+  const plan = planDeviceRestore(backupOf(backupShown), current, { families: ['p1'] });
+  assert.deepEqual(kinds(plan), ['key-remap', 'key-reset', 'key-remap']);
+  assert.deepEqual(plan.notRestored.filter(entry => !/token/.test(entry.item)), []);
+  assert.equal(plan.steps[0].request.desRow, 3);
+});

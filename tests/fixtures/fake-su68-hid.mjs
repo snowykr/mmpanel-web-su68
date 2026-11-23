@@ -345,11 +345,15 @@ export function createFakeSu68(init = {}, options = {}) {
     if (logical[1] === 0x03 && logical[2] === 0x01 && [0, 2, 3, 4].includes(logical[8])) {
       // Remap, media, FN and DKS sets (claude-m-subcommands, claude-x-keyover-20261123t144443z):
       // the record returns to its factory image (words kept) and takes the new fields.
-      // Over a macro the macro is cleared: words zero, page total from the frame.
+      // Over a macro the macro ends: words zero, page total from the frame, but the
+      // step count, is_roll, is_combo and roll_delay (+20..+28) stay as they were
+      // (claude-studio-clean-stale-20261123t152141z). Those bytes are never touched by
+      // a set, so leftovers of an earlier set over a macro stay too.
       const index = logical[6] * 15 + logical[7];
       const o = recordOffset(index);
       const record = factoryRecord(logical[6], logical[7]);
       const overMacro = page[o] === 1 && le16(page, o + 20) > 0;
+      record.set(page.subarray(o + 20, o + 28), 20);
       if (overMacro) {
         new DataView(page.buffer).setUint32(4, le16(logical, 4), true);
         if (steps[layer].delete(index)) dirty[layer] = true;

@@ -475,7 +475,7 @@ function keyPlan(request: Extract<J2w68WriteRequest, { kind: 'key-remap' | 'key-
       requireActiveLayer(scene, layer);
       const page = image(scene, target);
       const allStep = requireConsistentMacroTotal(page);
-      // A set over a macro record clears the macro and takes the frame's total as
+      // A set over a macro record ends the macro and takes the frame's total as
       // the page total (claude-x-keyover-20261123t144443z): send the remaining total.
       const held = isJ2w68KeyRecordMacro(page, row, col) ? decodeJ2w68KeyRecord(page, row, col).prog.step : 0;
       const address = { row, col, keyMem: layer, allStep: request.kind === 'key-reset' ? allStep : allStep - held };
@@ -487,7 +487,10 @@ function keyPlan(request: Extract<J2w68WriteRequest, { kind: 'key-remap' | 'key-
         case 'key-fn': frame = encodeJ2w68KeyFn({ ...address, layerNum: intIn('FN layer number', request.layerNum, 0, 3) }); break;
         case 'key-media': frame = encodeJ2w68KeyMedia({ ...address, index: request.index, data: request.data, upClear: 0 }); break;
         case 'key-reset': {
-          const remaining = allStep - decodeJ2w68KeyRecord(page, row, col).prog.step;
+          // Only a macro record's steps are in the page total; the step count a set
+          // over a macro leaves behind is not (claude-studio-clean-stale-20261123t152141z).
+          const record = decodeJ2w68KeyRecord(page, row, col);
+          const remaining = allStep - (record.mode === J2W68_KEY_MODE.PROG ? record.prog.step : 0);
           frame = encodeJ2w68KeyReset({ ...address, allStep: remaining });
           break;
         }

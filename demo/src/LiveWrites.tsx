@@ -14,7 +14,7 @@ import {
   type J2w68LightCfgField,
 } from '../../tools/j2w68_protocol';
 import {
-  J2W68_MB_STORED_FIELDS, J2W68_MC_STORED_FIELDS, isJ2w68KeyRecordDefault, isJ2w68KeyRecordMacro, isJ2w68KeyRecordResettable,
+  J2W68_MB_STORED_FIELDS, J2W68_MC_STORED_FIELDS, hasJ2w68MacroLeftovers, isJ2w68KeyRecordDefault, isJ2w68KeyRecordMacro, isJ2w68KeyRecordResettable,
   readJ2w68CounterStrafe,
 } from '../../tools/j2w68_expect';
 import { J2W68_DRIVER_SAVE_KEYS, J2W68_LIGHT_SWITCH_FIELDS, validateJ2w68MacroSteps, type J2w68DevWritableField } from '../../tools/j2w68_transaction';
@@ -113,9 +113,10 @@ function ProgrammingPanel({ busy, scene, onReadScene, onWrite, onWriteCounterStr
   const resettable = page ? isJ2w68KeyRecordResettable(page, row, col) && !isDefault : false;
   const holdsMacro = page ? isJ2w68KeyRecordMacro(page, row, col) && (record?.prog.step ?? 0) > 0 : false;
   const blocked = busy || !page || active === null;
-  // A set replaces any other assignment, and a set over a macro clears the macro
+  // A set replaces any other assignment, and a set over a macro ends the macro
   // (claude-x-keyover-20261123t144443z); only a record with an unmeasured field is refused.
-  const setBlocked = blocked || !(isDefault || resettable || holdsMacro);
+  const leftovers = page ? hasJ2w68MacroLeftovers(page, row, col) : false;
+  const setBlocked = blocked || leftovers || !(isDefault || resettable || holdsMacro);
   const stale = page ? staleWordRecords(page) : [];
   const keyStale = stale.some(entry => entry.row === row && entry.col === col);
   const shownClean = cleanPlan && cleanPlan.shown[active === null ? 'p1' : programmingKeys[active]] === page ? cleanPlan : null;
@@ -129,7 +130,7 @@ function ProgrammingPanel({ busy, scene, onReadScene, onWrite, onWriteCounterStr
   const strafeBlocked = busy || !dev || !layer3 || strafe === null;
   return (
     <Section title="Programming (active layer)">
-      <p className="muted">KEY writes act on the active Programming layer only, are built from its fresh complete 4,808-byte page and verified against the exact expected page. The source key is shown with its zero-based matrix row and column; destination and stored rows are one-based, destination columns zero-based. A set replaces any other assignment of the key: the firmware returns the previous assignment's fields to their defaults (measured for DKS, remap, FN and media), and a set over a macro clears the macro, its six RAM-address words and its steps from the layer total. {ramOnlyNote} Use "Save Programming layer" above; the save requires that layer to be active.</p>
+      <p className="muted">KEY writes act on the active Programming layer only, are built from its fresh complete 4,808-byte page and verified against the exact expected page. The source key is shown with its zero-based matrix row and column; destination and stored rows are one-based, destination columns zero-based. A set replaces any other assignment of the key: the firmware returns the previous assignment's fields to their defaults (measured for DKS, remap, FN and media), and a set over a macro ends the macro: its steps leave the layer total and its six RAM-address words become zero, but the record keeps the macro's step count and playback flags until a reset (claude-studio-clean-stale), so a set over those remains is refused until the key is reset. {ramOnlyNote} Use "Save Programming layer" above; the save requires that layer to be active.</p>
       <div className="button-row">
         <button className="quiet" type="button" disabled={busy} onClick={() => onReadScene(['dev', 'p1', 'p2', 'p3'])}>Read Programming layers</button>
         {[0, 1, 2].filter(layer => dev && layer !== active).map(layer => (
@@ -152,9 +153,11 @@ function ProgrammingPanel({ busy, scene, onReadScene, onWrite, onWriteCounterStr
         {' '}FN layer {record.layer.layerNum === 0xff ? 'none' : record.layer.layerNum}. Media index {record.media.index}, data {record.media.data}.
         {' '}Macro steps {record.prog.step}.
       </p>}
-      {record && !isDefault && <p className="status" role="status">{setBlocked && !blocked
+      {record && !isDefault && <p className="status" role="status">{leftovers && !blocked
+        ? `This key keeps the step count (${record.prog.step}) and flags of a macro that a set ended; a set over them was not measured, so reset the key first.`
+        : setBlocked && !blocked
         ? 'This record holds a field no measured write sets; set writes are disabled.'
-        : holdsMacro ? 'This key holds a macro: a set replaces it and clears the macro (its steps leave the layer total).' : 'This key holds another assignment: a set replaces it.'}</p>}
+        : holdsMacro ? 'This key holds a macro: a set ends it (its steps leave the layer total; the record keeps the step count and flags until a reset).' : 'This key holds another assignment: a set replaces it.'}</p>}
       <div className="two-up">
         <SelectField label="Remap destination row" value={desRow} options={desRows} onChange={setDesRow} />
         <SelectField label="Remap destination column" value={desCol} options={desCols(desRow)} onChange={setDesCol} />

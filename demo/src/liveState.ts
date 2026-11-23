@@ -96,7 +96,7 @@ export function knownMacroStepsOf(state: LiveState, layer: number, row: number, 
 }
 
 // KEY writes that can replace a macro: a macro write, a reset, and since a set
-// over a macro record clears it (claude-x-keyover-20261123t144443z) every set.
+// over a macro record ends it (claude-x-keyover-20261123t144443z) every set.
 const keySetKinds: readonly J2w68WriteRequest['kind'][] = ['key-remap', 'key-dks', 'key-fn', 'key-media'];
 
 // A macro write or clear (or a set over a known macro) that may have landed without a verified outcome.
@@ -349,7 +349,7 @@ export function afterWrite(
     next = setMacroSteps(next, request.layer, request.row, request.col, request.steps, result.before);
     return { state: next, note: { tone: 'status', text: `${label}: the page was verified by complete readback (macro mode, ${request.steps.length} steps, playback flags, repeat gap, layer step total and six firmware RAM-address words). ${macroStepsNote} ${ramNote}` } };
   }
-  // A reset, or a set (which clears a macro), leaves no macro steps on the record.
+  // A reset, or a set (which ends a macro), leaves no macro steps on the record.
   if ((request.kind === 'key-reset' || keySetKinds.includes(request.kind)) && result.outcome === 'applied' && 'row' in request &&
       'layer' in request && 'col' in request) {
     next = setMacroSteps(next, request.layer, request.row, request.col, null, result.before);

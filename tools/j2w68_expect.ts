@@ -148,6 +148,25 @@ export function hasJ2w68MacroRamWords(page: Uint8Array, row: number, col: number
   return true;
 }
 
+// prog_key_t step count, is_roll, is_combo, roll_delay and its two pad bytes:
+// what a set over a macro record leaves behind (claude-studio-clean-stale-
+// 20261123t152141z: after macro + remap the record differed from the factory
+// record only in mod.mode, step count and is_combo, with zero words).
+const macroLeftoverStart = J2W68_KEY_FIELD.progStep;
+const macroLeftoverEnd = J2W68_KEY_FIELD.progWords;
+
+// True when a record that is not a macro (mode other than PROG) still holds
+// prog_key_t values other than the factory ones: the remains of a set over a
+// macro. Only a reset (or a new macro) was measured on such a record.
+export function hasJ2w68MacroLeftovers(page: Uint8Array, row: number, col: number) {
+  requireImage(page, J2W68_IMAGE_BYTES.PROGRAMMING, 'Programming page');
+  const offset = j2w68KeyRecordOffset(row, col);
+  if (page[offset + J2W68_KEY_FIELD.mode] === J2W68_KEY_MODE.PROG) return false;
+  const factory = j2w68FactoryKeyRecord(row, col);
+  for (let i = macroLeftoverStart; i < macroLeftoverEnd; i++) if (page[offset + i] !== factory[i]) return true;
+  return false;
+}
+
 // Returns a resettable record to its factory image in place, keeping or zeroing its six words.
 function clearToFactory(page: Uint8Array, row: number, col: number, words: 'keep' | 'zero') {
   const offset = j2w68KeyRecordOffset(row, col);
@@ -239,15 +258,25 @@ export function expectJ2w68ProgrammingAfter(
     // claude-x-keyover-20261123t144443z: a set over another assignment returns the
     // previous mode's fields to their defaults and writes the new ones (DKS → remap,
     // remap → FN, FN → media, media → DKS, remap over remap). A set over a macro
-    // record clears the macro: its six words become zero and the page total is
-    // the frame's KEY_ALL_STEP (the remaining total; measured with a remap).
+    // record ends the macro: the record takes the new mode and fields, its six
+    // words become zero and the page total is the frame's KEY_ALL_STEP (the
+    // remaining total), but prog_key_t step count, is_roll, is_combo and
+    // roll_delay keep their macro values until a reset (measured with a remap,
+    // claude-x-keyover and claude-studio-clean-stale-20261123t152141z; the same
+    // rule is predicted for DKS, FN and media).
     let offset: number;
     if (isJ2w68KeyRecordMacro(after, row, col) && le16(after, j2w68KeyRecordOffset(row, col) + f.progStep) > 0) {
       const remaining = allStepOf(after) - le16(after, j2w68KeyRecordOffset(row, col) + f.progStep);
       if (allStep !== remaining) throw new RangeError('A set over a macro must carry the layer total without that macro');
+      const start = j2w68KeyRecordOffset(row, col);
+      const leftover = Uint8Array.from(after.subarray(start + macroLeftoverStart, start + macroLeftoverEnd));
       offset = clearToFactory(after, row, col, 'zero');
+      after.set(leftover, offset + macroLeftoverStart);
       setAllStep(after, allStep);
     } else {
+      if (hasJ2w68MacroLeftovers(after, row, col)) {
+        throw new RangeError('This key keeps the step count and flags of an ended macro; a set over them was not measured: reset the key first');
+      }
       offset = isJ2w68KeyRecordDefault(after, row, col) || !isJ2w68KeyRecordResettable(after, row, col)
         ? requireFactoryRecord(after, row, col, names[mode]) : clearToFactory(after, row, col, 'keep');
       if (allStep !== allStepOf(after)) throw new RangeError('A KEY frame that changes the total step count was not measured');

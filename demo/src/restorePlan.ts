@@ -124,10 +124,10 @@ class Simulation {
     this.rollback(mark);
     return 'mismatch';
   }
-  // The first candidate that is kept, or the reasons of all.
-  firstOf(family: RestoreFamily, candidates: readonly (readonly (readonly [J2w68WriteRequest, string])[])[], accept: () => boolean) {
+  // The first candidate that is kept (shortest first unless `ordered`), or the reasons of all.
+  firstOf(family: RestoreFamily, candidates: readonly (readonly (readonly [J2w68WriteRequest, string])[])[], accept: () => boolean, ordered = false) {
     const reasons: string[] = [];
-    for (const sequence of [...candidates].sort((a, b) => a.length - b.length)) {
+    for (const sequence of ordered ? candidates : [...candidates].sort((a, b) => a.length - b.length)) {
       const reason = this.attempt(family, sequence, accept);
       if (reason === null) return null;
       if (reason !== 'mismatch' && !reasons.includes(reason)) reasons.push(reason);
@@ -338,10 +338,21 @@ function planKeyRecord(ctx: LayerContext, row: number, col: number) {
   }
   const sequence: (readonly [J2w68WriteRequest, string])[] = wipe && isJ2w68MacroOrComboKey(row, col) ? staleWordWipe(layer, row, col) : [];
   // A set replaces any other assignment (claude-x-keyover-20261123t144443z); a default target needs a reset.
-  if (wanted) sequence.push([wanted, `${item}: ${describe(wanted)}`]);
-  else if (!sequence.length) sequence.push([{ kind: 'key-reset', layer, row, col }, `${item}: reset to the default record`]);
+  const set = wanted ? [wanted, `${item}: ${describe(wanted)}`] as const : null;
+  const reset = [{ kind: 'key-reset', layer, row, col } as J2w68WriteRequest, `${item}: reset to the default record`] as const;
+  if (set) sequence.push(set);
+  else if (!sequence.length) sequence.push(reset);
+  // A set over a macro leaves the macro's step count and flags in the record
+  // (claude-studio-clean-stale-20261123t152141z), and a set over such remains was
+  // not measured: set, reset (which clears them; the set already zeroed the
+  // words) and set again, or reset first (which keeps the macro's words).
+  const candidates = [sequence];
+  if (set && wanted?.kind !== 'key-macro') {
+    candidates.push([set, [reset[0], `${item}: reset (clears the step count and flags the set leaves)`], [set[0], `${item}: ${describe(wanted)} again`]]);
+    candidates.push([[reset[0], `${item}: reset to the default record first`], set]);
+  }
   const accept = () => sameMasked() && (targetIsMacro || !wipe || sameBytes(wordsOf(page(), row, col), wordsOf(target, row, col)));
-  const reasons = sim.firstOf(family, [sequence], accept);
+  const reasons = sim.firstOf(family, candidates, accept, true);
   if (reasons !== null) {
     out.push({ family, item, reason: reasons.length ? reasons.join('; ') : `no supported write sequence reproduces this record exactly (${describe(wanted)})` });
     return;
