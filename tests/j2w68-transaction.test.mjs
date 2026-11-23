@@ -680,10 +680,12 @@ test('counter-strafe waits (bounded) for a late receipt so it cannot land in the
 });
 
 // The unsolicited SAVE_END the keyboard sends about 200 ms after every Fn release
-// (claude-fn-save-stage-20261123t045906z). Its shape is not a classified status.
+// (claude-fn-save-stage-20261123t045906z). From then on every status frame of the
+// power session carries ff at 12 and 16 (SAVE_END) or 8 and 12 (KEY receipts),
+// so the Fn frame is byte-identical to a real SAVE_END (claude-studio-fnspam-*).
 const fnReleaseSaveEnd = unhex('00fe000000c100c900000000ff000000ff00ff00');
 
-test('a Fn-release SAVE_END during a write or a save makes it unconfirmed, never retried', async () => {
+test('a Fn-release SAVE_END where no status is expected makes a write unconfirmed, never retried', async () => {
   // After a DEV write (a family that produces no reply at all).
   const afterSend = await device({}, {
     onWrite(logical, f) {
@@ -694,10 +696,10 @@ test('a Fn-release SAVE_END during a write or a save makes it unconfirmed, never
   });
   const a = await write(afterSend, { kind: 'dev', field: 'isWinLock', value: 1 }, unhex(bases.devInit));
   assert.equal(a.outcome, 'unconfirmed');
-  assert.match(a.problems.join(' '), /unrecognized input report/);
+  assert.match(a.problems.join(' '), /Unexpected status frame class: save-end/);
   assert.equal(afterSend.log.writes.length, 1);
 
-  // In the middle of the readback of a lighting write.
+  // In the middle of the readback of a lighting write: recorded, and it still decides.
   let sent = false;
   let injected = false;
   const duringRead = await device({}, {
@@ -705,17 +707,24 @@ test('a Fn-release SAVE_END during a write or a save makes it unconfirmed, never
     onRequest(logical, f) {
       if (sent && !injected && logical[0] === 0x08 && logical[1] === 0 && logical[2] === 0x11) {
         injected = true;
-        f.emit(fnReleaseSaveEnd);
+        f.fnRelease();
       }
     },
   });
   const b = await write(duringRead, { kind: 'light', field: 'baoheR', value: 0xde }, unhex(bases.lightCfg));
   assert.equal(b.outcome, 'unconfirmed');
-  assert.match(b.problems.join(' '), /readback did not complete/);
+  assert.match(b.problems.join(' '), /Unexpected status frame class: save-end/);
   assert.equal(duringRead.log.writes.length, 1);
 
-  // A save cannot take it for its own SAVE_END: alone, or next to the real one.
-  for (const replies of [f => [fnReleaseSaveEnd], f => [f.saveEnd(), fnReleaseSaveEnd]]) {
+  // After a KEY write (answered by a KEY receipt, not a SAVE_END).
+  const key = await device({ dev: devWith(2, 2) }, { onWrite: (logical, f) => (logical[1] === 0x03 ? (f.fnRelease(), undefined) : undefined) });
+  const c = await write(key, { kind: 'counter-strafe', mode: 'snap' }, Uint8Array.from(key.pages[0x13]));
+  assert.equal(c.outcome, 'unconfirmed');
+  assert.equal(key.log.writes.length, 1);
+});
+
+test('two SAVE_ENDs for a save or a self-saving write are unconfirmed; a lone foreign one cannot be told apart', async () => {
+  for (const replies of [f => [f.saveEnd(), fnReleaseSaveEnd], f => [fnReleaseSaveEnd, f.saveEnd()]]) {
     const fake = await device({}, {
       onWrite(logical, f) {
         if (logical[1] !== 0xc9) return undefined;
@@ -723,13 +732,74 @@ test('a Fn-release SAVE_END during a write or a save makes it unconfirmed, never
         return replies(f);
       },
     });
-    const c = await save(fake, { kind: 'mag', bank: 0 }, { m1: unhex(bases.magBank) });
-    assert.equal(c.outcome, 'unconfirmed');
-    assert.match(c.problems.join(' '), /unrecognized input report/);
+    const result = await save(fake, { kind: 'mag', bank: 0 }, { m1: unhex(bases.magBank) });
+    assert.equal(result.outcome, 'unconfirmed');
+    assert.match(result.problems.join(' '), /2 SAVE_END frames arrived where one answers this save/);
     assert.equal(fake.log.writes.length, 1);
   }
   const driver = await device({}, { onWrite: (logical, f) => logical[1] === 0xf2 ? [f.saveEnd(), fnReleaseSaveEnd] : undefined });
-  const d = await save(driver, { kind: 'driver' }, driverBase());
-  assert.equal(d.outcome, 'unconfirmed');
+  assert.equal((await save(driver, { kind: 'driver' }, driverBase())).outcome, 'unconfirmed');
   assert.equal(driver.log.writes.length, 1);
+
+  // A foreign SAVE_END first and the real one during the readback: still two.
+  let saved = false;
+  let injected = false;
+  const late = await device({}, {
+    onWrite(logical, f) {
+      if (logical[1] !== 0xc9) return undefined;
+      f.bankTokens[0] = new DataView(logical.buffer).getUint32(3, true);
+      saved = true;
+      f.fnRelease();
+      return [];
+    },
+    onRequest(logical, f) {
+      if (saved && !injected && logical[0] === 0x08 && logical[1] === 0 && logical[2] === 0x0f) { injected = true; f.emit(f.saveEnd()); }
+    },
+  });
+  const d = await save(late, { kind: 'mag', bank: 0 }, { m1: unhex(bases.magBank) }, { saveEndTimeoutMs: 5 });
+  assert.equal(d.outcome, 'unconfirmed');
+  assert.match(d.problems.join(' '), /2 SAVE_END frames/);
+
+  // AirRate: one real plus one foreign SAVE_END.
+  const g24 = await device({}, { onWrite: (logical, f) => (logical[1] === 0x0f ? (f.pages[0x0f][0] = logical[2], [f.saveEnd(), fnReleaseSaveEnd]) : undefined) });
+  const e = await write(g24, { kind: 'g24', speed: 4 }, unhex(bases.g24));
+  assert.equal(e.outcome, 'unconfirmed');
+  assert.match(e.problems.join(' '), /2 save-end status frames/);
+
+  // The keyboard's SAVE_END missing and a Fn release's in its place: indistinguishable,
+  // so the result rests on the readback (here the token did change).
+  const alone = await device({}, {
+    onWrite(logical, f) {
+      if (logical[1] !== 0xc9) return undefined;
+      f.bankTokens[0] = new DataView(logical.buffer).getUint32(3, true);
+      return [fnReleaseSaveEnd];
+    },
+  });
+  assert.equal((await save(alone, { kind: 'mag', bank: 0 }, { m1: unhex(bases.magBank) })).outcome, 'saved');
+});
+
+test('after a Fn release the sticky-ff SAVE_END and receipts still confirm a save and writes', async () => {
+  const fake = await device({ dev: devWith(2, 2) }, { stickyFlags: true });
+  const mag = await write(fake, { kind: 'mag', bank: 2, row: 4, col: 5, patch: { fixDownValue: 190 } }, unhex(bases.magBank));
+  assert.equal(mag.outcome, 'applied');
+  assert.equal(mag.statuses[0].flags, true);
+  const strafe = await write(fake, { kind: 'counter-strafe', mode: 'snap' }, Uint8Array.from(fake.pages[0x13]));
+  assert.equal(strafe.outcome, 'applied');
+  assert.deepEqual(strafe.statuses.map(s => [s.kind, s.flags]), [['key-receipt', true]]);
+  const saved = await save(fake, { kind: 'mag', bank: 2 }, { m3: mag.after.images.m3 });
+  assert.equal(saved.outcome, 'saved');
+  assert.deepEqual(saved.statuses.map(s => [s.kind, s.flags]), [['save-end', true]]);
+  assert.ok(fake.log.statuses.includes('00fe00000000000000000000ff000000ff00ff00'), 'the measured sticky SAVE_END shape');
+  // A KEY save of the active layer with the sticky SAVE_END, as Studio's 08 c1 save got it.
+  const layer = await save(fake, { kind: 'key', layer: 2 }, { p3: strafe.after.images.p3 });
+  assert.equal(layer.outcome, 'saved');
+});
+
+test('a SAVE_END during a pre-read or a read-only page read fails the read; no frame is sent', async () => {
+  const reading = await device({}, { onRequest(logical, f) { if (logical[0] === 0x08 && logical[1] === 0 && logical[2] === 0x11) f.fnRelease(); } });
+  await assert.rejects(readJ2w68ImagesOnOpenHidDevice(reading.device, ['light', 'mb'], AbortSignal.timeout(30_000)),
+    /Unexpected save-end status frame during a page read/);
+  const pre = await device({}, { onRequest(logical, f) { if (logical[0] === 0x08 && logical[1] === 0 && logical[2] === 0x11) f.fnRelease(); } });
+  await assert.rejects(write(pre, { kind: 'light', field: 'baoheR', value: 0xde }, unhex(bases.lightCfg)), /during a page read/);
+  assert.deepEqual(pre.log.writes, []);
 });

@@ -550,9 +550,17 @@ export function decodeJ2w68G24Config(page: Uint8Array) {
 // established as "active" or "dirty" markers, and the tail bytes vary between
 // otherwise identical requests. A classification identifies a status frame;
 // it never confirms that a write landed — only a complete readback does.
+//
+// After the first Fn release of a power session every later status frame
+// carries the ff flags until the keyboard restarts (claude-studio-fnspam-*):
+// SAVE_END then reads 00 fe 00 00 00 <k> 00 <m> 00 00 <0|e2> 00 ff 00 00 00 ff 00 ff 00
+// (byte 10 is a sticky HOOK_ED id) and KEY receipts have ff at 8, 12 and 14.
+// The Fn release's own unsolicited SAVE_END is byte-identical to any other
+// SAVE_END of that session, so it can only be recognised as an extra or
+// unexpected status, never by its bytes.
 
 export type J2w68Status =
-  | { kind: 'save-end'; keyId: number | null; magId: number | null }
+  | { kind: 'save-end'; keyId: number | null; magId: number | null; hookId: number | null; flags: boolean }
   | { kind: 'key-receipt'; keyId: number; magId: number | null; flags: boolean; tail: number[] }
   | { kind: 'mag-receipt'; magId: number; flags: boolean; tail: number[] };
 
@@ -570,9 +578,12 @@ export function classifyJ2w68Status(logical: Uint8Array): J2w68Status | null {
   if (id === J2W68_MASTER_CMD.SAVE_END) {
     const keyId = logical[5];
     const magId = logical[7];
-    if (!zeroExcept(logical, 2, 20, [5, 7, 18]) || logical[18] !== 0xff ||
+    const hookId = logical[10];
+    const flag = logical[12];
+    if (!zeroExcept(logical, 2, 20, [5, 7, 10, 12, 16, 18]) || logical[18] !== 0xff ||
+        flag !== logical[16] || (flag !== 0 && flag !== 0xff) || (hookId !== 0 && hookId !== J2W68_MASTER_CMD.HOOK_ED) ||
         (keyId !== 0 && !keyIds.includes(keyId)) || (magId !== 0 && !magIds.includes(magId))) return null;
-    return { kind: 'save-end', keyId: keyId || null, magId: magId || null };
+    return { kind: 'save-end', keyId: keyId || null, magId: magId || null, hookId: hookId || null, flags: flag === 0xff };
   }
   if (magIds.includes(id)) {
     const flag = logical[6];

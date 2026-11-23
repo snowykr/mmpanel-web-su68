@@ -11,7 +11,9 @@
 //      arrives; it is never required and its bytes are never matched. Families
 //      differ on hardware: magnetic writes answer `00 c9…`, KEY writes `00 c1…`,
 //      and DEV, LIGHT_CFG, MB and MC writes get no reply frame at all. A frame of
-//      a class the family never produces makes the result unconfirmed,
+//      a class the family never produces, or a second status of its class up
+//      to the end of the readback, makes the result unconfirmed: a Fn release's
+//      SAVE_END is byte-identical to a real one and is caught only that way,
 //   7. re-read every image. The readback decides: the target must equal the exact
 //      expected after-image from j2w68_expect.ts and every other image its preimage.
 //
@@ -211,10 +213,13 @@ function wireOf(frame: J2w68Input) {
   return new Uint8Array(frame.data.buffer, frame.data.byteOffset, frame.data.byteLength);
 }
 
-// Page and bank readers are strict about fragment order. A status frame that
-// arrives late (a receipt or SAVE_END) is recorded and skipped; anything else
+// Page and bank readers are strict about fragment order. In the readback of a
+// write or save (`late` given) a status frame that arrives (a late receipt or
+// SAVE_END, or a foreign one such as a Fn release's) is recorded and skipped;
+// the caller counts the recorded statuses. In a pre-read or a read-only session
+// (`late` null) no status is expected, so one fails the read. Anything else
 // reaches the reader and fails the read.
-function readerTransport(channel: J2w68Channel, late: StatusRecord[], trace?: J2w68Trace): J2w68Transport {
+function readerTransport(channel: J2w68Channel, late: StatusRecord[] | null, trace?: J2w68Trace): J2w68Transport {
   return {
     send: (reportId, data, deadline) => channel.send(reportId, data, deadline),
     async receive(deadline) {
@@ -225,6 +230,7 @@ function readerTransport(channel: J2w68Channel, late: StatusRecord[], trace?: J2
         const status = classifyJ2w68Status(logical);
         if (status) {
           trace?.('rx', wireOf(frame));
+          if (!late) throw new Error(`Unexpected ${status.kind} status frame during a page read (a Fn release on the keyboard sends one).`);
           late.push({ status, logical });
           continue;
         }
@@ -250,7 +256,7 @@ async function flushPending(channel: J2w68Channel, signal: AbortSignal, trace?: 
 const randomTail = () => crypto.getRandomValues(new Uint8Array(19));
 
 export async function readJ2w68Scene(
-  channel: J2w68Channel, keys: readonly J2w68ImageKey[], { signal, trace }: ReadOptions, late: StatusRecord[] = [],
+  channel: J2w68Channel, keys: readonly J2w68ImageKey[], { signal, trace }: ReadOptions, late: StatusRecord[] | null = null,
   { firmware = false }: { firmware?: boolean } = {},
 ): Promise<J2w68Scene> {
   const transport = readerTransport(channel, late, trace);
@@ -282,7 +288,7 @@ export async function readJ2w68Scene(
 // The pre-read of a write or save: DEV_INFO first, then the images.
 async function preRead(channel: J2w68Channel, keys: readonly J2w68ImageKey[], options: ReadOptions) {
   await flushPending(channel, options.signal, options.trace);
-  const scene = await readJ2w68Scene(channel, keys, options, [], { firmware: true });
+  const scene = await readJ2w68Scene(channel, keys, options, null, { firmware: true });
   if (scene.firmware !== J2W68_VERIFIED_FIRMWARE) throw new J2w68FirmwareError(scene.firmware);
   return scene;
 }
@@ -879,11 +885,15 @@ export async function runJ2w68Write(
   const implausible = result.statuses.filter(status => status.kind !== plan.receipt);
   if (implausible.length) result.problems.push(`Unexpected status frame class: ${implausible.map(status => status.kind).join(', ')}.`);
   if (plan.receipt && result.statuses.some(status => status.kind === plan.receipt)) result.receipt = 'present';
-  if (plan.receiptMode === 'final' && !stopped && result.framesSent === frames.length) {
-    const receipts = result.statuses.filter(status => status.kind === plan.receipt).length;
-    if (receipts !== 1) {
-      result.problems.push(receipts === 0 ? 'The final step pack was not answered by a KEY receipt.' : `The final step pack was answered ${receipts} times.`);
-    }
+  const receipts = result.statuses.filter(status => status.kind === plan.receipt).length;
+  if (plan.receiptMode === 'final' && !stopped && result.framesSent === frames.length && receipts === 0) {
+    result.problems.push('The final step pack was not answered by a KEY receipt.');
+  }
+  // Every family answers a write with at most one status. A second one up to the
+  // end of the readback is foreign (a Fn release's SAVE_END is byte-identical
+  // to a real one), so the result cannot rest on either.
+  if (plan.receipt && receipts > 1) {
+    result.problems.push(`${receipts} ${plan.receipt} status frames arrived where one answers this write; a foreign one (for example from a Fn release) cannot be told apart.`);
   }
   if (result.after) result.problems.push(...compareScene(before, result.after, plan.target, matches));
   if (result.problems.length === 0) {
@@ -948,6 +958,8 @@ export type J2w68StepCheck = {
 
 // Sequence replies are preceded and even interrupted by unsolicited SAVE_END-class
 // frames (claude-f-macro, claude-w-limits-save-*): drop and count them there only.
+// A Fn release's SAVE_END in that window is indistinguishable and dropped too;
+// it saves DEV and lighting only, and the content comparison still decides.
 function sequenceTransport(channel: J2w68Channel, late: StatusRecord[], interleaves: StatusRecord[], trace?: J2w68Trace): J2w68Transport {
   return {
     send: (reportId, data, deadline) => channel.send(reportId, data, deadline),
@@ -1070,6 +1082,12 @@ export async function runJ2w68Save(
   };
   let implausible = classify();
   if (implausible.length) result.problems.push(`Unexpected status frame class: ${implausible.map(status => status.kind).join(', ')}.`);
+  // A save is answered by one SAVE_END. A second one up to the end of the readback
+  // is foreign (a Fn release's is byte-identical), so neither can confirm the save.
+  const saveEnds = result.statuses.length - implausible.length;
+  if (saveEnds > 1) {
+    result.problems.push(`${saveEnds} SAVE_END frames arrived where one answers this save; a foreign one (for example from a Fn release) cannot be told apart.`);
+  }
   if (result.after) {
     const matches = (actual: Uint8Array) => sameBytes(actual, expectedTarget!);
     const tokenCheck = request.kind === 'mag' ? { key: target as J2w68BankKey, token: token! } : undefined;

@@ -265,7 +265,7 @@ test('the step check: unknown steps are not verified, wrong steps make the save 
   assert.deepEqual([plain.outcome, plain.steps.check], ['saved', 'none']);
 });
 
-test('the step check compares only known records; a Fn release inside a sequence reply fails it', async () => {
+test('the step check compares only known records; a Fn SAVE_END in a sequence reply is dropped, other input fails it', async () => {
   const fake = await device();
   const first = await write(fake, macro(), programming(programmingTokens['02']));
   const two = [{ ...Y, down: true, interval: 7 }, { ...Y, down: false, interval: 8 }];
@@ -275,13 +275,24 @@ test('the step check compares only known records; a Fn release inside a sequence
   assert.deepEqual([partial.steps.check, partial.steps.records, partial.steps.known], ['partly-verified', 2, 1]);
   assert.equal(new DataView(partial.after.images.p1.buffer).getUint32(4, true), 6);
 
-  const fnRelease = unhex('00fe000000c100c900000000ff000000ff00ff00');
+  // A Fn release's SAVE_END is byte-identical to the unsolicited frames of a sequence
+  // reply: it is dropped with them, and the step content still decides.
   let reads = 0;
   const fn = await device({}, { onRequest(logical, f) {
-    if (logical[0] === 0x08 && logical[1] === 0 && logical[2] === 0x03 && ++reads === 2) f.emit(fnRelease);
+    if (logical[0] === 0x08 && logical[1] === 0 && logical[2] === 0x03 && ++reads === 2) f.fnRelease();
   } });
   const set = await write(fn, macro(), programming(programmingTokens['02']));
-  const result = await save(fn, { kind: 'key', layer: 0, macroSteps: { 20: tap4 } }, { p1: set.after.images.p1 });
+  const dropped = await save(fn, { kind: 'key', layer: 0, macroSteps: { 20: tap4 } }, { p1: set.after.images.p1 });
+  assert.equal(dropped.outcome, 'saved');
+  assert.deepEqual([dropped.steps.check, dropped.steps.interleaves], ['verified', 7]);
+
+  // Any other input inside a sequence reply fails the check, and the save.
+  reads = 0;
+  const odd = await device({}, { onRequest(logical, f) {
+    if (logical[0] === 0x08 && logical[1] === 0 && logical[2] === 0x03 && ++reads === 2) f.emit('1000000000000000010507');
+  } });
+  const set2 = await write(odd, macro(), programming(programmingTokens['02']));
+  const result = await save(odd, { kind: 'key', layer: 0, macroSteps: { 20: tap4 } }, { p1: set2.after.images.p1 });
   assert.equal(result.outcome, 'unconfirmed');
   assert.equal(result.steps.check, 'failed');
   assert.match(result.problems.join(' '), /step check after the save did not complete/);
@@ -334,16 +345,33 @@ test('Combo: slot 9 with five triggers and five commands lands at bytes 200–22
   assert.equal(fake.log.writes.length, 2);
 });
 
-test('Combo SAVE_END carries sticky ids and is a save-end; the Fn-release frame is not, and makes a Combo write unconfirmed', async () => {
+test('Combo SAVE_END with sticky ids or flags is a save-end; a second (Fn) SAVE_END makes a Combo write unconfirmed', async () => {
   // claude-w-limits: CBK SAVE_END with the sticky KEY and magnetic ids at bytes 5 and 7.
   assert.equal(classifyJ2w68Status(unhex('00fe000000c100c900000000000000000000ff00'))?.kind, 'save-end');
-  const fnRelease = unhex('00fe000000c100c900000000ff000000ff00ff00');
-  assert.equal(classifyJ2w68Status(fnRelease), null);
-  const fake = await device({}, { onWrite: (logical, f) => (logical[1] === 0x0d ? (f.emit(fnRelease), undefined) : undefined) });
+  // After a Fn release (claude-studio-fnspam-*): byte-identical to the Fn release's own frame.
+  assert.equal(classifyJ2w68Status(unhex('00fe000000c100c900000000ff000000ff00ff00'))?.kind, 'save-end');
+  const fake = await device({}, { onWrite: (logical, f) => (logical[1] === 0x0d ? (f.fnRelease(), undefined) : undefined) });
   const result = await write(fake, { kind: 'combo-trigger', slot: 0, keys: [Z, Xc] }, unhex(bases.combo));
   assert.equal(result.outcome, 'unconfirmed');
-  assert.match(result.problems.join(' '), /unrecognized input report/);
+  assert.match(result.problems.join(' '), /2 save-end status frames/);
   assert.equal(fake.log.writes.length, 1);
+
+  // Only a Fn SAVE_END and the keyboard's own missing: indistinguishable, so the page readback decides.
+  const lone = await device({}, { onWrite: (logical, f) => {
+    if (logical[1] !== 0x0d) return undefined;
+    f.pages[0x0d].set(logical.subarray(5, 15), 22 * logical[3] + 2);
+    f.fnRelease();
+    return [];
+  } });
+  const accepted = await write(lone, { kind: 'combo-trigger', slot: 0, keys: [Z, Xc] }, unhex(bases.combo));
+  assert.deepEqual([accepted.outcome, accepted.persistence], ['applied', 'self-saved']);
+
+  // With the sticky flags on, an ordinary Combo write is confirmed.
+  const held = withPatch(bases.combo, [[66 + 2, 4], [66 + 3, 1]]);
+  const sticky = await device({ 0x0d: held }, { stickyFlags: true });
+  const ok = await write(sticky, { kind: 'combo-reset', slot: 3 }, held);
+  assert.equal(ok.outcome, 'applied');
+  assert.equal(ok.statuses[0].flags, true);
 });
 
 test('Combo without its SAVE_END is applied with persistence unknown', async () => {

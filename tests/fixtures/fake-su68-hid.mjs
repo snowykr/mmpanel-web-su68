@@ -22,6 +22,8 @@
 // sequenceFresh drops the one-request-behind behaviour; noSequenceInterleave
 // drops the unsolicited frames. init.steps = { [layer]: { [record]: steps } }
 // seeds saved steps (rows one-based). CBK frames are answered by SAVE_END.
+// stickyFlags starts with the ff flags a Fn release leaves on every later status
+// frame; api.fnRelease() emits the Fn release's SAVE_END and turns them on.
 //
 // The function is self-contained (no imports, no outer references) so browser
 // smoke tests can inject `createFakeSu68.toString()` into a page.
@@ -121,9 +123,18 @@ export function createFakeSu68(init = {}, options = {}) {
     return 0;
   }
 
+  // After a Fn release every status frame carries the ff flags until a restart
+  // (claude-studio-fnspam-*): SAVE_END at 12 and 16, KEY receipts at 8 and 12,
+  // magnetic receipts at 6 and 10 (the "fixed press" shape).
+  let sticky = options.stickyFlags === true;
   function emit(logical) {
     const frame = new Uint8Array(20);
     frame.set(logical.subarray(0, 20));
+    if (sticky && frame[0] === 0) {
+      if (frame[1] === 0xfe && frame[18] === 0xff) frame[12] = frame[16] = 0xff;
+      else if ([0xc1, 0xc2, 0xc8].includes(frame[1]) && frame[14] === 0xff) frame[8] = frame[12] = 0xff;
+      else if ([0xc9, 0xca, 0xcb].includes(frame[1]) && frame[12] === 0xff) frame[6] = frame[10] = 0xff;
+    }
     const wire = frame.map((byte, i) => byte ^ rxMask[i]);
     if (logical[0] === 0) log.statuses.push(toHex(frame));
     const event = new Event('inputreport');
@@ -324,6 +335,9 @@ export function createFakeSu68(init = {}, options = {}) {
     throw new Error(`Fake SU68 has no model for ${toHex(logical)}`);
   }
 
-  const api = { pages, bankTokens, log, status, saveEnd, keyReceipt, steps, dirty, device, emit: frame => emit(bytesOf(frame)) };
+  // A Fn release on the keyboard: from now on statuses carry the ff flags, and the
+  // keyboard sends its own SAVE_END (byte-identical to any other in this session).
+  const fnRelease = () => { sticky = true; emit(saveEnd(true)); };
+  const api = { pages, bankTokens, log, status, saveEnd, keyReceipt, steps, dirty, device, fnRelease, emit: frame => emit(bytesOf(frame)) };
   return api;
 }

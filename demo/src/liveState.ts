@@ -17,7 +17,7 @@ export const disconnectedNote = 'The keyboard disconnected. Unsaved RAM edits on
 export const ramOnlyNote = 'Applied (RAM only): lost on reconnect or power cycle until it is saved to the keyboard.';
 // Every Fn release on the keyboard makes the firmware run the 08 f2 save itself
 // (unsolicited SAVE_END, claude-fn-save-* 2026-11-23); banks and layers are not saved.
-export const fnSaveNote = 'Pressing Fn on the keyboard makes the firmware save device settings and lighting (as 08 f2 does), so those edits may already be saved; magnetic and Programming edits are not affected. A Fn press during a Studio write or save makes it unconfirmed.';
+export const fnSaveNote = 'Pressing Fn on the keyboard makes the firmware save device settings and lighting (as 08 f2 does), so those edits may already be saved; magnetic and Programming edits are not affected. A Fn press during a Studio read makes it fail, and during a write or save it usually makes it unconfirmed; its SAVE_END looks like any other, so a Combo write or save whose own SAVE_END went missing at that moment rests on its readback alone.';
 export const driverRamOnlyNote = 'Applied (RAM only): lost on reconnect or power cycle unless saved; any Fn release on the keyboard also saves device settings and lighting.';
 // The sequence pages report saved steps only (claude-f-macro, claude-w-limits-*).
 export const macroStepsNote = 'The steps were sent once, but the keyboard cannot report unsaved macro steps; "Save Programming layer" saves them and then reads them back.';
