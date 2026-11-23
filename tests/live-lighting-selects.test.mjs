@@ -10,8 +10,9 @@ import {
 import { readOwnedSu68Scene } from '../demo/src/liveReadSession.ts';
 
 // The lighting selects show the keyboard's active preset and MixCircle mode
-// (FINDINGS §36: the "Backlight preset" select showed FPS 22 after a read while
-// page 0x06 byte 0 was Normal 2, and a round re-applied 22 as "the original").
+// (claude-studio-coverage-20261123t083955z: the "Backlight preset" select showed
+// FPS 22 after a read while page 0x06 byte 0 was Normal 2, and the round
+// re-applied 22 as "the original"; docs/PROTOCOL.md#studio-hardware-rounds).
 const NORMAL = 2;
 const MC_NORMALLY = 7;
 const signal = () => AbortSignal.timeout(30_000);

@@ -267,7 +267,8 @@ export function writeBase(state: LiveState, request: J2w68WriteRequest, target: 
 // a re-read or a verified write replaces the image, and the control returns to
 // the device's current value. A select whose own default outlived a read showed
 // preset FPS (22) while the keyboard's active preset was Normal (2), and the
-// first coverage round re-applied 22 as "the original" (FINDINGS §36).
+// first coverage round re-applied 22 as "the original"
+// (claude-studio-coverage-20261123t083955z, docs/PROTOCOL.md#studio-hardware-rounds).
 export type DevicePick = { readonly page: Uint8Array | undefined; readonly value: number } | null;
 
 export function pickedOrDevice(pick: DevicePick, page: Uint8Array | undefined, device: number,
