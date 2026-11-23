@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { su68Labels, su68Matrix } from './su68Matrix';
+import { Su68Board } from './Su68Board';
 import {
   backlightModeOnlyPresets, comboSavedNote, driverRamOnlyNote, fnSaveNote, macroStepsNote, meRamOnlyNote, mixCircleModeOnlyModes,
   offeredMixCircleModes, pickedOrDevice, ramOnlyNote,
@@ -830,16 +831,13 @@ function PerKeyLightingPanel({ busy, scene, onReadScene, onWrite, onWriteBatch }
         <span className="muted">The stock "all keys" (全部按键) frame at column and row ff ff stores mode, custom and R,G,B in the page header (modes 4 and 2 measured, claude-x-me2); reset returns it to SINGLE and ff 00 ff (measured with custom colour 0, so it is offered only then). The Enter unify switch under Lighting (enter_unify) is what makes one effect apply to every key in the stock app; that physical effect was not observed. Saved with "Save MixEnter".</span>
       </div>
       <p className="muted" role="status">Batch keys: {checkedKeys.length ? checkedKeys.map(entry => entry.label).join(', ') : 'none checked'}.</p>
-      <div className="matrix-grid" role="group" aria-label="Per-key lighting batch keys">
-        {su68Labels.flatMap((rowLabels, r) => rowLabels.map((name, c) => {
-          const i = su68Matrix.findIndex(entry => entry.row === r && entry.column === c);
-          if (name === null || i < 0) return <span key={`${r}:${c}`} className="key-cell unbound" aria-hidden="true" />;
-          return <button key={i} type="button" className="key-cell" aria-pressed={checked.includes(i)} disabled={busy}
-            aria-label={`${name}, row ${r}, column ${c}, per-key lighting batch`} onClick={() => toggle(i)}>
-            <span className="key-label">{name}</span>
-          </button>;
-        }))}
-      </div>
+      <Su68Board label="Per-key lighting batch keys" className="matrix-grid" renderKey={({ row: r, column: c, label: name }, style) => {
+        const i = su68Matrix.findIndex(entry => entry.row === r && entry.column === c);
+        return <button key={i} type="button" className="key-cell" style={style} aria-pressed={checked.includes(i)} disabled={busy}
+          aria-label={`${name}, row ${r}, column ${c}, per-key lighting batch`} onClick={() => toggle(i)}>
+          <span className="key-label">{name}</span>
+        </button>;
+      }} />
       <div className="button-row">
         <button className="quiet" type="button" disabled={busy} onClick={() => setChecked(su68Matrix.map((_, i) => i))}>Check all keys</button>
         <button className="quiet" type="button" disabled={busy || checked.length === 0} onClick={() => setChecked([])}>Clear checked keys</button>

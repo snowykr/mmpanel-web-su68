@@ -1,19 +1,22 @@
-// Labels and widths are illustrative. IDs are UI positions, not hardware codes.
+import { su68LayoutRows, type Su68Key } from './su68Layout';
+
+// Labels are illustrative. IDs are UI positions, not hardware codes: `key-y-x`
+// is the x-th bound stock position of row y, so draft IDs are unchanged by the
+// geometry. Positions and widths come from the stock layout (su68Layout.ts).
+// The right-hand column follows the names the keyboard reports there
+// (docs/PROTOCOL.md coordinate passes): ` (stock ~), Del, PgUp, PgDn.
 const labels = [
-  ['Esc', '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '−', '=', 'Backspace', 'Del'],
-  ['Tab', 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '[', ']', '\\', 'PgUp'],
-  ['Caps', 'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', ';', "'", 'Enter', 'PgDn'],
-  ['L Shift', 'Z', 'X', 'C', 'V', 'B', 'N', 'M', ',', '.', '/', 'R Shift', '↑', 'End'],
+  ['Esc', '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '−', '=', 'Backspace', '`'],
+  ['Tab', 'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '[', ']', '\\', 'Del'],
+  ['Caps', 'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', ';', "'", 'Enter', 'PgUp'],
+  ['L Shift', 'Z', 'X', 'C', 'V', 'B', 'N', 'M', ',', '.', '/', 'R Shift', '↑', 'PgDn'],
   ['L Ctrl', 'Win', 'L Alt', 'Space', 'R Alt', 'Fn', 'R Ctrl', '←', '↓', '→'],
 ];
-const widths = new Map([
-  ['Backspace', 2], ['Tab', 1.5], ['\\', 1.5], ['Caps', 1.75], ['Enter', 2.25],
-  ['L Shift', 2.25], ['R Shift', 1.75], ['Space', 6.25],
-  ['L Ctrl', 1.25], ['Win', 1.25], ['L Alt', 1.25], ['R Alt', 1.25],
-]);
 
-export const rows = labels.map((row, y) => row.map((label, x) => ({
+export type FixtureKey = { id: string; label: string; geometry: Su68Key };
+
+export const rows: FixtureKey[][] = su68LayoutRows.map((keys, y) => keys.map((geometry, x) => ({
   id: `key-${y}-${x}`,
-  label,
-  width: widths.get(label) ?? 1,
+  label: labels[y][x],
+  geometry,
 })));

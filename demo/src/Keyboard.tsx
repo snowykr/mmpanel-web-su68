@@ -1,5 +1,6 @@
 import { useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
-import { rows } from './fixture';
+import { rows, type FixtureKey } from './fixture';
+import { Su68Board } from './Su68Board';
 
 type KeyboardProps = {
   selectedId: string;
@@ -10,6 +11,15 @@ type KeyboardProps = {
   brightness?: number;
   speed?: number;
 };
+
+const byPosition = new Map(rows.flat().map(key => [`${key.geometry.row}:${key.geometry.column}`, key] as const));
+const keyRow = (key: FixtureKey) => rows[key.geometry.row];
+const centre = (key: FixtureKey) => key.geometry.x + key.geometry.w / 2;
+
+// The key on another row nearest to `from` horizontally, as on a real board.
+function nearest(row: readonly FixtureKey[], from: FixtureKey) {
+  return row.reduce((best, key) => Math.abs(centre(key) - centre(from)) < Math.abs(centre(best) - centre(from)) ? key : best);
+}
 
 export function Keyboard({ selectedId, onSelect, legends, accent = 'var(--accent)', mode = 'off', brightness, speed }: KeyboardProps) {
   const [focusId, setFocusId] = useState(() => (
@@ -29,45 +39,41 @@ export function Keyboard({ selectedId, onSelect, legends, accent = 'var(--accent
     '--led-duration': `${ledDuration}s`,
   };
 
-  function navigate(event: KeyboardEvent<HTMLButtonElement>, row: number, column: number) {
+  function navigate(event: KeyboardEvent<HTMLButtonElement>, key: FixtureKey) {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const row = keyRow(key);
+    const index = row.indexOf(key);
+    let next: FixtureKey;
     switch (event.key) {
-      case 'ArrowLeft': column--; break;
-      case 'ArrowRight': column++; break;
-      case 'ArrowUp': row--; break;
-      case 'ArrowDown': row++; break;
+      case 'ArrowLeft': next = row[Math.max(0, index - 1)]; break;
+      case 'ArrowRight': next = row[Math.min(row.length - 1, index + 1)]; break;
+      case 'ArrowUp': next = nearest(rows[Math.max(0, key.geometry.row - 1)], key); break;
+      case 'ArrowDown': next = nearest(rows[Math.min(rows.length - 1, key.geometry.row + 1)], key); break;
       default: return;
     }
     event.preventDefault();
-    const nextRow = rows[Math.max(0, Math.min(rows.length - 1, row))];
-    const nextKey = nextRow[Math.max(0, Math.min(nextRow.length - 1, column))];
-    keyButtons.current.get(nextKey.id)?.focus();
+    keyButtons.current.get(next.id)?.focus();
   }
 
   return (
-    <div className={`key-scroll led-${mode}`} style={ledStyle} role="group" aria-label="Illustrative keyboard" aria-describedby="key-instructions">
-      <div className="keys">
-        {rows.map((row, y) => (
-          <div className="key-row" key={row[0].id}>
-            {row.map((key, x) => {
-              const legend = legends?.[key.id] ?? key.label;
-              return (
-                <button key={key.id} type="button" style={{ width: `calc(${key.width} * 2.6rem - .25rem)` }}
-                  ref={(element) => {
-                    if (element) keyButtons.current.set(key.id, element);
-                    else keyButtons.current.delete(key.id);
-                  }}
-                  tabIndex={key.id === focusId ? 0 : -1} aria-pressed={key.id === selectedId}
-                  aria-label={legend && legend !== key.label ? `${key.label}: ${legend}` : key.label}
-                  onFocus={() => setFocusId(key.id)} onKeyDown={(event) => navigate(event, y, x)}
-                  onClick={() => { setFocusId(key.id); onSelect(key.id); }}>
-                  {legend}
-                </button>
-              );
-            })}
-          </div>
-        ))}
-      </div>
+    <div className={`board-stage led-${mode}`} style={ledStyle} role="group" aria-label="Illustrative keyboard" aria-describedby="key-instructions">
+      <Su68Board renderKey={(geometry, style) => {
+        const key = byPosition.get(`${geometry.row}:${geometry.column}`)!;
+        const legend = legends?.[key.id] ?? key.label;
+        return (
+          <button key={key.id} type="button" className="kb-key" style={style}
+            ref={(element) => {
+              if (element) keyButtons.current.set(key.id, element);
+              else keyButtons.current.delete(key.id);
+            }}
+            tabIndex={key.id === focusId ? 0 : -1} aria-pressed={key.id === selectedId}
+            aria-label={legend && legend !== key.label ? `${key.label}: ${legend}` : key.label}
+            onFocus={() => setFocusId(key.id)} onKeyDown={(event) => navigate(event, key)}
+            onClick={() => { setFocusId(key.id); onSelect(key.id); }}>
+            {legend}
+          </button>
+        );
+      }} />
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useState } from 'react';
 import { su68Labels, su68Matrix } from './su68Matrix';
+import { Su68Board } from './Su68Board';
 import { lightEffects } from '../../tools/encode_j2w68_remap';
 import { j2w68ComboPageSelector } from '../../tools/decode_j2w68';
 import type { Su68BatchChange } from './liveReadSession';
@@ -358,22 +359,17 @@ function changedPatch({ row, column, ...original }: MatrixRecord, draft: KeyDraf
 function LiveKeyMap({ snapshot, selected, onSelect }: { snapshot: Snapshot | null; selected: string; onSelect: (position: string) => void }) {
   const records = new Map((snapshot?.records ?? []).map(record => [positionId(record), record]));
   return (
-    <div className="matrix-grid" role="group" aria-label="Live key map">
-      {su68Labels.flatMap((row, rowIndex) => row.map((label, column) => {
-        if (label === null) {
-          return <span key={`${rowIndex}:${column}`} className="key-cell unbound" aria-hidden="true" />;
-        }
-        const id = `${rowIndex}:${column}`;
-        const record = records.get(id);
-        return (
-          <button key={id} type="button" className="key-cell" aria-pressed={selected === id}
-            aria-label={`${label}, row ${rowIndex}, column ${column}`} onClick={() => onSelect(id)}>
-            <span className="key-label">{label}</span>
-            <span className="key-value">{record ? record.fixedPress : '—'}</span>
-          </button>
-        );
-      }))}
-    </div>
+    <Su68Board label="Live key map" className="matrix-grid" renderKey={({ row: rowIndex, column, label }, style) => {
+      const id = `${rowIndex}:${column}`;
+      const record = records.get(id);
+      return (
+        <button key={id} type="button" className="key-cell" style={style} aria-pressed={selected === id}
+          aria-label={`${label}, row ${rowIndex}, column ${column}`} onClick={() => onSelect(id)}>
+          <span className="key-label">{label}</span>
+          <span className="key-value">{record ? record.fixedPress : '—'}</span>
+        </button>
+      );
+    }} />
   );
 }
 
@@ -529,21 +525,19 @@ function LiveMagneticBatch({ status, snapshot, batch, onApplyMagneticBatch }: Pi
             onChange={event => setSelection(event.currentTarget.checked ? new Set(eligible.map(position => position.id)) : new Set())} />{' '}
             {allSelected ? 'Clear all eligible positions' : `Select all eligible positions (${eligible.length})`}
           </label>
-          <div className="matrix-grid" role="group" aria-label="Eligible stock-labelled positions">
-            {su68Labels.flatMap((rowLabels, row) => rowLabels.map((label, column) => {
-              const position = label === null ? undefined : eligibleByPosition.get(`${row}:${column}`);
-              if (!position) return <span key={`${row}:${column}`} className="key-cell unbound" aria-hidden="true" />;
-              return (
-                <button key={position.id} type="button" className="key-cell" aria-pressed={selection.has(position.id)}
-                  disabled={interactionBlocked}
-                  aria-label={`${position.label}, row ${position.row}, column ${position.column}, ${fieldLabel} ${position.record[field]}`}
-                  onClick={() => toggle(position.id)}>
-                  <span className="key-label">{position.label}</span>
-                  <span className="key-value">{position.record[field]}</span>
-                </button>
-              );
-            }))}
-          </div>
+          <Su68Board label="Eligible stock-labelled positions" className="matrix-grid" renderKey={({ row, column }, style) => {
+            const position = eligibleByPosition.get(`${row}:${column}`);
+            if (!position) return <span key={`${row}:${column}`} className="key-cell unbound" style={style} aria-hidden="true" />;
+            return (
+              <button key={position.id} type="button" className="key-cell" style={style} aria-pressed={selection.has(position.id)}
+                disabled={interactionBlocked}
+                aria-label={`${position.label}, row ${position.row}, column ${position.column}, ${fieldLabel} ${position.record[field]}`}
+                onClick={() => toggle(position.id)}>
+                <span className="key-label">{position.label}</span>
+                <span className="key-value">{position.record[field]}</span>
+              </button>
+            );
+          }} />
         </>}
         <div className="two-up">
           <label className="field"><span>Batch field</span>
