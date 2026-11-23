@@ -8,7 +8,7 @@ import {
 import {
   adoptScene, adoptSnapshot, afterBatch, afterBatchFailure, afterFailure, afterMagneticEdit, afterSave, afterWrite,
   applyIfCurrent, clearUnsaved, emptyLiveState, hidDisconnected, markUnsaved, saveBase, sessionDisconnected,
-  knownMacroSteps, unsavedFamilyOf, writeBase,
+  knownMacroSteps, stepCheckNote, unconfirmedMacroRecords, unsavedFamilyOf, writeBase,
 } from '../demo/src/liveState.ts';
 import { J2w68StaleError } from '../tools/j2w68_transaction.ts';
 
@@ -274,11 +274,19 @@ test('macros: the page-verified write lists the layer as unsaved and keeps its s
   assert.deepEqual(knownMacroSteps(state, 0, state.scene), { 20: steps });
   assert.deepEqual(knownMacroSteps(state, 1, state.scene), {});
 
-  // The UI Disconnect keeps the steps (the keyboard keeps its RAM); an in-flight macro write on the record forgets them.
+  // The UI Disconnect keeps the steps (the keyboard keeps its RAM); an in-flight macro write on the record
+  // marks them unknown, and a later save of that layer says so instead of "did not write".
   const kept = sessionDisconnected(state);
   assert.deepEqual(kept.macroSteps, state.macroSteps);
   const flight = sessionDisconnected(state, { families: ['p1'], label: 'Macro on T', owner: state.scene, macro: { layer: 0, row: 1, col: 5 } });
-  assert.deepEqual(flight.macroSteps, {});
+  assert.deepEqual(flight.macroSteps, { '0:20': 'unconfirmed' });
+  assert.deepEqual(knownMacroSteps(flight, 0, state.scene), {});
+  assert.deepEqual(unconfirmedMacroRecords(flight, 0, state.scene), [20]);
+  const lostNote = afterSave(flight, { kind: 'key', layer: 0 }, { outcome: 'saved', framesSent: 1, frame: new Uint8Array(), token: 1,
+    previousToken: 2, restsOnSaveEnd: false, saveEnd: true, before: state.scene, after: null, statuses: [], problems: [],
+    steps: { check: 'not-verified', reason: 'unknown-steps', records: 1, known: 0, reads: 0, interleaves: 0 } }, 'Save Programming layer 1', ['dev', 'p1']);
+  assert.match(lostNote.note.text, /A macro write on row 1, column 5 was not confirmed in this page session/);
+  assert.doesNotMatch(lostNote.note.text, /did not write/);
 
   const save = { kind: 'key', layer: 0, macroSteps: knownMacroSteps(state, 0, state.scene) };
   const saved = await saveOwnedSu68(hid, signal(), save, saveBase(state, save).base, state.scene);
@@ -306,4 +314,30 @@ test('Combo writes never enter the unsaved list and say they saved themselves', 
     assert.deepEqual(state.unsaved, []);
     assert.match(note.text, /Combo writes save themselves/);
   }
+});
+
+test('a self-saving write in progress at the UI Disconnect is listed as "may already be saved", not as a RAM edit', async () => {
+  const { fake, hid } = rig();
+  fake.pages[0x0d].set(unhex(bases.combo));
+  const state = adoptScene(emptyLiveState, await readOwnedSu68Scene(hid, signal(), ['combo', 'dev']));
+  const next = sessionDisconnected(state, { families: [], label: 'Combo slot 1 trigger keys', owner: state.scene, selfSaving: 'combo' });
+  assert.deepEqual(next.unsaved, [], 'not an unsaved RAM edit');
+  assert.equal(next.selfSavedUnknown.length, 1);
+  assert.match(next.selfSavedUnknown[0].text, /outcome unknown.*may already be saved/);
+  // Reading the Combo page again shows what the write left: the notice goes, and so does the binding.
+  const reread = adoptScene(next, await readOwnedSu68Scene(hid, signal(), ['combo'], state.scene));
+  assert.deepEqual(reread.selfSavedUnknown, []);
+  assert.equal(reread.unsavedDevice, null);
+  // A HID disconnect of that keyboard clears it with everything else.
+  assert.deepEqual(hidDisconnected(next, disconnectEvent(fake.device)).selfSavedUnknown, []);
+});
+
+test('step-check wording names the reason: layout, unconfirmed save, unknown steps, count mismatch', () => {
+  const base = { records: 2, known: 0, reads: 0, interleaves: 0 };
+  assert.match(stepCheckNote({ ...base, check: 'not-verified', reason: 'layout', records: 0 }), /page total disagrees with its macro records/);
+  assert.doesNotMatch(stepCheckNote({ ...base, check: 'not-verified', reason: 'layout', records: 0 }), /0 macro/);
+  assert.match(stepCheckNote({ ...base, check: 'not-verified', reason: 'save-unconfirmed' }), /save itself was not confirmed/);
+  assert.match(stepCheckNote({ ...base, check: 'not-verified', reason: 'unknown-steps' }), /did not write the 2 macro/);
+  assert.match(stepCheckNote({ ...base, check: 'failed', reason: 'count-mismatch' }), /step count other than the one this page session wrote/);
+  assert.match(stepCheckNote({ ...base, check: 'partly-verified', known: 1 }, [31]), /row 2, column 1 was not confirmed/);
 });

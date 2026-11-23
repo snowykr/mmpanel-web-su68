@@ -53,12 +53,19 @@ export type LiveState = {
   // keyed "<layer index>:<record index>", so a save can check them on the
   // sequence page. Bound to `macroDevice` like the unsaved list (kept by the UI
   // Disconnect, cleared by a HID disconnect or another keyboard).
-  macroSteps: Readonly<Record<string, readonly J2w68MacroStep[]>>;
+  // The marker 'unconfirmed' stands for a macro write or clear on that record whose
+  // outcome is unknown (unconfirmed, interrupted or in progress at the UI Disconnect).
+  macroSteps: Readonly<Record<string, readonly J2w68MacroStep[] | 'unconfirmed'>>;
   macroDevice: object | null;
+  // Self-saving writes (Combo, AirRate) in progress when the UI Disconnect was
+  // pressed: they may already be saved. Not RAM edits, so not in `unsaved`; bound
+  // to `unsavedDevice`, and dropped when their image is read again.
+  selfSavedUnknown: readonly { image: J2w68ImageKey; text: string }[];
 };
 
 export const emptyLiveState: LiveState = {
   snapshot: null, scene: null, previous: null, unsaved: [], unsavedDevice: null, generation: 0, macroSteps: {}, macroDevice: null,
+  selfSavedUnknown: [],
 };
 
 const macroKey = (layer: number, row: number, col: number) => `${layer}:${row * 15 + col}`;
@@ -67,22 +74,31 @@ const macroKey = (layer: number, row: number, col: number) => `${layer}:${row * 
 export function knownMacroSteps(state: LiveState, layer: number, owner: object | undefined): J2w68KnownMacroSteps {
   if (!owner || !state.macroDevice || !isSameLiveDevice(state.macroDevice, owner)) return {};
   return Object.fromEntries(Object.entries(state.macroSteps)
-    .filter(([key]) => key.startsWith(`${layer}:`)).map(([key, steps]) => [Number(key.split(':')[1]), steps]));
+    .filter(([key, steps]) => key.startsWith(`${layer}:`) && steps !== 'unconfirmed')
+    .map(([key, steps]) => [Number(key.split(':')[1]), steps as readonly J2w68MacroStep[]]));
 }
 
-export function knownMacroStepsOf(state: LiveState, layer: number, row: number, col: number): readonly J2w68MacroStep[] | undefined {
+// Records of a layer whose last macro write or clear in this session has an unknown outcome.
+export function unconfirmedMacroRecords(state: LiveState, layer: number, owner: object | undefined): number[] {
+  if (!owner || !state.macroDevice || !isSameLiveDevice(state.macroDevice, owner)) return [];
+  return Object.entries(state.macroSteps).filter(([key, steps]) => key.startsWith(`${layer}:`) && steps === 'unconfirmed')
+    .map(([key]) => Number(key.split(':')[1]));
+}
+
+export function knownMacroStepsOf(state: LiveState, layer: number, row: number, col: number) {
   return state.macroSteps[macroKey(layer, row, col)];
 }
 
 // A macro write or clear that may have landed without a verified outcome.
 export function forgetMacroSteps(state: LiveState, request: J2w68WriteRequest, owner: object): LiveState {
   return request.kind === 'key-macro' || request.kind === 'key-reset'
-    ? setMacroSteps(state, request.layer, request.row, request.col, null, owner) : state;
+    ? setMacroSteps(state, request.layer, request.row, request.col, 'unconfirmed', owner) : state;
 }
 
-function setMacroSteps(state: LiveState, layer: number, row: number, col: number, steps: readonly J2w68MacroStep[] | null, owner: object): LiveState {
+function setMacroSteps(state: LiveState, layer: number, row: number, col: number,
+  steps: readonly J2w68MacroStep[] | 'unconfirmed' | null, owner: object): LiveState {
   const sameDevice = state.macroDevice === null || isSameLiveDevice(state.macroDevice, owner);
-  const macroSteps: Record<string, readonly J2w68MacroStep[]> = { ...(sameDevice ? state.macroSteps : {}) };
+  const macroSteps: Record<string, readonly J2w68MacroStep[] | 'unconfirmed'> = { ...(sameDevice ? state.macroSteps : {}) };
   if (steps) macroSteps[macroKey(layer, row, col)] = steps;
   else delete macroSteps[macroKey(layer, row, col)];
   const empty = Object.keys(macroSteps).length === 0;
@@ -110,7 +126,12 @@ function resetUnsavedForDevice(current: LiveState, owner: object): LiveState {
   let state = current;
   if (state.macroDevice !== null && !isSameLiveDevice(state.macroDevice, owner)) state = { ...state, macroSteps: {}, macroDevice: null };
   if (state.unsavedDevice === null || isSameLiveDevice(state.unsavedDevice, owner)) return state;
-  return { ...state, unsaved: [], unsavedDevice: null };
+  return { ...state, unsaved: [], unsavedDevice: null, selfSavedUnknown: [] };
+}
+
+// The unsaved list's device binding is released once nothing is listed.
+function releaseUnsavedDevice(state: LiveState): LiveState {
+  return state.unsaved.length || state.selfSavedUnknown.length ? state : { ...state, unsavedDevice: null };
 }
 
 // The table a verified write leaves unsaved; AirRate and Combo save themselves.
@@ -158,7 +179,10 @@ export function adoptScene(current: LiveState, next: LiveScene): LiveState {
       same(updated.configuration, snapshot.configuration);
     if (updated && !unchanged && isSameLiveDevice(updated, snapshot)) snapshot = updated;
   }
-  return { ...state, scene, snapshot };
+  // A fresh read of a self-saving page shows what an interrupted write left.
+  const selfSavedUnknown = state.selfSavedUnknown.filter(entry => !next.images[entry.image]);
+  const adopted = { ...state, scene, snapshot, selfSavedUnknown };
+  return selfSavedUnknown.length === state.selfSavedUnknown.length ? adopted : releaseUnsavedDevice(adopted);
 }
 
 export function adoptSnapshot(current: LiveState, snapshot: LiveSnapshot): LiveState {
@@ -196,18 +220,28 @@ export function hidDisconnected(state: LiveState, event: Event): LiveState {
 
 // A write or save in progress when the UI Disconnect was pressed: its result
 // callback will not run, so its families are listed with an unknown outcome.
-// `macro` names the record of a macro write or clear, whose steps become unknown.
+// `macro` names the record of a macro write or clear, whose steps become unknown;
+// `selfSaving` the page of a self-saving write (Combo, AirRate), which may already be saved.
 export type InFlightTask = {
   families: readonly UnsavedFamily[]; label: string; owner: object; macro?: { layer: number; row: number; col: number };
+  selfSaving?: J2w68ImageKey;
 };
 
 // The UI's own Disconnect: images go, but the keyboard still holds its RAM edits.
 export function sessionDisconnected(state: LiveState, inFlight: InFlightTask | null = null): LiveState {
   let next: LiveState = {
     ...emptyLiveState, unsaved: state.unsaved, unsavedDevice: state.unsavedDevice, generation: state.generation + 1,
-    macroSteps: state.macroSteps, macroDevice: state.macroDevice,
+    macroSteps: state.macroSteps, macroDevice: state.macroDevice, selfSavedUnknown: state.selfSavedUnknown,
   };
-  if (inFlight?.macro) next = setMacroSteps(next, inFlight.macro.layer, inFlight.macro.row, inFlight.macro.col, null, inFlight.owner);
+  if (inFlight?.macro) next = setMacroSteps(next, inFlight.macro.layer, inFlight.macro.row, inFlight.macro.col, 'unconfirmed', inFlight.owner);
+  if (inFlight?.selfSaving) {
+    const sameDevice = next.unsavedDevice === null || isSameLiveDevice(next.unsavedDevice, inFlight.owner);
+    next = {
+      ...next, unsaved: sameDevice ? next.unsaved : [], unsavedDevice: sameDevice && next.unsavedDevice ? next.unsavedDevice : inFlight.owner,
+      selfSavedUnknown: [...(sameDevice ? next.selfSavedUnknown : []), { image: inFlight.selfSaving,
+        text: `${inFlight.label}: outcome unknown (Disconnect was pressed while it was in progress). It saves itself, so it may already be saved; read the keyboard again` }],
+    };
+  }
   for (const family of inFlight?.families ?? []) {
     next = recordUnsaved(next, family, `${inFlight!.label}: outcome unknown (Disconnect was pressed while it was in progress; read the keyboard again)`, inFlight!.owner);
   }
@@ -251,7 +285,7 @@ export function afterWrite(
   const isMacroKey = request.kind === 'key-macro' || request.kind === 'key-reset';
   if (result.outcome === 'unconfirmed') {
     // The written record's steps are no longer known.
-    const next = isMacroKey ? setMacroSteps(state, request.layer, request.row, request.col, null, result.before) : state;
+    const next = isMacroKey ? setMacroSteps(state, request.layer, request.row, request.col, 'unconfirmed', result.before) : state;
     return {
       state: forget(next, reads),
       note: { tone: 'alert', text: `${label} was not confirmed. ${result.problems.join(' ')} The keyboard may have changed: read it again before another write. Nothing was retried or restored.` },
@@ -277,16 +311,25 @@ export function afterWrite(
   return { state: next, note: { tone: 'status', text } };
 }
 
-export function stepCheckNote(steps: J2w68StepCheck | undefined) {
+const recordName = (index: number) => `row ${Math.floor(index / 15)}, column ${index % 15}`;
+
+// `unconfirmed`: records of the saved layer whose last macro write or clear in this
+// session has an unknown outcome.
+export function stepCheckNote(steps: J2w68StepCheck | undefined, unconfirmed: readonly number[] = []) {
   if (!steps) return '';
+  const lost = unconfirmed.length
+    ? ` A macro write on ${unconfirmed.map(recordName).join(' and ')} was not confirmed in this page session, so its steps are unknown.` : '';
   switch (steps.check) {
     case 'none': return '';
     case 'verified': return ` Macro steps verified on the sequence page for all ${steps.records} macro(s) (${steps.reads} reads).`;
-    case 'partly-verified': return ` Macro steps verified for ${steps.known} of ${steps.records} macro(s); the others were not written in this page session and could not be compared.`;
-    case 'not-verified': return steps.known === 0
-      ? ` Macro steps not verified: this page session did not write the ${steps.records} macro(s) on this layer, so their steps are unknown.`
-      : ' Macro steps not verified, because the save itself was not confirmed.';
-    case 'failed': return ' Macro steps could not be verified on the sequence page.';
+    case 'partly-verified': return ` Macro steps verified for ${steps.known} of ${steps.records} macro(s); the others could not be compared.${lost || ' They were not written in this page session.'}`;
+    case 'not-verified':
+      if (steps.reason === 'layout') return ' Macro steps not verified: the page total disagrees with its macro records, so the sequence layout is unknown.';
+      if (steps.reason === 'save-unconfirmed') return ' Macro steps not verified, because the save itself was not confirmed.';
+      return ` Macro steps not verified: their steps are unknown to this page session.${lost || ` It did not write the ${steps.records} macro(s) on this layer.`}`;
+    case 'failed':
+      if (steps.reason === 'count-mismatch') return ' Macro steps not verified: the saved page reports a step count other than the one this page session wrote.';
+      return ' Macro steps could not be verified on the sequence page.';
   }
 }
 
@@ -301,13 +344,14 @@ export function afterFailure(state: LiveState, failure: unknown, label: string, 
 
 export function afterSave(state: LiveState, request: J2w68SaveRequest, result: J2w68SaveResult, label: string,
   reads: readonly J2w68ImageKey[]): { state: LiveState; note: LiveNote } {
+  const lost = request.kind === 'key' ? unconfirmedMacroRecords(state, request.layer, result.before) : [];
   if (result.outcome === 'unconfirmed') {
     return {
       state: forget(state, reads),
-      note: { tone: 'alert', text: `${label}: the save was sent once but was not confirmed. ${result.problems.join(' ')}${stepCheckNote(result.steps)} Read the keyboard again. The save was not resent.` },
+      note: { tone: 'alert', text: `${label}: the save was sent once but was not confirmed. ${result.problems.join(' ')}${stepCheckNote(result.steps, lost)} Read the keyboard again. The save was not resent.` },
     };
   }
-  const steps = stepCheckNote(result.steps);
+  const steps = stepCheckNote(result.steps, lost);
   let next = result.after ? adoptScene(state, result.after) : state;
   const token = result.token === null ? '' : ` New token 0x${result.token.toString(16).padStart(8, '0')}.`;
   const basis = result.token === null
@@ -317,7 +361,7 @@ export function afterSave(state: LiveState, request: J2w68SaveRequest, result: J
     // Only entries of the device that was saved; an empty list stays empty.
     if (next.unsavedDevice && isSameLiveDevice(next.unsavedDevice, result.before)) {
       const unsaved = clearUnsaved(next.unsaved, savedFamilyOf(request));
-      next = { ...next, unsaved, unsavedDevice: unsaved.length ? next.unsavedDevice : null };
+      next = releaseUnsavedDevice({ ...next, unsaved });
     }
     return { state: next, note: { tone: 'status', text: `${label}: saved to keyboard (SAVE_END received, readback as expected).${token}${basis}${steps}` } };
   }

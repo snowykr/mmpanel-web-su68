@@ -189,7 +189,9 @@ export function useLiveRead() {
         return error;
       },
       { families: [unsavedFamilyOf(request)].filter(f => f !== null), label, owner,
-        macro: request.kind === 'key-macro' || request.kind === 'key-reset' ? { layer: request.layer, row: request.row, col: request.col } : undefined },
+        macro: request.kind === 'key-macro' || request.kind === 'key-reset' ? { layer: request.layer, row: request.row, col: request.col } : undefined,
+        // A self-saving write may already be saved when its outcome is lost.
+        selfSaving: request.kind.startsWith('combo-') ? 'combo' : request.kind === 'g24' ? 'g24' : undefined },
     );
   }
 
@@ -354,13 +356,13 @@ export function useLiveRead() {
   function onApply(row: number, column: number, patch: Omit<MagneticRecord, 'row' | 'column'>) {
     void apply({ ...patch, row, column }, false);
   }
-  const { snapshot, scene, previous, unsaved, macroSteps } = live;
+  const { snapshot, scene, previous, unsaved, macroSteps, selfSavedUnknown } = live;
   const canRestore = previous !== null && snapshot !== null && previous.snapshot === snapshot;
   function onRestore() { if (previous && canRestore) void apply(previous.record, true); }
   const batchSummary: LiveBatchSummary | null = batch && { ...batch,
     readback: status !== 'reading' && snapshot && batch.failure ? batch.failure.compareReadback(snapshot) : null,
   };
-  return { status, error, snapshot, scene, unsaved, macroSteps, writeNote, batch: batchSummary, bank, setBank, firmware, pageCrcs, page, trace,
+  return { status, error, snapshot, scene, unsaved, macroSteps, selfSavedUnknown, writeNote, batch: batchSummary, bank, setBank, firmware, pageCrcs, page, trace,
     restorePosition: canRestore && previous ? { row: previous.record.row, column: previous.record.column } : null,
     onRead: read, onActivateMagneticBank: activateMagneticBank, onReadInfo: readInfo, onReadPageCrcs: readPageCrcs,
     onReadPage: readPage, onReadLayer1Macro: () => readPage(0x02, true), onReadScene: readScene, onWrite: write,

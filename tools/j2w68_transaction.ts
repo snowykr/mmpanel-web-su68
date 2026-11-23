@@ -365,8 +365,17 @@ export type J2w68WriteRequest =
 type Family = 'mag' | 'key' | 'dev' | 'light' | 'mb' | 'mc' | 'g24' | 'combo';
 
 // KEY receipts usually arrive within 1–2 ms, but a KEY frame that followed
-// sequence-page reads was answered ~1.7 s late (claude-w-limits-save-*).
-export const J2W68_KEY_RECEIPT_TIMEOUT_MS = 3500;
+// sequence-page reads was answered ~1.7 s late (claude-w-limits-save-*). The
+// self-saving families (Combo, G24_SET) get the same bound for their SAVE_END
+// (~170–180 ms normally); the wait ends as soon as the status arrives.
+export const J2W68_LATE_STATUS_TIMEOUT_MS = 3500;
+export const J2W68_KEY_RECEIPT_TIMEOUT_MS = J2W68_LATE_STATUS_TIMEOUT_MS;
+
+// Measured macro totals: four 16-step macros on layer 1 (16/32/48/64), all exact
+// (claude-w-total-*). The step arrays share one firmware heap, so the total over
+// all three layers is bounded the same way.
+export const J2W68_MACRO_MAX_LAYER_STEPS = 64;
+export const J2W68_MACRO_MAX_TOTAL_STEPS = 64;
 
 type Built = {
   frames: J2w68Frame[];
@@ -414,6 +423,18 @@ function requireActiveLayer(scene: J2w68Scene, layer: number) {
   }
 }
 
+// Every KEY write on a layer was measured on pages whose all_step equals the sum
+// of their macro records; a reset carries a total computed from it. Refuse any
+// other page before a frame is sent.
+function requireConsistentMacroTotal(page: Uint8Array) {
+  const { allStep, keys } = decodeJ2w68ProgrammingPage(page);
+  const recorded = keys.reduce((sum, key) => sum + (key.mode === J2W68_KEY_MODE.PROG ? key.prog.step : 0), 0);
+  if (recorded !== allStep) {
+    throw new RangeError(`The page total of ${allStep} macro steps differs from its macro records (${recorded}); this layout was not measured`);
+  }
+  return allStep;
+}
+
 function keyPlan(request: Extract<J2w68WriteRequest, { kind: 'key-remap' | 'key-reset' | 'key-dks' | 'key-fn' | 'key-media' }>): Plan {
   const { layer, row, col } = request;
   intIn('Programming layer', layer, 0, 2);
@@ -425,7 +446,7 @@ function keyPlan(request: Extract<J2w68WriteRequest, { kind: 'key-remap' | 'key-
     build(scene) {
       requireActiveLayer(scene, layer);
       const page = image(scene, target);
-      const { allStep } = decodeJ2w68ProgrammingPage(page);
+      const allStep = requireConsistentMacroTotal(page);
       const address = { row, col, keyMem: layer, allStep };
       let frame: J2w68Frame;
       switch (request.kind) {
@@ -484,25 +505,33 @@ function macroPlan(request: Extract<J2w68WriteRequest, { kind: 'key-macro' }>): 
   const isCombo = flagIn('macro press-and-hold flag (is_combo)', request.isCombo);
   if (isRoll && isCombo) throw new RangeError('is_roll together with is_combo was never measured; choose one playback mode');
   const rollDelay = intIn('macro repeat gap (roll_delay)', request.rollDelay, 1, J2W68_MACRO_INTERVAL_MAX);
+  // Steps are matrix positions and emit that position's default keycode: a step
+  // on the macro's own key typed it once, and a step on a remapped key typed its
+  // default code (claude-phys3-20261123t071652z). Neither is refused.
   validateJ2w68MacroSteps(steps);
   const target = j2w68ProgrammingKey(layer);
   return {
-    family: 'key', target, reads: ['dev', target], receipt: 'key-receipt', receiptTimeoutMs: J2W68_KEY_RECEIPT_TIMEOUT_MS,
+    // All three Programming pages: the step total is bounded across the layers.
+    family: 'key', target, reads: ['dev', 'p1', 'p2', 'p3'], receipt: 'key-receipt', receiptTimeoutMs: J2W68_KEY_RECEIPT_TIMEOUT_MS,
     receiptMode: 'final', persistence: 'ram', alwaysSend: true,
     build(scene) {
       requireActiveLayer(scene, layer);
       const page = image(scene, target);
-      const { allStep, keys } = decodeJ2w68ProgrammingPage(page);
-      const recorded = keys.reduce((sum, key) => sum + (key.mode === J2W68_KEY_MODE.PROG ? key.prog.step : 0), 0);
-      if (recorded !== allStep) {
-        throw new RangeError(`The page total of ${allStep} macro steps differs from its macro records (${recorded}); this layout was not measured`);
-      }
+      const allStep = requireConsistentMacroTotal(page);
       const isMacro = isJ2w68KeyRecordMacro(page, row, col);
       if (!isMacro && !isJ2w68KeyRecordDefault(page, row, col)) {
         throw new RangeError('This key holds another assignment: a macro is set only on a default record or over an existing macro. Reset the key first');
       }
       const old = isMacro ? decodeJ2w68KeyRecord(page, row, col).prog.step : 0;
       const total = intIn('macro total step count', allStep - old + steps.length, steps.length, 0xffff);
+      if (total > J2W68_MACRO_MAX_LAYER_STEPS) {
+        throw new RangeError(`This would make ${total} macro steps on the layer; at most ${J2W68_MACRO_MAX_LAYER_STEPS} were measured`);
+      }
+      const others = J2W68_PROGRAMMING_KEYS.filter(key => key !== target)
+        .reduce((sum, key) => sum + requireConsistentMacroTotal(image(scene, key)), 0);
+      if (total + others > J2W68_MACRO_MAX_TOTAL_STEPS) {
+        throw new RangeError(`This would make ${total + others} macro steps across the three layers; at most ${J2W68_MACRO_MAX_TOTAL_STEPS} in total were measured (the firmware heap is shared)`);
+      }
       const frames = encodeJ2w68Macro({ row, col, keyMem: 0, allStep: total, isRoll, isCombo, rollDelay, steps });
       const expectation = expectJ2w68ProgrammingAfter(page, frames);
       return { frames, expected: expectation.expected, matches: expectation.matches, stepsUnverified: true };
@@ -530,7 +559,8 @@ function comboPlan(request: Extract<J2w68WriteRequest, { kind: `combo-${string}`
   if (request.kind === 'combo-command') comboKeys(request.keys, 1, 'command');
   return {
     // Hardware: every CBK frame was answered by SAVE_END after 168–181 ms and saved the page itself.
-    family: 'combo', target: 'combo', reads: ['combo', 'dev'], receipt: 'save-end', persistence: 'self-saved', alwaysSend: false,
+    family: 'combo', target: 'combo', reads: ['combo', 'dev'], receipt: 'save-end', receiptTimeoutMs: J2W68_LATE_STATUS_TIMEOUT_MS,
+    persistence: 'self-saved', alwaysSend: false,
     build(scene) {
       const page = image(scene, 'combo');
       let frame: J2w68Frame;
@@ -538,6 +568,11 @@ function comboPlan(request: Extract<J2w68WriteRequest, { kind: `combo-${string}`
         frame = encodeJ2w68ComboReset(slot);
       } else {
         const stored = decodeJ2w68ComboPage(page)[slot];
+        const unused = ({ row, col }: { row: number; col: number }) => row === 0xff && col === 0xff;
+        // Every measured slot got its trigger keys first; a command-only slot was never measured.
+        if (request.kind === 'combo-command' && stored.triggers.every(unused)) {
+          throw new RangeError('This slot has no trigger keys: set the trigger keys first (a command-only slot was not measured)');
+        }
         const other = (request.kind === 'combo-trigger' ? stored.commands : stored.triggers)
           .filter(({ row, col }) => !(row === 0xff && col === 0xff)).map(({ row, col }) => `${row},${col}`);
         if (request.keys.some(({ row, col }) => other.includes(`${row},${col}`))) {
@@ -607,6 +642,7 @@ function planJ2w68Write(request: J2w68WriteRequest): Plan {
         persistence: 'ram', alwaysSend: false,
         build(scene) {
           requireActiveLayer(scene, 2);
+          requireConsistentMacroTotal(image(scene, 'p3'));
           return { frame, ...exact(expectJ2w68CounterStrafeAfter(image(scene, 'p3'), frame)) };
         },
       };
@@ -698,7 +734,8 @@ function planJ2w68Write(request: J2w68WriteRequest): Plan {
     case 'g24': {
       if (request.speed !== 1 && request.speed !== 4) throw new RangeError('Only AirRate 1 and 4 were verified');
       return {
-        family: 'g24', target: 'g24', reads: ['g24', 'dev'], receipt: 'save-end', persistence: 'self-saved', alwaysSend: false,
+        family: 'g24', target: 'g24', reads: ['g24', 'dev'], receipt: 'save-end', receiptTimeoutMs: J2W68_LATE_STATUS_TIMEOUT_MS,
+        persistence: 'self-saved', alwaysSend: false,
         build(scene) {
           const page = image(scene, 'g24');
           const frame = encodeJ2w68G24Speed(request.speed);
@@ -951,6 +988,10 @@ export type J2w68SaveResult = {
 // were not found in two consecutive identical reads (the save is unconfirmed).
 export type J2w68StepCheck = {
   check: 'none' | 'verified' | 'partly-verified' | 'not-verified' | 'failed';
+  // Why a check is not-verified or failed: no known steps, the save itself not
+  // confirmed, a page total that disagrees with its records, a known record whose
+  // step count on the page differs, or the sequence reads.
+  reason?: 'unknown-steps' | 'save-unconfirmed' | 'layout' | 'count-mismatch' | 'sequence';
   records: number; known: number; reads: number;
   // Unsolicited SAVE_END-class frames dropped around and inside the sequence replies.
   interleaves: number;
@@ -1118,8 +1159,25 @@ async function checkSavedSteps(
     steps.known = layout.records.filter(record => record.block).length;
   }
   if (layout && layout.records.length === 0) return;
-  if (!layout || !result.after || result.problems.length || !result.saveEnd || steps.known === 0) {
+  if (!layout) {
     steps.check = 'not-verified';
+    steps.reason = 'layout';
+    return;
+  }
+  if (!result.after || result.problems.length || !result.saveEnd) {
+    steps.check = 'not-verified';
+    steps.reason = 'save-unconfirmed';
+    return;
+  }
+  if (layout.conflicts.length) {
+    steps.check = 'failed';
+    steps.reason = 'count-mismatch';
+    result.problems.push(`The saved page reports ${layout.conflicts.map(c => `${c.count} step(s) for record ${c.recordIndex}, where this session wrote ${c.known}`).join('; ')}.`);
+    return;
+  }
+  if (steps.known === 0) {
+    steps.check = 'not-verified';
+    steps.reason = 'unknown-steps';
     return;
   }
   const interleaves: StatusRecord[] = [];
@@ -1127,9 +1185,13 @@ async function checkSavedSteps(
     const verdict = await verifyJ2w68Sequence(channel, request.layer, layout.matches, options, late, interleaves);
     steps.reads = verdict.reads;
     steps.check = verdict.ok ? (steps.known === steps.records ? 'verified' : 'partly-verified') : 'failed';
-    if (!verdict.ok) result.problems.push(`The saved macro steps were not found in two consecutive identical reads of the sequence page (${verdict.reads} read(s)).`);
+    if (!verdict.ok) {
+      steps.reason = 'sequence';
+      result.problems.push(`The saved macro steps were not found in two consecutive identical reads of the sequence page (${verdict.reads} read(s)).`);
+    }
   } catch (failure) {
     steps.check = 'failed';
+    steps.reason = 'sequence';
     result.problems.push(`The step check after the save did not complete: ${failure instanceof Error ? failure.message : String(failure)}`);
   }
   steps.interleaves = interleaves.length;

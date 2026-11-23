@@ -20,7 +20,9 @@
 // page 0x08. Every sequence reply is preceded, and one of three fragments or
 // more is interrupted, by an unsolicited SAVE_END-class frame. Options:
 // sequenceFresh drops the one-request-behind behaviour; noSequenceInterleave
-// drops the unsolicited frames. init.steps = { [layer]: { [record]: steps } }
+// drops the unsolicited frames; sequenceDelayMs (1700 with hardwareTimings)
+// delays a reply that carries saved steps. A macro write gets new firmware words
+// sized by its step count unless it fits the record's allocation of this session. init.steps = { [layer]: { [record]: steps } }
 // seeds saved steps (rows one-based). CBK frames are answered by SAVE_END.
 // stickyFlags starts with the ff flags a Fn release leaves on every later status
 // frame; api.fnRelease() emits the Fn release's SAVE_END and turns them on.
@@ -214,8 +216,14 @@ export function createFakeSu68(init = {}, options = {}) {
       emit(saveEnd(true));
       if (count >= 3) fragments.splice(Math.floor(count / 2), 0, { status: saveEnd(true) });
     }
-    emit(fragments.shift());
+    // claude-w-limits-save-*: after a save the replies that carry the saved steps
+    // began ~1.7 s after the request (the stale first reply came at once).
+    const saved = body === real && !dirty[layer] && real.length !== 12;
+    const delay = saved ? options.sequenceDelayMs ?? (options.hardwareTimings ? 1700 : 0) : 0;
+    const first = fragments.shift();
     pending = fragments;
+    if (delay > 0) setTimeout(() => emit(first), delay);
+    else emit(first);
   }
 
   const status = (...pairs) => {
@@ -241,11 +249,26 @@ export function createFakeSu68(init = {}, options = {}) {
     record[53] = dksRow + 1; record[54] = dksCol; record[62] = 20;
     return record;
   }
-  function allocateWords(page, o) {
+  // The six step arrays of an n-step macro: LE16 intervals, then five byte arrays,
+  // each with an 8-byte header and rounded up to 8 bytes. This reproduces every
+  // measured spacing: 0x10 gaps for 2 and 4 steps, 24/16 for 6, 0x28 then 0x18 for
+  // 16 steps, and 16-step blocks 0xa0 apart (claude-w-limits, claude-w-total-*).
+  const round8 = value => Math.ceil(value / 8) * 8;
+  // Record → step capacity of the words it was given in this power session.
+  const allocations = [new Map(), new Map(), new Map()];
+  function allocateWords(page, o, layer, index, count) {
     const view = new DataView(page.buffer);
-    // claude-w-limits: 0x20003568, …590, …5a8, …5c0, …5d8, …5f0 (not uniformly spaced).
-    [0, 0x28, 0x40, 0x58, 0x70, 0x88].forEach((gap, i) => view.setUint32(o + 28 + 4 * i, wordCursor + gap, true));
-    wordCursor = wordCursor + 0xa0 > 0x2000ff00 ? 0x20003568 : wordCursor + 0xa0;
+    const words = Array.from({ length: 6 }, (_, i) => view.getUint32(o + 28 + 4 * i, true));
+    // An edit within the record's allocation keeps its words
+    // (claude-studio-macro-edit-combo-20261123t061335z, claude-w-limits runs 2–3).
+    if (words.every(word => word !== 0) && (allocations[layer].get(index) ?? 0) >= count) return;
+    const sizes = [round8(2 * count + 8), ...Array(5).fill(round8(count + 8))];
+    const block = sizes.reduce((sum, size) => sum + size, 0);
+    if (wordCursor + block > 0x2000ff00) wordCursor = 0x20003568;
+    let at = wordCursor;
+    sizes.forEach((size, i) => { view.setUint32(o + 28 + 4 * i, at, true); at += size; });
+    wordCursor += block;
+    allocations[layer].set(index, count);
   }
 
   function macroModel(logical) {
@@ -268,7 +291,7 @@ export function createFakeSu68(init = {}, options = {}) {
       const o = recordOffset(index);
       page[o] = 1;
       page.set([macro.count & 0xff, macro.count >> 8, macro.isRoll, macro.isCombo, macro.rollDelay & 0xff, macro.rollDelay >> 8], o + 20);
-      allocateWords(page, o);
+      allocateWords(page, o, layer, index, macro.count);
       new DataView(page.buffer).setUint32(4, macro.allStep, true);
       steps[layer].set(index, macro.steps);
       dirty[layer] = true;

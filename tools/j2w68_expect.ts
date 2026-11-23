@@ -274,19 +274,22 @@ export type J2w68MacroStepValue = { row: number; col: number; down: boolean; int
 export function expectJ2w68LayerSequence(page: Uint8Array, known: Readonly<Record<number, readonly J2w68MacroStepValue[]>>) {
   requireImage(page, J2W68_IMAGE_BYTES.PROGRAMMING, 'Programming page');
   const records: { recordIndex: number; offset: number; count: number; block: Uint8Array | null }[] = [];
+  // Known records whose step count on the page differs from the steps written: a mismatch.
+  const conflicts: { recordIndex: number; count: number; known: number }[] = [];
   let offset = 0;
   for (let index = 0; index < 75; index++) {
     const base = J2W68_PROGRAMMING_HEADER_BYTES + J2W68_KEY_RECORD_BYTES * index;
     if (page[base + J2W68_KEY_FIELD.mode] !== J2W68_KEY_MODE.PROG) continue;
     const count = le16(page, base + J2W68_KEY_FIELD.progStep);
     const steps = Object.hasOwn(known, index) ? known[index] : undefined;
+    if (steps && steps.length !== count) conflicts.push({ recordIndex: index, count, known: steps.length });
     const block = steps && steps.length === count ? expectJ2w68MacroSequenceBlock(steps) : null;
     records.push({ recordIndex: index, offset, count, block });
     offset += J2W68_SEQUENCE_BYTES_PER_STEP * count;
   }
   if (offset !== J2W68_SEQUENCE_BYTES_PER_STEP * allStepOf(page)) return null;
   return {
-    length: offset, records,
+    length: offset, records, conflicts,
     // True when every known block is at its place in `actual`.
     matches(actual: Uint8Array) {
       return actual.length === offset && records.every(({ offset: at, block }) =>

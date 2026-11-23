@@ -76,7 +76,8 @@ test('macro set: header and one pack per step, only the last answered; the page 
   assert.deepEqual([record.mode, record.prog.step, record.prog.isRoll, record.prog.isCombo, record.prog.rollDelay], [1, 4, 0, 0, 30]);
   assert.equal(new DataView(after.buffer).getUint32(4, true), 4);
   assert.ok(words(after, 1, 5).every(word => word >= 0x20000000 && word <= 0x2000ffff));
-  assert.deepEqual(Object.keys(result.after.images).sort(), ['dev', 'p1']);
+  // All three layers are read and compared: the step total is bounded across them.
+  assert.deepEqual(Object.keys(result.after.images).sort(), ['dev', 'p1', 'p2', 'p3']);
 });
 
 test('macro edit overwrites an existing macro with the new page total; a default record with stale words is accepted', async () => {
@@ -87,7 +88,20 @@ test('macro edit overwrites an existing macro with the new page total; a default
   assert.equal(edit.outcome, 'applied-steps-unverified');
   assert.equal(hex(edit.frames[0]), pad('080301000200010501020000011e00'));
   assert.equal(new DataView(edit.after.images.p1.buffer).getUint32(4, true), 2);
-  assert.notDeepEqual(words(edit.after.images.p1, 1, 5), words(first.after.images.p1, 1, 5), 'firmware assigns new words');
+  // claude-studio-macro-edit-combo: an edit within the record's allocation kept the words.
+  assert.deepEqual(words(edit.after.images.p1, 1, 5), words(first.after.images.p1, 1, 5));
+  // A larger macro needs a new allocation; either way only the range is checked.
+  const six = [...tap4, { ...X, down: true, interval: 5 }, { ...X, down: false, interval: 5 }];
+  const grown = await write(fake, macro(six), edit.after.images.p1);
+  assert.equal(grown.outcome, 'applied-steps-unverified');
+  assert.notDeepEqual(words(grown.after.images.p1, 1, 5), words(edit.after.images.p1, 1, 5));
+  // Measured allocation of one 16-step macro: 0x20003568, …590, …5a8, …5c0, …5d8, …5f0 (claude-w-limits).
+  const sixteen = Array.from({ length: 8 }, (_, i) => [
+    { row: 3, col: 1 + i, down: true, interval: 10 }, { row: 3, col: 1 + i, down: false, interval: 10 },
+  ]).flat();
+  const fresh = await device();
+  const big = await write(fresh, macro(sixteen), programming(programmingTokens['02']));
+  assert.deepEqual(words(big.after.images.p1, 1, 5), [0x20003568, 0x20003590, 0x200035a8, 0x200035c0, 0x200035d8, 0x200035f0]);
 
   // claude-phys-stale: a default record that still holds stale words from an earlier macro.
   const stale = programming(programmingTokens['02']);
@@ -413,4 +427,122 @@ test('Combo requests outside the measured scope are refused before sending', asy
   const three = withPatch(bases.combo, [[2, 4], [3, 1], [4, 4], [5, 2], [6, 4], [7, 3]]);
   const more = await device({ 0x0d: three });
   await assert.rejects(write(more, { kind: 'combo-trigger', slot: 0, keys: [Z, Xc] }, three), /reset the slot first/);
+});
+
+// ---------------------------------------------------------------------------
+// Review fixes: totals, timing, step-check reasons, measured step behaviour
+
+// Mode-1 records with the given step counts and a matching (or overridden) page total.
+function withMacros(page, records, total) {
+  const copy = Uint8Array.from(page);
+  const view = new DataView(copy.buffer);
+  let sum = 0;
+  for (const [row, col, count] of records) {
+    const o = recordOffset(row, col);
+    copy[o] = 1;
+    view.setUint16(o + 20, count, true);
+    [0, 0x28, 0x40, 0x58, 0x70, 0x88].forEach((gap, i) => view.setUint32(o + 28 + 4 * i, 0x20004000 + 0xa0 * (row * 15 + col) + gap, true));
+    sum += count;
+  }
+  view.setUint32(4, total ?? sum, true);
+  return copy;
+}
+const sixteenSteps = Array.from({ length: 8 }, (_, i) => [
+  { row: 3, col: 1 + i, down: true, interval: 10 }, { row: 3, col: 1 + i, down: false, interval: 10 },
+]).flat();
+
+test('every KEY write refuses a page whose total disagrees with its macro records, before any frame', async () => {
+  const odd = withMacros(programming(programmingTokens['02']), [[1, 5, 4]], 6);
+  const fake = await device({ 0x02: odd });
+  for (const request of [
+    { kind: 'key-reset', ...T }, // Clear would send a computed remaining total
+    { kind: 'key-remap', layer: 0, row: 0, col: 7, desRow: 4, desCol: 5 },
+    { kind: 'key-dks', layer: 0, row: 0, col: 7, desRow: 1, desCol: 8, interval: 20 },
+    { kind: 'key-fn', layer: 0, row: 0, col: 7, layerNum: 1 },
+    { kind: 'key-media', layer: 0, row: 0, col: 7, index: 3, data: 2 },
+    macro(),
+  ]) await assert.rejects(write(fake, request, odd), /differs from its macro records/, request.kind);
+  const layer3 = withMacros(programming(programmingTokens['13']), [], 2);
+  const strafe = await device({ dev: devWith(2, 2), 0x13: layer3 });
+  await assert.rejects(write(strafe, { kind: 'counter-strafe', mode: 'snap' }, layer3), /differs from its macro records/);
+  for (const f of [fake, strafe]) noIo(f);
+});
+
+test('macro totals: at most 64 steps on a layer and 64 across the three layers (claude-w-total)', async () => {
+  // 48 steps on layer 1: a 16-step macro reaches 64 (measured); more is refused.
+  const forty8 = withMacros(programming(programmingTokens['02']), [[0, 1, 16], [0, 2, 16], [0, 3, 16]]);
+  const fake = await device({ 0x02: forty8 });
+  const ok = await write(fake, macro(sixteenSteps), forty8);
+  assert.equal(ok.outcome, 'applied-steps-unverified');
+  assert.equal(new DataView(ok.after.images.p1.buffer).getUint32(4, true), 64);
+  // An edit at the limit that keeps the total is accepted; anything more is refused.
+  const edit = await write(fake, macro(sixteenSteps, { isRoll: 1 }), ok.after.images.p1);
+  assert.equal(edit.outcome, 'applied-steps-unverified');
+  await assert.rejects(write(fake, { ...macro(tap4.slice(0, 2)), row: 0, col: 4 }, edit.after.images.p1), /66 macro steps on the layer/);
+  // Across layers: 48 on layer 2 leaves room for 16 on layer 1.
+  const layer2 = withMacros(programming(programmingTokens['04']), [[0, 1, 16], [0, 2, 16], [0, 3, 16]]);
+  const across = await device({ 0x04: layer2 });
+  const at64 = await write(across, macro(sixteenSteps), programming(programmingTokens['02']));
+  assert.equal(at64.outcome, 'applied-steps-unverified');
+  await assert.rejects(write(across, { ...macro(tap4), row: 0, col: 7 }, at64.after.images.p1), /68 macro steps across the three layers/);
+  assert.equal(across.log.writes.length, 17, 'only the accepted macro was sent');
+});
+
+test('macro steps may press the macro key itself or a rebound key: they emit the default code (claude-phys3)', async () => {
+  const remapped = programming(programmingTokens['02']);
+  remapped[recordOffset(0, 10) + 9] = 4; // key 0 remapped
+  const fake = await device({ 0x02: remapped });
+  const own = await write(fake, { ...macro([{ row: 1, col: 9, down: true, interval: 0 }, { row: 1, col: 9, down: false, interval: 30 }]), row: 0, col: 9 }, remapped);
+  assert.equal(own.outcome, 'applied-steps-unverified');
+  const rebound = await write(fake, { ...macro([{ row: 1, col: 10, down: true, interval: 0 }, { row: 1, col: 10, down: false, interval: 30 }]), row: 0, col: 11 }, own.after.images.p1);
+  assert.equal(rebound.outcome, 'applied-steps-unverified');
+});
+
+test('a Combo command set on a slot without trigger keys is refused; Combo and AirRate wait for a late SAVE_END', async () => {
+  const fake = await device();
+  await assert.rejects(write(fake, { kind: 'combo-command', slot: 2, keys: [G] }, unhex(bases.combo)), /set the trigger keys first/);
+  noIo(fake);
+  for (const [request, base] of [[{ kind: 'combo-trigger', slot: 0, keys: [Z, Xc] }, bases.combo], [{ kind: 'g24', speed: 4 }, bases.g24]]) {
+    const late = await device({}, { saveEndDelayMs: 1700 });
+    const started = Date.now();
+    const result = await write(late, request, unhex(base));
+    assert.deepEqual([result.outcome, result.persistence, result.receipt], ['applied', 'self-saved', 'present'], request.kind);
+    assert.ok(Date.now() - started >= 1700);
+  }
+});
+
+test('a final-pack KEY receipt 1.7 s late still confirms the macro (it must not land after the readback)', async () => {
+  const fake = await device({}, { receiptDelayMs: 1700 });
+  const started = Date.now();
+  const result = await write(fake, macro(), programming(programmingTokens['02']));
+  assert.equal(result.outcome, 'applied-steps-unverified');
+  assert.equal(result.receipt, 'present');
+  assert.ok(Date.now() - started >= 1700);
+});
+
+test('the saved-step check reads 0x05 and 0x14 on layers 2 and 3, also with the 1.7 s reply delay', async () => {
+  for (const [layer, key, selector] of [[1, 'p2', 0x05], [2, 'p3', 0x14]]) {
+    const fake = await device({ dev: devWith(2, layer) }, { sequenceDelayMs: 1700 });
+    const set = await write(fake, { ...macro(), layer }, Uint8Array.from(fake.pages[[0x02, 0x04, 0x13][layer]]));
+    const started = Date.now();
+    const saved = await save(fake, { kind: 'key', layer, macroSteps: { 20: tap4 } }, { [key]: set.after.images[key] });
+    assert.deepEqual([saved.outcome, saved.steps.check, saved.steps.reads], ['saved', 'verified', 3], key);
+    assert.deepEqual(fake.log.requests.slice(-3), [selector, selector, selector]);
+    assert.ok(Date.now() - started >= 3400, 'two delayed replies');
+  }
+});
+
+test('step-check reasons: a known record with another step count fails the save; an inconsistent page is not verified', async () => {
+  const fake = await device();
+  const set = await write(fake, macro(), programming(programmingTokens['02']));
+  const two = [{ ...Y, down: true, interval: 0 }, { ...Y, down: false, interval: 20 }];
+  const result = await save(fake, { kind: 'key', layer: 0, macroSteps: { 20: two } }, { p1: set.after.images.p1 });
+  assert.equal(result.outcome, 'unconfirmed');
+  assert.deepEqual([result.steps.check, result.steps.reason, result.steps.reads], ['failed', 'count-mismatch', 0]);
+  assert.match(result.problems.join(' '), /4 step\(s\) for record 20, where this session wrote 2/);
+
+  const odd = withMacros(programming(programmingTokens['02']), [[1, 5, 4]], 6);
+  const inconsistent = await device({ 0x02: odd });
+  const saved = await save(inconsistent, { kind: 'key', layer: 0, macroSteps: { 20: tap4 } }, { p1: odd });
+  assert.deepEqual([saved.outcome, saved.steps.check, saved.steps.reason], ['saved', 'not-verified', 'layout']);
 });

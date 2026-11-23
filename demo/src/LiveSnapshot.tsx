@@ -55,6 +55,7 @@ type LiveSnapshotProps = {
   onSave?: LiveWritesProps['onSave'];
   unsaved?: LiveWritesProps['unsaved'];
   macroSteps?: LiveWritesProps['macroSteps'];
+  selfSavedUnknown?: LiveWritesProps['selfSavedUnknown'];
   onWriteCounterStrafe?: LiveWritesProps['onWriteCounterStrafe'];
 };
 
@@ -510,7 +511,7 @@ function DeviceSettingsReadback({ config }: { config: NonNullable<LivePageSummar
 export function LiveSnapshot({
   status, error, snapshot, batch, restorePosition, bank, setBank, firmware, pageCrcs, page, trace,
   onRead, onActivateMagneticBank, onReadInfo, onReadPageCrcs, onReadPage, onReadLayer1Macro, onDisconnect, onApply,
-  onApplyMagneticBatch, onRestore, canRestore, scene = null, writeNote = null, unsaved = [], macroSteps = {}, onReadScene, onWrite, onSave, onWriteCounterStrafe,
+  onApplyMagneticBatch, onRestore, canRestore, scene = null, writeNote = null, unsaved = [], macroSteps = {}, selfSavedUnknown = [], onReadScene, onWrite, onSave, onWriteCounterStrafe,
 }: LiveSnapshotProps) {
   const titleId = useId();
   const [selected, setSelected] = useState(positionId(su68Matrix[0]));
@@ -607,7 +608,7 @@ export function LiveSnapshot({
         </details>
         <LiveKeyEditor {...{ status, snapshot, restorePosition, onApply, onRestore, canRestore, selected, setSelected }} />
         <LiveMagneticBatch {...{ status, snapshot, batch, onApplyMagneticBatch }} />
-        {writes && <LiveWrites busy={status === 'reading'} scene={scene} unsaved={unsaved} macroSteps={macroSteps} {...writes} />}
+        {writes && <LiveWrites busy={status === 'reading'} scene={scene} unsaved={unsaved} macroSteps={macroSteps} selfSavedUnknown={selfSavedUnknown} {...writes} />}
         <LiveProfiles snapshot={snapshot} reading={status === 'reading'} />
         <LiveCapabilities />
         {trace.length > 0 && (

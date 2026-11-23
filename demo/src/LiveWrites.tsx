@@ -20,8 +20,11 @@ export type LiveWritesProps = {
   busy: boolean;
   scene: LiveScene | null;
   unsaved: readonly UnsavedEntry[];
-  // Steps of the macros this page session wrote, keyed "<layer index>:<record index>".
-  macroSteps: Readonly<Record<string, readonly J2w68MacroStep[]>>;
+  // Steps of the macros this page session wrote, keyed "<layer index>:<record index>";
+  // 'unconfirmed' marks a macro write or clear on that record whose outcome is unknown.
+  macroSteps: Readonly<Record<string, readonly J2w68MacroStep[] | 'unconfirmed'>>;
+  // Self-saving writes whose outcome was lost (they may already be saved).
+  selfSavedUnknown: readonly { image: J2w68ImageKey; text: string }[];
   onReadScene: (keys: readonly J2w68ImageKey[]) => void;
   onWrite: (request: J2w68WriteRequest, label: string) => void;
   onSave: (request: J2w68SaveRequest, label: string) => void;
@@ -183,6 +186,7 @@ const macroKeys = su68Matrix.filter(entry => isJ2w68MacroOrComboKey(entry.row, e
 const macroKeyOptions = macroKeys.map((entry, i) => [i, `${entry.label} (row ${entry.row}, column ${entry.column})`] as const);
 const keyIndexOf = (row: number, col: number) => macroKeys.findIndex(entry => entry.row === row && entry.column === col);
 const indexA = Math.max(0, keyIndexOf(2, 1));
+const indexT = Math.max(0, keyIndexOf(1, 5));
 type StepDraft = { key: number; down: boolean; interval: number };
 type Playback = 'once' | 'repeat' | 'hold';
 const playbackFlags: Record<Playback, { isRoll: 0 | 1; isCombo: 0 | 1 }> = {
@@ -199,7 +203,8 @@ const describeSteps = (steps: readonly J2w68MacroStep[]) => steps.map(step =>
   `${step.interval} ms → ${keyLabel(step.row - 1, step.col)} ${step.down ? 'press' : 'release'}`).join(', ');
 
 function MacroPanel({ busy, scene, macroSteps, onReadScene, onWrite }: LiveWritesProps) {
-  const [position, setPosition] = useState(indexA);
+  // The macro key is T and the default steps tap A, so the default macro does not press its own key.
+  const [position, setPosition] = useState(indexT);
   const [steps, setSteps] = useState<StepDraft[]>([{ key: indexA, down: true, interval: 0 }, { key: indexA, down: false, interval: 20 }]);
   const [playback, setPlayback] = useState<Playback>('once');
   const [rollDelay, setRollDelay] = useState(30);
@@ -210,7 +215,8 @@ function MacroPanel({ busy, scene, macroSteps, onReadScene, onWrite }: LiveWrite
   const record = page ? decodeJ2w68KeyRecord(page, row, col) : null;
   const isDefault = page ? isJ2w68KeyRecordDefault(page, row, col) : false;
   const isMacro = page ? isJ2w68KeyRecordMacro(page, row, col) : false;
-  const known = active === null ? undefined : macroSteps[`${active}:${row * 15 + col}`];
+  const entry = active === null ? undefined : macroSteps[`${active}:${row * 15 + col}`];
+  const known = entry === 'unconfirmed' ? undefined : entry;
   const request = active === null ? null : {
     kind: 'key-macro' as const, layer: active, row, col, ...playbackFlags[playback], rollDelay, steps: steps.map(toStep),
   };
@@ -226,7 +232,7 @@ function MacroPanel({ busy, scene, macroSteps, onReadScene, onWrite }: LiveWrite
   return (
     <Section title="Macro (active layer)">
       <p className="muted">A keyboard macro on a stock-labelled key (not Fn) of the active Programming layer: one header frame and one step frame per step, planned from the fresh complete page and sent once in order. Only the last step frame is answered. The page readback must equal the prediction exactly (macro mode, step count, playback flags, repeat gap, layer step total) except the six firmware RAM-address words of this key, which must be six 0x2000xxxx words. {macroStepsNote} Set is offered on a default record (stale words are fine) or over an existing macro (edit); reset a key with another assignment first. {ramOnlyNote}</p>
-      <p className="muted">Playback (measured on hardware): play once per press plays the steps once on each press; repeat while held repeats the whole sequence while the key is held, with the repeat gap between runs, and finishes the run in progress after release; press-and-hold chord presses all press steps together on the key press (their delays are ignored), holds them while the key is held and plays the release steps with their delays when it is released. Each step delay is the delay before that step (0–6000 ms).</p>
+      <p className="muted">Playback (measured on hardware): play once per press plays the steps once on each press; repeat while held repeats the whole sequence while the key is held, with the repeat gap between runs, and finishes the run in progress after release; press-and-hold chord presses all press steps together on the key press (their delays are ignored), holds them while the key is held and plays the release steps with their delays when it is released. Each step delay is the delay before that step (0–6000 ms). Steps send each key's default code: a remap or macro on a step key is ignored, and a step on the macro's own key types it once (measured, claude-phys3). At most 64 macro steps per layer and 64 across the three layers were measured; more is refused.</p>
       <div className="button-row">
         <button className="quiet" type="button" disabled={busy} onClick={() => onReadScene(['dev', 'p1', 'p2', 'p3'])}>Read Programming layers</button>
       </div>
@@ -234,7 +240,8 @@ function MacroPanel({ busy, scene, macroSteps, onReadScene, onWrite }: LiveWrite
       <p className="muted" role="status">{active === null || !page ? 'Read Programming layers to set a macro.'
         : `${target} on layer ${active + 1}: ${isMacro ? `macro with ${record!.prog.step} step(s), is_roll ${record!.prog.isRoll}, is_combo ${record!.prog.isCombo}, repeat gap ${record!.prog.rollDelay}`
           : isDefault ? 'default record' : `${modeNames[record!.mode] ?? `mode ${record!.mode}`} assignment (reset it before setting a macro)`}.${
-          isMacro ? known ? ` Steps written in this page session: ${describeSteps(known)}.` : ' Its steps are not known to this page session.' : ''}`}</p>
+          isMacro ? known ? ` Steps written in this page session: ${describeSteps(known)}.` : entry === 'unconfirmed'
+            ? ' A macro write or clear on this key was not confirmed in this page session; its steps are unknown.' : ' Its steps are not known to this page session.' : ''}`}</p>
       <div className="step-grid" role="group" aria-label="Macro steps">
         {steps.map((step, i) => <StepRow key={i} index={i} step={step} onChange={change => update(i, change)} />)}
       </div>
@@ -286,12 +293,13 @@ function ComboPanel({ busy, scene, onReadScene, onWrite }: LiveWritesProps) {
   const commandKeys = comboPairs(commands);
   const repeats = (keys: { row: number; col: number }[]) => new Set(keys.map(({ row, col }) => `${row},${col}`)).size !== keys.length;
   const triggerValid = triggerKeys.length >= 2 && !repeats(triggerKeys);
+  const hasTriggers = stored?.triggers.some(({ row, col }) => !(row === 0xff && col === 0xff)) ?? false;
   const commandValid = commandKeys.length >= 1 && !repeats(commandKeys);
   const slotName = `Combo slot ${slot + 1}`;
   return (
     <Section title="Combo slots (self-saving)">
       <p className="status" role="note">{comboSavedNote} Each Combo write is sent once, answered by SAVE_END and verified against the complete page 0x0d.</p>
-      <p className="muted">Playback (measured on hardware with Z+X → G): the trigger keys are not withheld (they type first), the command keys are held while the whole trigger chord is held, and when the chord breaks the trigger key still held is typed again as a tap. Triggers are 2–5 keys, commands 1–5 keys, stock-labelled keys other than Fn, no key twice and no key in both lists. Setting fewer keys than the slot already holds needs Reset first. The Combo flag (cbk_actived) is under Device settings.</p>
+      <p className="muted">Playback (measured on hardware with Z+X → G): the trigger keys are not withheld (they type first), the command keys are held while the whole trigger chord is held, and when the chord breaks the trigger key still held is typed again as a tap. Triggers are 2–5 keys, commands 1–5 keys, stock-labelled keys other than Fn, no key twice and no key in both lists. Set the trigger keys first: a slot with command keys only was not measured. Setting fewer keys than the slot already holds needs Reset first. The Combo flag (cbk_actived) is under Device settings.</p>
       <div className="button-row">
         <button className="quiet" type="button" disabled={busy} onClick={() => onReadScene(['combo', 'dev'])}>Read Combo slots</button>
       </div>
@@ -309,7 +317,7 @@ function ComboPanel({ busy, scene, onReadScene, onWrite }: LiveWritesProps) {
       <div className="button-row">
         <button className="primary" type="button" disabled={busy || !page || !triggerValid}
           onClick={() => onWrite({ kind: 'combo-trigger', slot, keys: triggerKeys }, `${slotName} trigger keys`)}>Set trigger keys</button>
-        <button className="primary" type="button" disabled={busy || !page || !commandValid}
+        <button className="primary" type="button" disabled={busy || !page || !commandValid || !hasTriggers}
           onClick={() => onWrite({ kind: 'combo-command', slot, keys: commandKeys }, `${slotName} command keys`)}>Set command keys</button>
         <button className="quiet" type="button" disabled={busy || !page}
           onClick={() => onWrite({ kind: 'combo-reset', slot }, `Reset ${slotName}`)}>Reset combo slot</button>
@@ -555,7 +563,7 @@ function DevicePanel({ busy, scene, onReadScene, onWrite }: LiveWritesProps) {
 // ---------------------------------------------------------------------------
 // Saving
 
-function SavePanel({ busy, scene, unsaved, onSave, onReadScene }: LiveWritesProps) {
+function SavePanel({ busy, scene, unsaved, selfSavedUnknown, onSave, onReadScene }: LiveWritesProps) {
   const dev = scene?.images.dev;
   const active = dev && dev[2] <= 2 ? dev[2] as 0 | 1 | 2 : null;
   const hasPage = active !== null && scene?.images[programmingKeys[active]] !== undefined;
@@ -569,6 +577,10 @@ function SavePanel({ busy, scene, unsaved, onSave, onReadScene }: LiveWritesProp
           <p className="status" role="status">Unsaved (RAM only) in this page session:</p>
           <ul>{unsaved.map(entry => <li key={entry.family}>{unsavedFamilyLabels[entry.family]}: {entry.changes.join('; ')}
             {entry.family === 'driver' && <span className="muted"> (may already be saved if Fn was pressed on the keyboard since)</span>}</li>)}</ul>
+        </>}
+        {selfSavedUnknown.length > 0 && <>
+          <p className="status" role="status">Self-saving writes with an unknown outcome (not RAM edits; they may already be saved):</p>
+          <ul>{selfSavedUnknown.map((entry, i) => <li key={i}>{entry.text}</li>)}</ul>
         </>}
         <p className="muted">This list is kept only in this page. A reload forgets it although the keyboard still holds the RAM edits until it reconnects or loses power, which is why the save buttons stay available without it.</p>
       </section>
