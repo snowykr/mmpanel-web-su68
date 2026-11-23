@@ -52,9 +52,10 @@ function sameBytes(a: Uint8Array, b: Uint8Array) {
 // host MagCfgReset literals 0/50/50/50/200/100/10. Measured on M3 Space
 // (claude-m-subcommands-20261122t194424z): from the factory record
 // `00 00 | 50 30 30 180 30 0` only rt_on changed 0 → 1, so the six LE16 fields
-// were already these values. The prediction writes all seven fields; on a record
-// holding other values that is the inference from the stock defaults, and the
-// transaction's complete readback decides (a different result is unconfirmed).
+// were already these values. Through Studio (claude-studio-controls-20261123t164555z)
+// M1 Space at fix_down 190 read back rt_on 1 and fix_down 180: the firmware
+// rewrites the stored values, not only the flag. The prediction writes all seven
+// fields; the complete readback still decides.
 // The reserved byte (record byte 1) was 0 and is kept; a record with another
 // reserved value is refused.
 export const J2W68_MAG_RESET_DEFAULT = {

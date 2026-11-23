@@ -639,7 +639,7 @@ function LightingPanel({ busy, scene, onReadScene, onWrite }: LiveWritesProps) {
           onClick={() => onWrite({ kind: 'mb', mode: preset, patch: Object.fromEntries(presetInputs.map(([name]) => [name, presetValue(name)])) },
             `Backlight preset ${presetLabel(preset)}`)}>Apply preset</button>
         <span className="muted">{presetModeOnly
-          ? `${presetLabel(preset)} (${preset}) has no preset record: the frame changes only the active preset byte (page 0x06 byte 0) and no record fields are stored (measured natively, claude-x-gaps; not yet through Studio on the real keyboard). Its light output was not observed.`
+          ? `${presetLabel(preset)} (${preset}) has no preset record: the frame changes only the active preset byte (page 0x06 byte 0) and no record fields are stored (claude-x-gaps; verified through Studio on the real keyboard, claude-studio-controls). Its light output was not observed.`
           : `Firmware stores only ${stored.join(', ').replace('rgb', 'r, g, b') || 'nothing'} for this preset; its other frame fields are sent from the stored record and are not stored.`}</span>
       </div>}
       {isEq && <>
@@ -673,7 +673,7 @@ function LightingPanel({ busy, scene, onReadScene, onWrite }: LiveWritesProps) {
           onClick={() => onWrite({ kind: 'mc', mode: mcMode, patch: Object.fromEntries(mcInputs.map(([name]) => [name, mcValue(name)])) },
             `MixCircle mode ${mcMode}`)}>Apply MixCircle mode</button>
         <span className="muted">{mcModeOnly
-          ? `Mode ${mcMode} has no record: the frame changes only the active mode byte (page 0x09 byte 0); no fields are stored and its effect was not observed (measured natively, claude-x-gaps2; not yet through Studio on the real keyboard).`
+          ? `Mode ${mcMode} has no record: the frame changes only the active mode byte (page 0x09 byte 0); no fields are stored and its effect was not observed (measured natively, claude-x-gaps2; mode 14 also through Studio on the real keyboard).`
           : 'Each mode is offered with the fields firmware stores for it (all 13 mapped natively, claude-x-gaps2; breath, normally and apm_gradient also through Studio on the real keyboard). speed2 is never stored.'}</span>
       </div>
     </Section>
@@ -797,7 +797,7 @@ function PerKeyLightingPanel({ busy, scene, onReadScene, onWrite, onWriteBatch }
         <button className="quiet" type="button" disabled={busy || !topMeasured} onClick={() => single('mt-mode0')}>Set MixTop mode 0 (turns the key on)</button>
         <button className="quiet" type="button" disabled={busy || !topMeasured} onClick={() => single('mt-gradient')}>Set MixTop gradient (mode 3, turns the key on)</button>
         <button className="quiet" type="button" disabled={busy || !topMeasured} onClick={() => single('mt-mode4')}>Set MixTop mode 4 (keeps on/off)</button>
-        <span className="muted">Mode-only frames, measured natively and not yet sent through Studio on the real keyboard; their light output was not observed. Mode 0 is sent with on (1) and stores on and mode 0 only (claude-x-mtreset). Gradient (mode 3) is sent with on (1) and stores on and mode 3 only, no colour (claude-x-gaps2); the MixTop record has no speed field; the only gradient speed is the global MixTop gradient speed (LIGHT_CFG byte 15, mt_gradient_speed, "MixTop gradient speed" under Lighting). Mode 4 is sent with the key's own on/off state and stores the mode byte only (claude-x-gaps2). Both colours are kept; "Set static colour" or "Reset MixTop key" returns the key to mode 1.</span>
+        <span className="muted">Mode-only frames, measured natively and verified through Studio on the real keyboard (claude-studio-controls); their light output was not observed. Mode 0 is sent with on (1) and stores on and mode 0 only (claude-x-mtreset). Gradient (mode 3) is sent with on (1) and stores on and mode 3 only, no colour (claude-x-gaps2); the MixTop record has no speed field; the only gradient speed is the global MixTop gradient speed (LIGHT_CFG byte 15, mt_gradient_speed, "MixTop gradient speed" under Lighting). Mode 4 is sent with the key's own on/off state and stores the mode byte only (claude-x-gaps2). Both colours are kept; "Set static colour" or "Reset MixTop key" returns the key to mode 1.</span>
       </div>
       <p className="muted" role="status">{!enter ? 'Read the per-key lighting pages to edit MixEnter.'
         : `${target} MixEnter record ${enter.index} (page 0x08 bytes ${enter.offset}–${enter.offset + 7}): ${meModeText(enter.mode)}; custom colour ${enter.custom}, R,G,B ${bytesText(enter.r, enter.g, enter.b)}; locked flag ${enter.locked}; bytes 2–3 ${bytesText(enter.follow, enter.reserved)}.${enterMeasured ? '' : ' This record holds an unmeasured value; no MixEnter write is offered for it.'}`}</p>
@@ -925,7 +925,7 @@ function DevicePanel({ busy, scene, onReadScene, onWrite, onSetFpsEnhance, fpsEn
           <button key={speed} className="quiet" type="button" disabled={busy}
             onClick={() => onWrite({ kind: 'g24', speed }, `AirRate ${speed}`)}>Set AirRate to {speed}{speed === 2 || speed === 3 ? ' (stored; no effect on the wired-only SU68)' : ''}</button>
         ))}
-        <span className="muted">G24_SET is self-saving: the keyboard saves it itself and answers with SAVE_END. Values 1 and 4 were verified through Studio on the real keyboard; 2 and 3 are stored as sent (measured natively, claude-airrate-02/03, not yet sent through Studio on hardware). The SU68 is wired-only (docs/DEVICE_INVENTORY.md): AirRate is a 2.4 GHz setting shared with wireless J2W68 models, so no value has an expected effect here.</span>
+        <span className="muted">G24_SET is self-saving: the keyboard saves it itself and answers with SAVE_END. All four values were verified through Studio on the real keyboard; 2 and 3 are stored as sent (claude-airrate-02/03, claude-studio-over-air). The SU68 is wired-only (docs/DEVICE_INVENTORY.md): AirRate is a 2.4 GHz setting shared with wireless J2W68 models, so no value has an expected effect here.</span>
       </div>
     </Section>
   );
