@@ -32,6 +32,8 @@ The 5.4.1.0 file helper stores the read array by reference in `0x040007c0`. `0x0
 
 An exhaustive comparison of aligned 16-byte blocks found five repeats in `j2w68-1.bin`, all at displacement `0x28000`: `[0x150..0x15f]` and `[0x1c0..0x1ff]` match the corresponding ranges after that displacement. The remainder does not repeat wholesale: only 313 of 65,536 corresponding bytes match. No aligned 16-byte block repeats in `j2w68-2.bin` before its metadata window. These byte-level observations do not establish a section boundary, transform, or firmware handler.
 
+Later analysis identified the transform. The 16,384-byte FieldRVA array `0x040079c8`, which the J2W68 IAP constructor `0x06000bb6` loads into `0x0400074c` at `IL_0679`–`IL_0693` and no J2W68 IAP method reads afterwards, is the vendor whitening table. The stored ROMs are already XOR-masked with it at an offset given by trailer bytes 4–7, and the host sends them as stored. Under that mask, `j2w68-2.bin` is plaintext. `j2w68-1.bin` has a further per-build 128-bit ECB layer. The `0x28000` repeats are equal ECB blocks: that displacement is a multiple of the 16 KiB mask period, so the mask does not separate them. See [the whitening-table section of the firmware analysis](FIRMWARE_STATIC_ANALYSIS.md#one-vendor-whitening-table-masks-the-mmpanel-roms).
+
 ## Observed entry points
 
 - `objdump -p` showed `mscoree.dll` as the sole native import library. REA/Ghidra 12.1.4 found an indirect jump from the PE entry at `0x12e0efe` to `_CorExeMain` (`ev_db16d3d58532d2b12f7f4cf431fd3401b07412b5e7f570c10e2eddfa2e225129`). Examine managed CIL for application logic; the CLI entry token is `0x06007660`.
