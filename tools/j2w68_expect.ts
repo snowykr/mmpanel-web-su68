@@ -54,8 +54,9 @@ function sameBytes(a: Uint8Array, b: Uint8Array) {
 // `00 00 | 50 30 30 180 30 0` only rt_on changed 0 → 1, so the six LE16 fields
 // were already these values. Through Studio (claude-studio-controls-20261123t164555z)
 // M1 Space at fix_down 190 read back rt_on 1 and fix_down 180: the firmware
-// rewrites the stored values, not only the flag. The prediction writes all seven
-// fields; the complete readback still decides.
+// rewrites the stored values, not only the flag; and claude-studio-last-20261123t165246z
+// reset a record with every field moved (rt_on 0, 60, 40, 45, 190, 35, 5) to exactly
+// this record, so the firmware rewrites all seven fields.
 // The reserved byte (record byte 1) was 0 and is kept; a record with another
 // reserved value is refused.
 export const J2W68_MAG_RESET_DEFAULT = {

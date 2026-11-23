@@ -673,7 +673,7 @@ function LightingPanel({ busy, scene, onReadScene, onWrite }: LiveWritesProps) {
           onClick={() => onWrite({ kind: 'mc', mode: mcMode, patch: Object.fromEntries(mcInputs.map(([name]) => [name, mcValue(name)])) },
             `MixCircle mode ${mcMode}`)}>Apply MixCircle mode</button>
         <span className="muted">{mcModeOnly
-          ? `Mode ${mcMode} has no record: the frame changes only the active mode byte (page 0x09 byte 0); no fields are stored and its effect was not observed (measured natively, claude-x-gaps2; mode 14 also through Studio on the real keyboard).`
+          ? `Mode ${mcMode} has no record: the frame changes only the active mode byte (page 0x09 byte 0); no fields are stored and its effect was not observed (measured natively, claude-x-gaps2; modes 0, 14 and 15 also through Studio on the real keyboard).`
           : 'Each mode is offered with the fields firmware stores for it (all 13 mapped natively, claude-x-gaps2; breath, normally and apm_gradient also through Studio on the real keyboard). speed2 is never stored.'}</span>
       </div>
     </Section>
