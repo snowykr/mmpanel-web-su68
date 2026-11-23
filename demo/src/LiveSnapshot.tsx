@@ -393,7 +393,7 @@ function LiveKeyEditor({ status, snapshot, restorePosition, onApply, onRestore, 
     <details open>
       <summary>Live per-key magnetic editor{snapshot ? ` (M${snapshot.bank})` : ''}</summary>
       <div className="detail-body">
-        <p className="muted">Key labels come from MMPanel’s stock J2W68 layout. Only physical A at row 2, column 1 has been confirmed on this sample.</p>
+        <p className="muted">Key labels come from MMPanel’s stock J2W68 layout. On this sample, coded light-touch passes confirmed the magnetic position of all 64 keys other than Win, both Alt keys and Fn (claude-phys6).</p>
         <p className="muted">Edits the record of the snapshot's bank (M1, M2 or M3), whether or not that bank is active. The write is built from the fresh bank and verified against all three banks and DEV_INIT; an unconfirmed write is never retried or rolled back. "Restore previous record" is a new forward write of the old values.</p>
         <label className="field"><span>Matrix key</span>
           <select value={selected} disabled={editDisabled} onChange={event => setSelected(event.currentTarget.value)}>
@@ -679,7 +679,7 @@ export function LiveSnapshot({
         <details open>
           <summary>Live key map</summary>
           <div className="detail-body">
-            <p className="muted">Stock J2W68 labels on the live M{snapshot?.bank ?? bank} records. The number under each key is its raw fixed press (actuation) value; select a key to edit it. Only the physical A key at row 2, column 1 has been mechanically confirmed on this sample.</p>
+            <p className="muted">Stock J2W68 labels on the live M{snapshot?.bank ?? bank} records. The number under each key is its raw fixed press (actuation) value; select a key to edit it. On this sample, coded light-touch passes confirmed the magnetic position of all 64 keys other than Win, both Alt keys and Fn (claude-phys6).</p>
             <LiveKeyMap snapshot={snapshot} selected={selected} onSelect={setSelected} />
           </div>
         </details>
