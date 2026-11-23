@@ -73,11 +73,18 @@ async function run(page, url, scenario) {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, String(value));
         input.dispatchEvent(new Event('input', { bubbles: true }));
       };
-      const select = (label, value) => poll(label, () => [...document.querySelectorAll('label')]
-        .find(el => el.firstElementChild?.textContent === label)?.querySelector('select')).then(el => {
+      // A select is disabled until its page is read; a change made before that is
+      // bound to no image and is dropped once the page arrives. Wait for an
+      // enabled select, then for the controlled value to hold after the render.
+      const selectOf = label => [...document.querySelectorAll('label')]
+        .find(el => el.firstElementChild?.textContent === label)?.querySelector('select');
+      const select = async (label, value) => {
+        const el = await poll(`enabled ${label}`, () => { const found = selectOf(label); return found && !found.disabled ? found : null; });
         el.value = String(value);
         el.dispatchEvent(new Event('change', { bubbles: true }));
-      });
+        await new Promise(resolve => setTimeout(resolve, 100));
+        await poll(`${label} = ${value}`, () => selectOf(label)?.value === String(value));
+      };
       const notes = [];
       await click('Request HID permission');
       const picker = await poll('Magnetic bank picker', () => [...document.querySelectorAll('label')]
@@ -94,6 +101,8 @@ async function run(page, url, scenario) {
         await click('Restore previous record');
         notes.push(await note('M3 row 4, column 5: verified against all three banks and DEV_INIT'));
         await click('Read lighting pages');
+        await note('Active backlight preset: Normal (2).');
+        await note('Active MixCircle mode: 3.');
         await select('Backlight preset', 254);
         await click('Apply preset');
         notes.push(await note('Backlight preset DARK: verified by complete readback'));
