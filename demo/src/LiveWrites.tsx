@@ -695,7 +695,7 @@ function DevicePanel({ busy, scene, onReadScene, onWrite, onSetFpsEnhance, fpsEn
   const confirmation = fpsConfirm === null ? null : fpsEnhanceConfirmation(fpsConfirm);
   return (
     <Section title="Device settings">
-      <p className="muted">One field per write, built from the fresh complete DEV_INIT and verified against the exact expected DEV_INIT. {driverRamOnlyNote} DEV is saved together with lighting by "Save device settings and lighting" above. Raw values; delay units and physical effects are unverified. dev_mode, trans_mode and pfm_mode are not offered; FPS Enhance has its own action below because it reboots the keyboard.</p>
+      <p className="muted">One field per write, built from the fresh complete DEV_INIT and verified against the exact expected DEV_INIT. {driverRamOnlyNote} DEV is saved together with lighting by "Save device settings and lighting" above. Raw values. Windows-key lock suppresses the Win key and Fn/Alt swap showed no effect on a wired Windows host; delay units and other physical effects are unverified. dev_mode, trans_mode and pfm_mode are not offered; FPS Enhance has its own action below because it reboots the keyboard.</p>
       <div className="button-row">
         <button className="quiet" type="button" disabled={busy} onClick={() => onReadScene(['dev', 'g24'])}>Read device settings</button>
       </div>

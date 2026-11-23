@@ -91,7 +91,7 @@ function ProgrammingReadback({ selector, bindings, macroDescriptor, macro }: Liv
         : `Macro descriptor step count: ${macroDescriptor.allStepCount}. Candidate mode-1 record total: ${macroDescriptor.recordStepTotal} (${macroDescriptor.allStepCount === macroDescriptor.recordStepTotal ? 'matches header' : 'does not match header'}).${macro ? '' : ' No macro sequence was read.'}`}</p>
       {macro && <>
         <p role="status">Layer 1 record {macro.recordIndex}: read {macro.steps.length} stored keyboard steps.</p>
-        <p>Raw macro descriptor: roll {macro.flags.roll}, combo {macro.flags.combo}, roll delay {macro.flags.rollDelay}. Playback behavior is unverified.</p>
+        <p>Raw macro descriptor: roll {macro.flags.roll}, combo {macro.flags.combo}, roll delay {macro.flags.rollDelay}. Measured playback: roll 0 with combo 0 plays once per press, roll 1 repeats while held with the roll delay between runs, combo 1 holds all press steps while the key is held.</p>
         <ol aria-label="Stored macro steps">{macro.steps.map((step, index) => <li key={index}>
           {step.status === 1 ? 'Press' : 'Release'} row {step.keyRow}, column {step.keyColumn}; delay {step.interval} ms.
         </li>)}</ol>
@@ -241,11 +241,11 @@ const capabilityRows = [
   ['Programming', 'remap, DKS, FN (layer 1–2), media and single reset of any key on the active layer, on default records; complete-page readback; save per layer'],
   ['Counter-strafe', 'Off, WASD DKS and SNAP; verifies the full layer 3 page'],
   ['Lighting', 'all 18 LIGHT_CFG fields; backlight presets with their stored fields; EQ configuration (gains sent, not readable back); three measured MixCircle modes'],
-  ['Per-key lighting', 'MixTop (resting per-key layer): static colour, breathing colour, off, reset colours; MixEnter (press effect): effect mode 1–5, custom colour, raw locked flag; one key or a checked-key batch; verified against the complete page 0x07 or 0x08; MixTop saved with device settings and lighting, MixEnter with Save MixEnter; every single-key action verified on the real keyboard (operator-observed); the batch and a save of these records were not'],
-  ['Device settings', 'Windows-key lock, wireless sleep, sleep delays, fast sleep, Fn/Alt swap, Combo flag; raw values, physical effects unverified'],
+  ['Per-key lighting', 'MixTop (resting per-key layer): static colour, breathing colour, off, reset colours; MixEnter (press effect): effect mode 1–5, custom colour, raw locked flag; one key or a checked-key batch; verified against the complete page 0x07 or 0x08; MixTop saved with device settings and lighting, MixEnter with Save MixEnter; every single-key action, the checked-key batch and both saves verified on the real keyboard (operator-observed effects except MixEnter CUSTOM and the locked flag)'],
+  ['Device settings', 'Windows-key lock, wireless sleep, sleep delays, fast sleep, Fn/Alt swap, Combo flag; raw values; each written and undone on the real keyboard; Win lock suppresses the Win key, Fn/Alt swap showed no effect on a wired Windows host, other effects and delay units unverified'],
   ['FPS Enhance', 'separate confirmed action: one DEV frame that saves DEV_INIT and reboots the keyboard (every other unsaved edit is lost); verified by reading DEV_INIT after the keyboard returns; physical effect unmeasured; off and on verified on the real keyboard'],
   ['2.4 GHz AirRate', 'raw 1 or 4; self-saving'],
-  ['Macros', 'set, edit and clear a keyboard macro (1–16 balanced steps on stock keys, not Fn) on the active layer; the page is verified, the steps only after "Save Programming layer" reads them back; verified on the real keyboard (layers 1 and 2)'],
+  ['Macros', 'set, edit and clear a keyboard macro (1–16 balanced steps on stock keys, not Fn) on the active layer; the page is verified, the steps only after "Save Programming layer" reads them back; verified on the real keyboard (layers 1–3)'],
   ['Combo slots', 'set trigger keys (2–5), command keys (1–5) and reset of slots 1–10; each write saves itself; verified on the real keyboard (slots 1 and 10)'],
   ['Macro descriptors', 'read-only listing'],
   ['MixTop gradient and mode 0, MixEnter unify fields, dev/transport/performance modes', 'no device controls in this build'],
@@ -509,7 +509,7 @@ function DeviceSettingsReadback({ config }: { config: NonNullable<LivePageSummar
   return <section aria-label="Device settings readback">
     <p className="muted" role="status">Active Programming layer: {programming <= 2 ? programming + 1 : 'unknown'}. Active magnetic bank: {magnetic <= 2 ? `M${magnetic + 1}` : 'unknown'}.</p>
     <p className="muted">Raw reported settings (read-only): Windows-key lock {windowsKeyLock}, Wireless Sleep {wirelessSleep}, sleep delay {sleepDelay}, Fast Sleep {fastSleep}, fast sleep delay {fastSleepDelay}, FPS Enhance {fpsEnhance}.</p>
-    <p className="muted">Raw mode values: transport {transportMode}, performance {performanceMode}, Combo flag {comboFlag}, Fn/Alt swap {fnAltSwap}. Delay units and physical effects are unverified.</p>
+    <p className="muted">Raw mode values: transport {transportMode}, performance {performanceMode}, Combo flag {comboFlag}, Fn/Alt swap {fnAltSwap}. Windows-key lock suppresses the Win key; Fn/Alt swap showed no effect on a wired Windows host; delay units and other physical effects are unverified.</p>
   </section>;
 }
 
