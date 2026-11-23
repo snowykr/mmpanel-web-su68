@@ -109,7 +109,9 @@ export function readDeviceBackup(value: unknown): DeviceBackup {
     return Object.fromEntries(Object.entries(layer).map(([record, steps]) => {
       const index = Number(record);
       if (!Number.isInteger(index) || index < 0 || index >= 75 || !Array.isArray(steps)) throw new RangeError(`Invalid ${key} macro record ${record}`);
-      const list = steps.map(step => (object(step) ? { row: step.row, col: step.col, down: step.down, interval: step.interval } : step) as J2w68MacroStep);
+      // Mouse steps (claude-x-mstep) carry `button` with row and column 0.
+      const list = steps.map(step => (object(step) ? { row: step.row, col: step.col, down: step.down, interval: step.interval,
+        ...(step.button !== undefined ? { button: step.button } : {}) } : step) as J2w68MacroStep);
       validateJ2w68MacroSteps(list);
       // The steps must belong to a macro record of that page with the same count.
       const offset = J2W68_PROGRAMMING_HEADER_BYTES + J2W68_KEY_RECORD_BYTES * index;

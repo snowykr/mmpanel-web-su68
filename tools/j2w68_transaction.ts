@@ -48,15 +48,17 @@ import {
   J2W68_MACRO_INTERVAL_MAX, J2W68_MACRO_MAX_STEPS, J2W68_SEQUENCE_SELECTORS, classifyJ2w68Status, j2w68MagRecordOffset,
   J2W68_ME_MODE, J2W68_MT_MODE, decodeJ2w68ComboPage, decodeJ2w68KeyRecord, decodeJ2w68MixEnterRecord,
   decodeJ2w68MixTopRecord, decodeJ2w68ProgrammingPage, isJ2w68MacroOrComboKey, isJ2w68StockKey, j2w68MbLightOffset,
-  j2w68McLightOffset, requireJ2w68KeyPosition,
-  type J2w68DevCfgField, type J2w68LightCfgField, type J2w68Status,
+  j2w68McLightOffset, requireJ2w68KeyPosition, J2W68_MOUSE_ACTIONS, J2W68_RAPID_FIRE_MAX_INTERVAL, J2W68_RAPID_FIRE_MIN_INTERVAL,
+  type J2w68DevCfgField, type J2w68LightCfgField, type J2w68MouseAction, type J2w68Status,
 } from './j2w68_protocol.ts';
 import {
-  encodeJ2w68ComboCommand, encodeJ2w68ComboReset, encodeJ2w68ComboTrigger, encodeJ2w68CounterStrafe,
-  encodeJ2w68DevConfig, encodeJ2w68DriverEnd, encodeJ2w68G24Speed, encodeJ2w68KeyDks,
-  encodeJ2w68KeyFn, encodeJ2w68KeyMedia, encodeJ2w68KeyRemap, encodeJ2w68KeyReset, encodeJ2w68KeySave,
+  encodeJ2w68ComboActive, encodeJ2w68ComboClear, encodeJ2w68ComboCommand, encodeJ2w68ComboReset, encodeJ2w68ComboTrigger,
+  encodeJ2w68CounterStrafe, encodeJ2w68DevConfig, encodeJ2w68DriverEnd, encodeJ2w68G24Speed, encodeJ2w68KeyDks,
+  encodeJ2w68KeyDksMouse, encodeJ2w68KeyFn, encodeJ2w68KeyLock, encodeJ2w68KeyMedia, encodeJ2w68KeyMouseRemap, encodeJ2w68KeyRemap,
+  encodeJ2w68KeyReset, encodeJ2w68KeySave,
   encodeJ2w68LightConfig, encodeJ2w68Macro, encodeJ2w68MagSave, encodeJ2w68MagSingleSet, encodeJ2w68MbEq, encodeJ2w68MbPreset,
-  encodeJ2w68McMode, encodeJ2w68MixEnter, encodeJ2w68MixEnterSave, encodeJ2w68MixTop, j2w68FrameLogical,
+  encodeJ2w68McMode, encodeJ2w68MixEnter, encodeJ2w68MixEnterReset, encodeJ2w68MixEnterSave, encodeJ2w68MixEnterUnify,
+  encodeJ2w68MixTop, isJ2w68MouseStep, j2w68FrameLogical,
   J2W68_MB_MODE_ONLY, J2W68_MC_MODE_ONLY,
   type J2w68ComboKey, type J2w68CounterStrafeMode, type J2w68Frame, type J2w68MacroStep, type J2w68MbPreset, type J2w68McMode,
 } from './j2w68_frames.ts';
@@ -345,11 +347,18 @@ export type J2w68WriteRequest =
   // One mag_key_cfg_t of bank 0–2, active or not; unpatched fields come from the fresh bank.
   | { kind: 'mag'; bank: 0 | 1 | 2; row: number; col: number; patch: Partial<J2w68MagFields> }
   // KEY frames act on the active Programming layer; `layer` must be that layer.
-  | ({ kind: 'key-remap'; desRow: number; desCol: number } & KeyTarget)
+  // `rapidFire`: remap mode 2 with that interval (stock 15–499, i.e. 30–1 clicks/s;
+  // stock default 20), measured with interval 20 (claude-x-key2-20261123t150743z).
+  | ({ kind: 'key-remap'; desRow: number; desCol: number; rapidFire?: number } & KeyTarget)
+  // A stock mouse target (button, wheel or ±8 move), mode 1 or rapid fire.
+  | ({ kind: 'key-mouse'; mouse: J2w68MouseAction; rapidFire?: number } & KeyTarget)
   | ({ kind: 'key-reset' } & KeyTarget)
   | ({ kind: 'key-dks'; desRow: number; desCol: number; interval: number } & KeyTarget)
+  | ({ kind: 'key-dks-mouse'; button: 1 | 2 | 4; interval: number } & KeyTarget)
   | ({ kind: 'key-fn'; layerNum: 0 | 1 | 2 | 3 } & KeyTarget)
   | ({ kind: 'key-media'; index: number; data: number } & KeyTarget)
+  // key_t.locked (stock LOCK, "disable"): the bare frame changes only the flag.
+  | ({ kind: 'key-lock'; locked: 0 | 1 } & KeyTarget)
   // Counter-strafe selector; requires Programming layer 3 active and page 0x13.
   | { kind: 'counter-strafe'; mode: J2w68CounterStrafeMode }
   | { kind: 'dev'; field: J2w68DevWritableField; value: number }
@@ -360,16 +369,25 @@ export type J2w68WriteRequest =
   | { kind: 'mb-eq'; mode: number; backMode: number; backSpeed: number; specStyle: number; mainGain: number; specGains: readonly number[] }
   | { kind: 'mc'; mode: number; patch?: Partial<McFields> }
   | { kind: 'g24'; speed: 1 | 2 | 3 | 4 }
-  // A keyboard macro on a stock-labelled key (not Fn) of the active layer: on a
-  // default record (stale words allowed) or over an existing macro (edit). Steps
-  // use one-based rows and zero-based columns, 1–16 balanced press/release steps,
-  // intervals 0–6000 ms (the delay before the step). is_roll with is_combo is refused.
+  // A macro on a stock-labelled key (not Fn) of the active layer: on a default
+  // record (stale words allowed), over an existing macro (edit) or over another
+  // assignment. Key steps use one-based rows and zero-based columns, mouse steps
+  // a button (1, 2, 4) with row and column 0; 1–300 balanced press/release steps,
+  // intervals 0–6000 ms (the delay before the step). is_roll and is_combo may
+  // both be 1 (stored as sent, claude-x-big; physical behaviour not observed).
   | ({ kind: 'key-macro'; isRoll: 0 | 1; isCombo: 0 | 1; rollDelay: number; steps: readonly J2w68MacroStep[] } & KeyTarget)
   // Combo slot 0–9 (self-saving). Keys use one-based rows; triggers 2–5 keys,
-  // commands 1–5 keys, stock-labelled keys other than Fn, no repeats.
+  // commands 1–5 keys, stock-labelled keys other than Fn, no repeats. A trigger
+  // write keeps the slot's is_actived; a command write carries 1 and so enables
+  // a disabled slot (a command frame with 0 was not measured).
   | { kind: 'combo-trigger'; slot: number; keys: readonly J2w68ComboKey[] }
   | { kind: 'combo-command'; slot: number; keys: readonly J2w68ComboKey[] }
   | { kind: 'combo-reset'; slot: number }
+  // is_actived of a slot, rewritten with the slot's own pairs (disable: trigger
+  // pairs, enable: command pairs).
+  | { kind: 'combo-active'; slot: number; actived: 0 | 1 }
+  // `08 0d 08`: every slot's pairs become ff ff, is_actived kept.
+  | { kind: 'combo-clear' }
   // One MixTop record (page 0x07) of a stock-labelled key, zero-based row and
   // column. static: on, mode 1, normally A,R,G,B; breath: mode 2, breath R,G,B,
   // sent with the record's own on/off state (an off record stays off); off:
@@ -385,7 +403,14 @@ export type J2w68WriteRequest =
   // One MixEnter record (page 0x08); unpatched fields come from the fresh record.
   // A change of `locked` stores nothing else, so it is refused together with an
   // effect change (mode, custom, r, g, b); the frame then carries the fresh effect.
-  | { kind: 'me'; row: number; col: number; patch: Partial<J2w68MixEnterFields> };
+  | { kind: 'me'; row: number; col: number; patch: Partial<J2w68MixEnterFields> }
+  // cmd 2: the record back to locked 0, mode 1, custom 0, R,G,B ff 00 ff.
+  | { kind: 'me-reset'; row: number; col: number }
+  // The unify header (page 0x08 bytes 6–10), used for every key while LIGHT_CFG
+  // enter_unify is on (static; physical effect not observed). Modes 1–4.
+  | { kind: 'me-unify'; mode: number; custom: number; r: number; g: number; b: number }
+  // cmd 2 at ff ff: header mode 1, R,G,B ff 00 ff (measured with custom 0 only).
+  | { kind: 'me-unify-reset' };
 
 export type J2w68MixEnterFields = { locked: number; mode: number; custom: number; r: number; g: number; b: number };
 export const J2W68_MIX_ENTER_FIELDS: readonly (keyof J2w68MixEnterFields)[] = ['locked', 'mode', 'custom', 'r', 'g', 'b'];
@@ -399,11 +424,15 @@ type Family = 'mag' | 'key' | 'dev' | 'light' | 'mb' | 'mc' | 'mt' | 'me' | 'g24
 export const J2W68_LATE_STATUS_TIMEOUT_MS = 3500;
 export const J2W68_KEY_RECEIPT_TIMEOUT_MS = J2W68_LATE_STATUS_TIMEOUT_MS;
 
-// Measured macro totals: four 16-step macros on layer 1 (16/32/48/64), all exact
-// (claude-w-total-*). The step arrays share one firmware heap, so the total over
-// all three layers is bounded the same way.
-export const J2W68_MACRO_MAX_LAYER_STEPS = 64;
-export const J2W68_MACRO_MAX_TOTAL_STEPS = 64;
+// Measured macro totals: four 16-step macros on layer 1 (16/32/48/64, claude-w-total-*)
+// and one 300-step macro (claude-x-big-20261123t150946z: page total 300, its six
+// step arrays at 0x20003568 … 0x20008f18), followed by a 2-step macro (302). The
+// step arrays of all three layers come from one firmware heap (every macro word
+// of every layer lies in the same 0x2000xxxx range), and no device total above
+// 302 steps was measured, so the cross-layer total keeps the same 300 bound as a
+// layer. Stock allows 600 per macro and per layer and has no cross-layer check.
+export const J2W68_MACRO_MAX_LAYER_STEPS = 300;
+export const J2W68_MACRO_MAX_TOTAL_STEPS = 300;
 
 type Built = {
   frames: J2w68Frame[];
@@ -463,10 +492,30 @@ function requireConsistentMacroTotal(page: Uint8Array) {
   return allStep;
 }
 
-function keyPlan(request: Extract<J2w68WriteRequest, { kind: 'key-remap' | 'key-reset' | 'key-dks' | 'key-fn' | 'key-media' }>): Plan {
+type KeyRequest = Extract<J2w68WriteRequest, {
+  kind: 'key-remap' | 'key-mouse' | 'key-reset' | 'key-dks' | 'key-dks-mouse' | 'key-fn' | 'key-media' | 'key-lock';
+}>;
+
+function rapidFireOf(value: unknown) {
+  return value === undefined ? { mode: 1 as const, interval: 0 }
+    : { mode: 2 as const, interval: intIn('rapid-fire interval', value, J2W68_RAPID_FIRE_MIN_INTERVAL, J2W68_RAPID_FIRE_MAX_INTERVAL) };
+}
+
+function mouseFieldsOf(action: unknown) {
+  const found = J2W68_MOUSE_ACTIONS.find(entry => entry.action === action);
+  if (!found) throw new RangeError('Unknown mouse target');
+  return found.fields;
+}
+
+function keyPlan(request: KeyRequest): Plan {
   const { layer, row, col } = request;
   intIn('Programming layer', layer, 0, 2);
   requireJ2w68KeyPosition(row, col);
+  // Validate the request before any device access.
+  if (request.kind === 'key-remap' || request.kind === 'key-mouse') rapidFireOf(request.rapidFire);
+  if (request.kind === 'key-mouse') mouseFieldsOf(request.mouse);
+  if (request.kind === 'key-dks-mouse' && ![1, 2, 4].includes(request.button)) throw new RangeError('A DKS mouse target is button 1, 2 or 4');
+  if (request.kind === 'key-lock') flagIn('key lock flag', request.locked);
   const target = j2w68ProgrammingKey(layer);
   return {
     family: 'key', target, reads: ['dev', target], receipt: 'key-receipt', receiptTimeoutMs: J2W68_KEY_RECEIPT_TIMEOUT_MS,
@@ -477,12 +526,24 @@ function keyPlan(request: Extract<J2w68WriteRequest, { kind: 'key-remap' | 'key-
       const allStep = requireConsistentMacroTotal(page);
       // A set over a macro record ends the macro and takes the frame's total as
       // the page total (claude-x-keyover-20261123t144443z): send the remaining total.
-      const held = isJ2w68KeyRecordMacro(page, row, col) ? decodeJ2w68KeyRecord(page, row, col).prog.step : 0;
+      const record = decodeJ2w68KeyRecord(page, row, col);
+      if (request.kind === 'key-lock') {
+        // The bare LOCK frame keeps everything else, including a macro and the page total.
+        const frame = encodeJ2w68KeyLock({ row, col, keyMem: layer, allStep, locked: request.locked });
+        // Already in that state: nothing to send (that frame on a record with the
+        // same lock bit would be an unmeasured set).
+        if (record.locked === request.locked) return { frame, ...exact(Uint8Array.from(page)) };
+        const expectation = expectJ2w68ProgrammingAfter(page, frame);
+        return { frame, expected: expectation.expected, matches: expectation.matches };
+      }
+      const held = isJ2w68KeyRecordMacro(page, row, col) ? record.prog.step : 0;
       const address = { row, col, keyMem: layer, allStep: request.kind === 'key-reset' ? allStep : allStep - held };
       let frame: J2w68Frame;
       switch (request.kind) {
-        case 'key-remap': frame = encodeJ2w68KeyRemap({ ...address, desRow: request.desRow, desCol: request.desCol, mode: 1 }); break;
+        case 'key-remap': frame = encodeJ2w68KeyRemap({ ...address, desRow: request.desRow, desCol: request.desCol, ...rapidFireOf(request.rapidFire) }); break;
+        case 'key-mouse': frame = encodeJ2w68KeyMouseRemap({ ...address, mouse: mouseFieldsOf(request.mouse), ...rapidFireOf(request.rapidFire) }); break;
         case 'key-dks': frame = encodeJ2w68KeyDks({ ...address, desRow: request.desRow, desCol: request.desCol, interval: request.interval }); break;
+        case 'key-dks-mouse': frame = encodeJ2w68KeyDksMouse({ ...address, button: request.button, interval: request.interval }); break;
         // layer_num 0–3 are stored as sent (claude-x-keyover-20261123t144443z).
         case 'key-fn': frame = encodeJ2w68KeyFn({ ...address, layerNum: intIn('FN layer number', request.layerNum, 0, 3) }); break;
         case 'key-media': frame = encodeJ2w68KeyMedia({ ...address, index: request.index, data: request.data, upClear: 0 }); break;
@@ -505,8 +566,11 @@ function flagIn(name: string, value: unknown): 0 | 1 {
   return intIn(name, value, 0, 1) as 0 | 1;
 }
 
-// Balanced keyboard steps on stock keys: every pressed key is released later,
-// nothing is released before it is pressed, and a held key is not pressed again.
+// Balanced steps: every pressed key or mouse button is released later, nothing
+// is released before it is pressed, and a held key or button is not pressed
+// again. Key steps press stock keys other than Fn (Fn has no HID code, and its
+// release makes the firmware save the 08 f2 group, so it is never a macro step);
+// mouse steps (type 1) press button 1, 2 or 4 and have row and column 0.
 export function validateJ2w68MacroSteps(steps: readonly J2w68MacroStep[]) {
   if (!Array.isArray(steps) || steps.length < 1 || steps.length > J2W68_MACRO_MAX_STEPS) {
     throw new RangeError(`A macro has 1 to ${J2W68_MACRO_MAX_STEPS} steps`);
@@ -514,12 +578,19 @@ export function validateJ2w68MacroSteps(steps: readonly J2w68MacroStep[]) {
   const held = new Set<string>();
   steps.forEach((step, i) => {
     const what = `Macro step ${i + 1}`;
-    const row = intIn(`${what} row`, step?.row, 1, 5);
-    const col = intIn(`${what} column`, step?.col, 0, 14);
-    if (!isJ2w68MacroOrComboKey(row - 1, col)) throw new RangeError(`${what} is not a stock-labelled key other than Fn`);
+    let key: string;
+    if (step && isJ2w68MouseStep(step)) {
+      if (![1, 2, 4].includes(step.button as number)) throw new RangeError(`${what} mouse button must be 1, 2 or 4`);
+      if (step.row !== 0 || step.col !== 0) throw new RangeError(`${what} is a mouse step and has row and column 0`);
+      key = `mouse ${step.button}`;
+    } else {
+      const row = intIn(`${what} row`, step?.row, 1, 5);
+      const col = intIn(`${what} column`, step?.col, 0, 14);
+      if (!isJ2w68MacroOrComboKey(row - 1, col)) throw new RangeError(`${what} is not a stock-labelled key other than Fn`);
+      key = `${row},${col}`;
+    }
     if (typeof step.down !== 'boolean') throw new RangeError(`${what} must be a press or a release`);
     intIn(`${what} interval`, step.interval, 0, J2W68_MACRO_INTERVAL_MAX);
-    const key = `${row},${col}`;
     if (step.down) {
       if (held.has(key)) throw new RangeError(`${what} presses a key that is already held`);
       held.add(key);
@@ -528,7 +599,7 @@ export function validateJ2w68MacroSteps(steps: readonly J2w68MacroStep[]) {
       held.delete(key);
     }
   });
-  if (held.size) throw new RangeError('Every pressed key must be released by a later step');
+  if (held.size) throw new RangeError('Every pressed key or button must be released by a later step');
 }
 
 function macroPlan(request: Extract<J2w68WriteRequest, { kind: 'key-macro' }>): Plan {
@@ -537,8 +608,9 @@ function macroPlan(request: Extract<J2w68WriteRequest, { kind: 'key-macro' }>): 
   requireJ2w68KeyPosition(row, col);
   if (!isJ2w68MacroOrComboKey(row, col)) throw new RangeError('Macros are set only on stock-labelled keys other than Fn');
   const isRoll = flagIn('macro repeat flag (is_roll)', request.isRoll);
+  // Both flags together are stored as sent (claude-x-big-20261123t150946z); the
+  // stock exclusivity is a UI rule only. Their playback was not observed.
   const isCombo = flagIn('macro press-and-hold flag (is_combo)', request.isCombo);
-  if (isRoll && isCombo) throw new RangeError('is_roll together with is_combo was never measured; choose one playback mode');
   const rollDelay = intIn('macro repeat gap (roll_delay)', request.rollDelay, 1, J2W68_MACRO_INTERVAL_MAX);
   // Steps are matrix positions and emit that position's default keycode: a step
   // on the macro's own key typed it once, and a step on a remapped key typed its
@@ -554,6 +626,7 @@ function macroPlan(request: Extract<J2w68WriteRequest, { kind: 'key-macro' }>): 
       const page = image(scene, target);
       const allStep = requireConsistentMacroTotal(page);
       const isMacro = isJ2w68KeyRecordMacro(page, row, col);
+      if (decodeJ2w68KeyRecord(page, row, col).locked !== 0) throw new RangeError('This key is locked: unlock it first (only the bare unlock frame was measured on a locked record)');
       // Another assignment returns to its defaults first (a macro over a remap: claude-x-keyover-20261123t144443z).
       if (!isMacro && !isJ2w68KeyRecordResettable(page, row, col)) {
         throw new RangeError('This key holds a record with fields no measured write sets: reset it first');
@@ -590,9 +663,10 @@ function comboKeys(keys: readonly J2w68ComboKey[], min: number, what: string) {
 }
 
 function comboPlan(request: Extract<J2w68WriteRequest, { kind: `combo-${string}` }>): Plan {
-  const slot = intIn('Combo slot', request.slot, 0, J2W68_COMBO_SLOTS - 1);
+  const slot = request.kind === 'combo-clear' ? 0 : intIn('Combo slot', request.slot, 0, J2W68_COMBO_SLOTS - 1);
   if (request.kind === 'combo-trigger') comboKeys(request.keys, 2, 'trigger');
   if (request.kind === 'combo-command') comboKeys(request.keys, 1, 'command');
+  if (request.kind === 'combo-active') flagIn('Combo is_actived', request.actived);
   return {
     // Hardware: every CBK frame was answered by SAVE_END after 168–181 ms and saved the page itself.
     family: 'combo', target: 'combo', reads: ['combo', 'dev'], receipt: 'save-end', receiptTimeoutMs: J2W68_LATE_STATUS_TIMEOUT_MS,
@@ -602,6 +676,20 @@ function comboPlan(request: Extract<J2w68WriteRequest, { kind: `combo-${string}`
       let frame: J2w68Frame;
       if (request.kind === 'combo-reset') {
         frame = encodeJ2w68ComboReset(slot);
+      } else if (request.kind === 'combo-clear') {
+        frame = encodeJ2w68ComboClear();
+      } else if (request.kind === 'combo-active') {
+        const stored = decodeJ2w68ComboPage(page)[slot];
+        const pairs = request.actived ? stored.commands : stored.triggers;
+        const unused = ({ row, col }: { row: number; col: number }) => row === 0xff && col === 0xff;
+        // Already in that state: nothing to send, and no frame is planned.
+        if (stored.isActived === request.actived) return { frames: [], ...exact(Uint8Array.from(page)) };
+        if (pairs.every(unused)) {
+          throw new RangeError(request.actived
+            ? 'This slot has no command keys: set its command keys to enable it (a command write carries is_actived 1)'
+            : 'This slot has no trigger keys to carry is_actived 0 (only a trigger frame with is_actived 0 was measured)');
+        }
+        frame = encodeJ2w68ComboActive({ slot, actived: request.actived, pairs });
       } else {
         const stored = decodeJ2w68ComboPage(page)[slot];
         const unused = ({ row, col }: { row: number; col: number }) => row === 0xff && col === 0xff;
@@ -614,8 +702,12 @@ function comboPlan(request: Extract<J2w68WriteRequest, { kind: `combo-${string}`
         if (request.keys.some(({ row, col }) => other.includes(`${row},${col}`))) {
           throw new RangeError('A key cannot be both a trigger and a command of the same slot (not measured)');
         }
-        const encode = request.kind === 'combo-trigger' ? encodeJ2w68ComboTrigger : encodeJ2w68ComboCommand;
-        frame = encode({ slot, keys: request.keys });
+        if (stored.isActived > 1) throw new RangeError('This slot holds an unmeasured is_actived value');
+        // A trigger write keeps the slot's is_actived (0 is stored as sent); a
+        // command write carries 1, which enables a disabled slot (measured).
+        frame = request.kind === 'combo-trigger'
+          ? encodeJ2w68ComboTrigger({ slot, keys: request.keys, actived: stored.isActived as 0 | 1 })
+          : encodeJ2w68ComboCommand({ slot, keys: request.keys, actived: 1 });
       }
       try {
         return { frame, ...exact(expectJ2w68ComboAfter(page, frame)) };
@@ -673,7 +765,33 @@ function mixTopPlan(request: Extract<J2w68WriteRequest, { kind: `mt-${string}` }
   };
 }
 
-function mixEnterPlan(request: Extract<J2w68WriteRequest, { kind: 'me' }>): Plan {
+function mixEnterPlan(request: Extract<J2w68WriteRequest, { kind: 'me' | 'me-reset' | 'me-unify' | 'me-unify-reset' }>): Plan {
+  // Hardware: `00 c5 …` about 1 ms after the frame, none after mode-5 frames
+  // (claude-x-auxmap, claude-x-memap; the header and reset frames of claude-x-me2
+  // too): optional, at most one.
+  const shape = { family: 'me', target: 'me', reads: ['me', 'light'], receipt: 'me-receipt', persistence: 'ram', alwaysSend: false } as const;
+  if (request.kind === 'me-reset') {
+    auxKey(request.row, request.col);
+    const { row, col } = request;
+    return { ...shape, build(scene) {
+      const page = image(scene, 'me');
+      const frame = encodeJ2w68MixEnterReset({ row, col });
+      return { frame, ...exact(expectJ2w68MixEnterAfter(page, frame)) };
+    } };
+  }
+  if (request.kind === 'me-unify' || request.kind === 'me-unify-reset') {
+    const unify = request.kind === 'me-unify' ? request : null;
+    if (unify) {
+      intIn('MixEnter unify mode', unify.mode, J2W68_ME_MODE.SINGLE, J2W68_ME_MODE.RIPPLE);
+      intIn('MixEnter unify custom', unify.custom, 0, 1);
+      for (const name of ['r', 'g', 'b'] as const) intIn(`MixEnter unify ${name}`, unify[name], 0, 0xff);
+    }
+    return { ...shape, build(scene) {
+      const page = image(scene, 'me');
+      const frame = unify ? encodeJ2w68MixEnterUnify(unify) : encodeJ2w68MixEnterReset('header');
+      return { frame, ...exact(expectJ2w68MixEnterAfter(page, frame)) };
+    } };
+  }
   const { row, col, patch } = request;
   auxKey(row, col);
   for (const [field, value] of Object.entries(patch ?? {})) {
@@ -682,9 +800,7 @@ function mixEnterPlan(request: Extract<J2w68WriteRequest, { kind: 'me' }>): Plan
     else intIn(`MixEnter ${field}`, value, 0, field === 'locked' || field === 'custom' ? 1 : 0xff);
   }
   return {
-    // Hardware: `00 c5 …` about 1 ms after the frame, none after mode-5 frames
-    // (claude-x-auxmap, claude-x-memap): optional, at most one.
-    family: 'me', target: 'me', reads: ['me', 'light'], receipt: 'me-receipt', persistence: 'ram', alwaysSend: false,
+    ...shape,
     build(scene) {
       const page = image(scene, 'me');
       const { locked, mode, custom, r, g, b } = decodeJ2w68MixEnterRecord(page, row, col);
@@ -706,7 +822,7 @@ function planJ2w68Write(request: J2w68WriteRequest): Plan {
   switch (request.kind) {
     case 'mt-static': case 'mt-breath': case 'mt-off': case 'mt-reset-colours': case 'mt-mode':
       return mixTopPlan(request);
-    case 'me':
+    case 'me': case 'me-reset': case 'me-unify': case 'me-unify-reset':
       return mixEnterPlan(request);
     case 'mag': {
       const { bank, row, col, patch } = request;
@@ -738,11 +854,12 @@ function planJ2w68Write(request: J2w68WriteRequest): Plan {
         },
       };
     }
-    case 'key-remap': case 'key-reset': case 'key-dks': case 'key-fn': case 'key-media':
+    case 'key-remap': case 'key-mouse': case 'key-reset': case 'key-dks': case 'key-dks-mouse': case 'key-fn': case 'key-media':
+    case 'key-lock':
       return keyPlan(request);
     case 'key-macro':
       return macroPlan(request);
-    case 'combo-trigger': case 'combo-command': case 'combo-reset':
+    case 'combo-trigger': case 'combo-command': case 'combo-reset': case 'combo-active': case 'combo-clear':
       return comboPlan(request);
     case 'counter-strafe': {
       const frame = encodeJ2w68CounterStrafe(request.mode); // validates the mode before any I/O
@@ -1022,7 +1139,7 @@ export async function runJ2w68Write(
   const logicalFrames = frames.map(frame => j2w68FrameLogical(frame));
   const expectsChange = !sameBytes(expected, before.images[plan.target]);
   const result: J2w68WriteResult = {
-    outcome: 'unchanged', persistence: null, framesSent: 0, frame: logicalFrames[0], frames: logicalFrames, target: plan.target,
+    outcome: 'unchanged', persistence: null, framesSent: 0, frame: logicalFrames[0] ?? null, frames: logicalFrames, target: plan.target,
     before, after: null, expected, statuses: [], receipt: plan.receipt ? 'missing' : 'not-expected', problems: [],
   };
   if (!plan.alwaysSend && !expectsChange) return result;

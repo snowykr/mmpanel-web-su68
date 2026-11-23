@@ -110,12 +110,87 @@ export const J2W68_MAG_CFG_CMD = { SINGLE_SET: 0x01 } as const;
 // KEY_SEQ (`08 04`) byte 2. The vendor name of this value was not recovered.
 export const J2W68_SEQ_CMD = { SET: 0x01 } as const;
 
-// CBK (`08 0d`) byte 2. Import and clear commands were not sent.
+// CBK (`08 0d`) byte 2. The import commands (4–7) are not encoded.
+// CBK_CLEAR clears the pairs of every slot (claude-x-key2-20261123t150743z).
 export const J2W68_CBK_CMD = {
   CBK_TRIG_SET: 0x01,
   CBK_CMD_SET: 0x02,
   CBK_RESET: 0x03,
+  CBK_CLEAR: 0x08,
 } as const;
+
+// ME (`08 09`) byte 2: 1 sets a record (or, at column/row ff ff, the unify
+// header), 2 resets one (claude-x-me2-20261123t145756z). The import commands
+// 3 and 5 are not encoded.
+export const J2W68_ME_CMD = { SET: 0x01, RESET: 0x02 } as const;
+// Column and row ff ff address the MixEnter unify header instead of a key.
+export const J2W68_ME_UNIFY_ADDRESS = 0xff;
+
+// KEY byte 8 is `(key.locked << 4) | family mode` in every stock set builder
+// (static, MMPanel 5.4.1.0). A frame whose lock bit differs from the record's
+// changes only key_t.locked (claude-x-key2-20261123t150743z, both directions).
+// The stock label of this flag is the "disable" (禁用) LOCK command; its
+// physical effect has not been observed.
+export const J2W68_KEY_LOCK_BIT = 0x10;
+
+// mod_key_t.type / dks_key_t.type (key_type_t).
+export const J2W68_KEY_TYPE = { KEY: 0, MOUSE: 1 } as const;
+
+// The stock mouse targets (ModMouseCmd_Execute / DKSMouseCmd_Execute): one of
+// ms_button 1/2/4, ms_wheel 1/0xff or ms_x/ms_y ±8, the other fields zero.
+// claude-x-key2: left click, wheel up and move up (y −8) on a remap, left on DKS.
+export type J2w68MouseAction =
+  | 'left' | 'right' | 'middle' | 'wheel-up' | 'wheel-down' | 'move-up' | 'move-down' | 'move-left' | 'move-right';
+export type J2w68MouseFields = { button: number; x: number; y: number; wheel: number };
+export const J2W68_MOUSE_BUTTONS = { left: 1, right: 2, middle: 4 } as const;
+export const J2W68_MOUSE_STOCK_STEP = 8;
+export const J2W68_MOUSE_ACTIONS: readonly { action: J2w68MouseAction; label: string; fields: J2w68MouseFields }[] = [
+  { action: 'left', label: 'Left button', fields: { button: 1, x: 0, y: 0, wheel: 0 } },
+  { action: 'right', label: 'Right button', fields: { button: 2, x: 0, y: 0, wheel: 0 } },
+  { action: 'middle', label: 'Middle button', fields: { button: 4, x: 0, y: 0, wheel: 0 } },
+  { action: 'wheel-up', label: 'Wheel up', fields: { button: 0, x: 0, y: 0, wheel: 1 } },
+  { action: 'wheel-down', label: 'Wheel down', fields: { button: 0, x: 0, y: 0, wheel: 0xff } },
+  { action: 'move-up', label: 'Move up (y −8)', fields: { button: 0, x: 0, y: -8, wheel: 0 } },
+  { action: 'move-down', label: 'Move down (y +8)', fields: { button: 0, x: 0, y: 8, wheel: 0 } },
+  { action: 'move-left', label: 'Move left (x −8)', fields: { button: 0, x: -8, y: 0, wheel: 0 } },
+  { action: 'move-right', label: 'Move right (x +8)', fields: { button: 0, x: 8, y: 0, wheel: 0 } },
+];
+
+// The stock action of mouse fields as a record stores them (ms_x/ms_y as LE16
+// two's complement), or null when they are not exactly one stock target.
+export function j2w68MouseActionOf({ button, x, y, wheel }: J2w68MouseFields): J2w68MouseAction | null {
+  const signed = (value: number) => value >= 0x8000 ? value - 0x10000 : value;
+  const found = J2W68_MOUSE_ACTIONS.find(({ fields }) => fields.button === button && fields.x === signed(x) &&
+    fields.y === signed(y) && fields.wheel === wheel);
+  return found?.action ?? null;
+}
+
+// Rapid fire (stock "IsHot"): remap MODE 2 with the interval at frame bytes
+// 17–18 (mod_key_t.interval). The stock slider shows 1–30 clicks per second
+// through IntervalToFreConverter: interval = 500 / f − 1 (integer division),
+// shown back as min(500 / (interval + 1), 30); IsHot resets the interval to 20.
+// That is the host's model, not a measured firmware unit (claude-x-key2 stored
+// mode 2 and interval 20 as sent).
+export const J2W68_REMAP_MODE = { SELF: 0, REMAP: 1, RAPID_FIRE: 2 } as const;
+export const J2W68_RAPID_FIRE_DEFAULT_INTERVAL = 20;
+export const J2W68_RAPID_FIRE_MIN_INTERVAL = 15; // 30 clicks/s
+export const J2W68_RAPID_FIRE_MAX_INTERVAL = 499; // 1 click/s
+export const j2w68RapidFireInterval = (clicksPerSecond: number) => Math.floor(500 / clicksPerSecond) - 1;
+export const j2w68RapidFireClicks = (interval: number) => Math.min(500 / (interval + 1), 30);
+
+// media_key_t { index, data } named commands (MeidaKeyCmd_Execute, static):
+// index 1 and 2 are bit-coded consumer keys, index 0xff an enumeration
+// (claude-x-key2 stored index ff data 1 as sent). Index 1 data 0 is the default record.
+export const J2W68_MEDIA_COMMANDS: readonly { index: number; data: number; label: string }[] = [
+  { index: 1, data: 1, label: 'Mute' }, { index: 1, data: 2, label: 'Volume up' }, { index: 1, data: 4, label: 'Volume down' },
+  { index: 1, data: 8, label: 'My Computer' }, { index: 1, data: 16, label: 'Calculator' }, { index: 1, data: 32, label: 'Play/Pause' },
+  { index: 1, data: 64, label: 'Previous track' }, { index: 1, data: 128, label: 'Next track' },
+  { index: 2, data: 2, label: 'Browser home' }, { index: 2, data: 4, label: 'Browser back' }, { index: 2, data: 8, label: 'Browser forward' },
+  { index: 0xff, data: 1, label: 'Copy' }, { index: 0xff, data: 2, label: 'Paste' }, { index: 0xff, data: 3, label: 'Undo' },
+  { index: 0xff, data: 4, label: 'Cut' }, { index: 0xff, data: 5, label: 'Save' }, { index: 0xff, data: 6, label: 'Redo' },
+];
+export const j2w68MediaLabel = (index: number, data: number) =>
+  J2W68_MEDIA_COMMANDS.find(entry => entry.index === index && entry.data === data)?.label ?? null;
 
 // MB_MODE_CMD: backlight preset ids (page 0x06 byte 0 and MB byte 2).
 export const J2W68_MB_MODE = {
@@ -289,8 +364,16 @@ export const J2W68_SEQUENCE_SELECTORS = [0x03, 0x05, 0x14] as const;
 export const J2W68_SEQUENCE_BYTES_PER_STEP = 7;
 // The vendor interval box (按键前摇, delay before the key) limits a step interval to 0–6000 ms.
 export const J2W68_MACRO_INTERVAL_MAX = 6000;
-// Measured macro sizes: 2, 4, 6 and 16 steps (claude-w-limits-20261123t053348z).
-export const J2W68_MACRO_MAX_STEPS = 16;
+// Measured macro sizes: 2, 4, 6 and 16 steps (claude-w-limits-20261123t053348z)
+// and one 300-step macro (claude-x-big-20261123t150946z: page total 300, words
+// 0x20003568 … 0x20008f18). Stock allows 600 steps per macro and per layer
+// (prog_key.MAX_PROG_STEP, static); Studio keeps the measured 300.
+export const J2W68_MACRO_MAX_STEPS = 300;
+export const J2W68_MACRO_STOCK_MAX_STEPS = 600;
+// Macro steps: type 0 presses a key (one-based row, zero-based column), type 1
+// a mouse button (step byte 17; byte 18 not written), which the sequence page
+// stores in its mouse array with column and row 0 (claude-x-mstep-20261123t150848z).
+export const J2W68_STEP_TYPE = { KEY: 0, MOUSE: 1 } as const;
 
 export function j2w68KeyRecordOffset(row: number, col: number) {
   requireJ2w68KeyPosition(row, col);

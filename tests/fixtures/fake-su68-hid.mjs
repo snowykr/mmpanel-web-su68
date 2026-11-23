@@ -231,8 +231,10 @@ export function createFakeSu68(init = {}, options = {}) {
       list.slice(0, n).forEach((step, i) => {
         body[base + 2 * i] = step.interval & 0xff;
         body[base + 2 * i + 1] = (step.interval >> 8) & 0xff;
+        body[base + 2 * n + i] = step.button ? 1 : 0;
         body[base + 3 * n + i] = step.col;
         body[base + 4 * n + i] = step.row;
+        body[base + 5 * n + i] = step.button ?? 0;
         body[base + 6 * n + i] = step.down ? 1 : 0;
       });
       base += 7 * n;
@@ -315,6 +317,15 @@ export function createFakeSu68(init = {}, options = {}) {
   function macroModel(logical) {
     const layer = dev()[2];
     const page = pages[programmingSelectors[layer]];
+    if (logical[1] === 0x03 && logical[2] === 0x01 && (logical[8] >> 4) !== page[recordOffset(logical[6] * 15 + logical[7]) + 1]) {
+      // claude-x-key2-20261123t150743z: a lock bit (byte 8 bit 4) that differs from
+      // key_t.locked changes only the flag (both directions, bare frame measured).
+      page[recordOffset(logical[6] * 15 + logical[7]) + 1] = logical[8] >> 4;
+      return [keyReceipt()];
+    }
+    if (logical[1] === 0x03 && logical[2] === 0x01 && page[recordOffset(logical[6] * 15 + logical[7]) + 1] !== 0) {
+      throw new Error(`Fake SU68 has no model for a set on a locked key ${toHex(logical)}`);
+    }
     if (logical[1] === 0x03 && logical[2] === 0x01 && logical[8] === 1) {
       pendingMacro = { layer, row: logical[6], col: logical[7], count: le16(logical, 9), isRoll: logical[11],
         isCombo: logical[12], rollDelay: le16(logical, 13), allStep: le16(logical, 4), steps: [] };
@@ -322,11 +333,15 @@ export function createFakeSu68(init = {}, options = {}) {
     }
     if (logical[1] === 0x04 && logical[2] === 0x01) {
       const macro = pendingMacro;
+      if (logical[16] === 1 && (logical[18] !== 0 || ![1, 2, 4].includes(logical[17]))) throw new Error(`Fake SU68: unexpected mouse step ${toHex(logical)}`);
       if (!macro || macro.layer !== layer || le16(logical, 3) !== macro.count || le16(logical, 5) !== macro.steps.length ||
           logical[8] !== macro.col || logical[9] !== macro.row || le16(logical, 10) !== macro.count) {
         throw new Error(`Fake SU68: unexpected KEY_SEQ pack ${toHex(logical)}`);
       }
-      macro.steps.push({ interval: le16(logical, 12), col: logical[17], row: logical[18], down: logical[19] === 1 });
+      // A mouse step (type 1) stores its button (byte 17) in the mouse array, column and row 0 (claude-x-mstep).
+      macro.steps.push(logical[16] === 1
+        ? { interval: le16(logical, 12), col: 0, row: 0, button: logical[17], down: logical[19] === 1 }
+        : { interval: le16(logical, 12), col: logical[17], row: logical[18], down: logical[19] === 1 });
       if (macro.steps.length < macro.count) return [];
       const index = macro.row * 15 + macro.col;
       const o = recordOffset(index);
@@ -359,10 +374,18 @@ export function createFakeSu68(init = {}, options = {}) {
         if (steps[layer].delete(index)) dirty[layer] = true;
       } else record.set(page.subarray(o + 28, o + 52), 28);
       const mode = logical[8];
-      if (mode === 0) { record[9] = logical[10]; record[10] = logical[11]; record[17] = logical[16]; }
+      // MOD and DKS: type 0 stores the target row/column, type 1 the mouse button,
+      // x, y and wheel (the target stays); MOD also stores mode and interval
+      // (claude-x-key2: mouse click/wheel/move, rapid fire mode 2 interval 20, DKS mouse left).
+      const target = at => {
+        record[at] = logical[9];
+        if (logical[9] === 1) { record[at + 3] = logical[10]; record.set(logical.subarray(11, 15), at + 4); record[at + 8] = logical[15]; }
+        else { record[at + 1] = logical[10]; record[at + 2] = logical[11]; }
+      };
+      if (mode === 0) { target(8); record[17] = logical[16]; record.set(logical.subarray(17, 19), 18); }
       if (mode === 2) { record[0] = 2; record[2] = logical[9]; record[3] = logical[10]; }
       if (mode === 3) { record[0] = 3; record[4] = logical[9]; }
-      if (mode === 4) { record[0] = 4; record[53] = logical[10]; record[54] = logical[11]; record.set(logical.subarray(17, 19), 62); }
+      if (mode === 4) { record[0] = 4; target(52); record.set(logical.subarray(17, 19), 62); }
       page.set(record, o);
       return [keyReceipt()];
     }
@@ -398,8 +421,24 @@ export function createFakeSu68(init = {}, options = {}) {
     if (mode === 2) record.set(logical.subarray(8, 11), 7);
     return [];
   }
+  // claude-x-me2-20261123t145756z: column/row ff ff address the unify header
+  // ([6] mode, [7] custom, [8..11) R,G,B); cmd 2 resets a record to locked 0,
+  // mode 1, custom 0, ff 00 ff, or the header to mode 1, ff 00 ff.
+  function mixEnterReset(logical) {
+    const [col, row] = logical.subarray(5, 7);
+    const page = pages[0x08];
+    if (col === 0xff && row === 0xff) { page[6] = 1; page.set([0xff, 0x00, 0xff], 8); return [meReceipt()]; }
+    if (col > 14 || row > 4) throw new Error(`Fake SU68: MixEnter reset outside the matrix ${toHex(logical)}`);
+    const o = 12 + (col * 5 + row) * 8;
+    page[o] = 0; page[o + 1] = 1; page[o + 4] = 0; page.set([0xff, 0x00, 0xff], o + 5);
+    return [meReceipt()];
+  }
   function mixEnter(logical) {
     const [col, row, locked, mode, , custom] = logical.subarray(5, 11);
+    if (col === 0xff && row === 0xff) {
+      pages[0x08][6] = mode; pages[0x08][7] = custom; pages[0x08].set(logical.subarray(11, 14), 8);
+      return [meReceipt()];
+    }
     if (col > 14 || row > 4) throw new Error(`Fake SU68: MixEnter frame outside the matrix ${toHex(logical)}`);
     const o = 12 + (col * 5 + row) * 8;
     const record = pages[0x08];
@@ -456,6 +495,8 @@ export function createFakeSu68(init = {}, options = {}) {
       // CBK: trigger (1) or command (2) pairs as sent; reset (3) to 01 00 ff×20.
       const o = 22 * logical[3];
       if (logical[2] === 0x03) { pages[0x0d].set([1, 0], o); pages[0x0d].fill(0xff, o + 2, o + 22); }
+      // CBK_CLEAR: every slot's pairs to ff, is_actived and byte 1 kept (claude-x-key2).
+      else if (logical[2] === 0x08) { for (let slot = 0; slot < 10; slot++) pages[0x0d].fill(0xff, 22 * slot + 2, 22 * slot + 22); }
       else if (logical[2] === 0x01 || logical[2] === 0x02) {
         pages[0x0d][o] = logical[4];
         pages[0x0d].set(logical.subarray(5, 15), o + (logical[2] === 0x01 ? 2 : 12));
@@ -488,6 +529,7 @@ export function createFakeSu68(init = {}, options = {}) {
     if (command === 0x0b && logical[2] === 0x00) return mixCircle(logical);
     if (command === 0x08 && logical[2] === 0x01) return mixTop(logical);
     if (command === 0x09 && logical[2] === 0x01) return mixEnter(logical);
+    if (command === 0x09 && logical[2] === 0x02) return mixEnterReset(logical);
     if (command === 0x0f) { pages[0x0f][0] = logical[2]; save(0x0f); return [saveEnd()]; }
     if (command === 0xf2) { save(...driverSaved); return [saveEnd()]; }
     const token = new DataView(logical.buffer, logical.byteOffset).getUint32(3, true);

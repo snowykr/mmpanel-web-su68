@@ -175,7 +175,7 @@ test('Programming: DKS on layer 3 stores the pair and interval; a remap over it 
   const locked = Uint8Array.from(p3);
   locked[record + 1] = 1;
   fake.pages[0x13].set(locked);
-  await assert.rejects(write(fake, { kind: 'key-fn', layer: 2, row: 0, col: 5, layerNum: 2 }, locked), /measured on a default record/);
+  await assert.rejects(write(fake, { kind: 'key-fn', layer: 2, row: 0, col: 5, layerNum: 2 }, locked), /locked.*unlock it first/);
   assert.equal(fake.log.writes.length, 2);
 });
 

@@ -97,7 +97,7 @@ export function knownMacroStepsOf(state: LiveState, layer: number, row: number, 
 
 // KEY writes that can replace a macro: a macro write, a reset, and since a set
 // over a macro record ends it (claude-x-keyover-20261123t144443z) every set.
-const keySetKinds: readonly J2w68WriteRequest['kind'][] = ['key-remap', 'key-dks', 'key-fn', 'key-media'];
+const keySetKinds: readonly J2w68WriteRequest['kind'][] = ['key-remap', 'key-mouse', 'key-dks', 'key-dks-mouse', 'key-fn', 'key-media'];
 
 // A macro write or clear (or a set over a known macro) that may have landed without a verified outcome.
 export function forgetMacroSteps(state: LiveState, request: J2w68WriteRequest, owner: object): LiveState {
@@ -154,13 +154,14 @@ function releaseUnsavedDevice(state: LiveState): LiveState {
 export function unsavedFamilyOf(request: J2w68WriteRequest): UnsavedFamily | null {
   switch (request.kind) {
     case 'mag': return j2w68BankKey(request.bank);
-    case 'key-remap': case 'key-reset': case 'key-dks': case 'key-fn': case 'key-media': case 'key-macro':
+    case 'key-remap': case 'key-mouse': case 'key-reset': case 'key-dks': case 'key-dks-mouse': case 'key-fn': case 'key-media':
+    case 'key-macro': case 'key-lock':
       return j2w68ProgrammingKey(request.layer);
     case 'counter-strafe': return 'p3';
     case 'dev': case 'light': case 'mb': case 'mb-eq': case 'mc':
     case 'mt-static': case 'mt-breath': case 'mt-off': case 'mt-reset-colours': case 'mt-mode': return 'driver';
-    case 'me': return 'me';
-    case 'g24': case 'combo-trigger': case 'combo-command': case 'combo-reset': return null;
+    case 'me': case 'me-reset': case 'me-unify': case 'me-unify-reset': return 'me';
+    case 'g24': case 'combo-trigger': case 'combo-command': case 'combo-reset': case 'combo-active': case 'combo-clear': return null;
   }
 }
 

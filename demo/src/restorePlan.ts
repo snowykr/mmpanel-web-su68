@@ -23,10 +23,11 @@ import {
   J2W68_KEY_RECORD_BYTES, J2W68_LIGHT_CFG_FIELDS, J2W68_MAG_RECORD_BYTES, J2W68_MB_LIGHTS, J2W68_MB_MODE, J2W68_MC_LIGHTS,
   J2W68_ME_HEADER_BYTES, J2W68_ME_RECORD_BYTES, J2W68_MT_RECORD_BYTES, decodeJ2w68ComboPage, decodeJ2w68KeyRecord,
   decodeJ2w68MixEnterRecord, decodeJ2w68MixTopRecord, isJ2w68MacroOrComboKey, isJ2w68StockKey, j2w68KeyRecordOffset,
-  j2w68MagRecordOffset, j2w68MbLightOffset, j2w68McLightOffset, j2w68MeRecordOffset, j2w68MtRecordOffset,
+  j2w68MagRecordOffset, j2w68MbLightOffset, j2w68McLightOffset, j2w68MeRecordOffset, j2w68MtRecordOffset, J2W68_KEY_TYPE,
+  j2w68MouseActionOf,
 } from '../../tools/j2w68_protocol.ts';
 import {
-  J2W68_MC_MODE_ONLY_MODES, isJ2w68CounterStrafeBaseDefault, isJ2w68KeyRecordDefault, readJ2w68CounterStrafe,
+  J2W68_MC_MODE_ONLY_MODES, hasJ2w68MacroLeftovers, isJ2w68CounterStrafeBaseDefault, isJ2w68KeyRecordDefault, readJ2w68CounterStrafe,
 } from '../../tools/j2w68_expect.ts';
 import { J2W68_MB_MODE_ONLY, type J2w68CounterStrafeMode, type J2w68MacroStep } from '../../tools/j2w68_frames.ts';
 
@@ -236,22 +237,47 @@ const isMacroRecord = (page: Uint8Array, row: number, col: number) => {
 const allStepOf = (page: Uint8Array) => new DataView(page.buffer, page.byteOffset, page.byteLength).getUint32(4, true);
 const tokenOf = (page: Uint8Array) => new DataView(page.buffer, page.byteOffset, page.byteLength).getUint32(0, true);
 const sameSteps = (a: readonly J2w68MacroStep[], b: readonly J2w68MacroStep[]) => a.length === b.length &&
-  a.every((step, i) => step.row === b[i].row && step.col === b[i].col && step.down === b[i].down && step.interval === b[i].interval);
+  a.every((step, i) => step.row === b[i].row && step.col === b[i].col && step.down === b[i].down && step.interval === b[i].interval &&
+    (step.button ?? 0) === (b[i].button ?? 0));
 
-// The verified write that recreates a record's assignment, or why there is none.
+// The verified write that recreates a record's assignment (null: the default
+// record), whether the record is locked (a separate bare LOCK frame), or why
+// there is none.
 function assignmentOf(page: Uint8Array, layer: 0 | 1 | 2, row: number, col: number, steps: readonly J2w68MacroStep[] | undefined):
-  { request: J2w68WriteRequest | null } | { reason: string } {
-  if (isJ2w68KeyRecordDefault(page, row, col)) return { request: null };
+  { request: J2w68WriteRequest | null; lock: 0 | 1 } | { reason: string } {
   const record = decodeJ2w68KeyRecord(page, row, col);
+  if (record.locked > 1) return { reason: `lock byte ${record.locked}: only 0 and 1 were measured` };
+  const lock = record.locked as 0 | 1;
+  const unlocked = Uint8Array.from(page);
+  unlocked[record.offset + J2W68_KEY_FIELD.locked] = 0;
+  if (isJ2w68KeyRecordDefault(unlocked, row, col)) return { request: null, lock };
+  if (hasJ2w68MacroLeftovers(unlocked, row, col)) {
+    return { reason: 'the record keeps the step count and flags of a macro that a set ended; Studio does not recreate such remains' };
+  }
   const at = { layer, row, col };
+  const done = (request: J2w68WriteRequest) => ({ request, lock });
   switch (record.mode) {
-    case J2W68_KEY_MODE.MOD: return { request: { kind: 'key-remap', ...at, desRow: record.mod.keyRow, desCol: record.mod.keyCol } };
-    case J2W68_KEY_MODE.DKS: return { request: { kind: 'key-dks', ...at, desRow: record.dks.keyRow, desCol: record.dks.keyCol, interval: record.dks.interval } };
-    case J2W68_KEY_MODE.FN: return { request: { kind: 'key-fn', ...at, layerNum: record.layer.layerNum as 0 | 1 | 2 | 3 } };
-    case J2W68_KEY_MODE.MEDIA: return { request: { kind: 'key-media', ...at, index: record.media.index, data: record.media.data } };
+    case J2W68_KEY_MODE.MOD: {
+      const { mod } = record;
+      if (mod.mode !== 1 && mod.mode !== 2) return { reason: `remap mode ${mod.mode} has no measured write` };
+      const rapid = mod.mode === 2 ? { rapidFire: mod.interval } : {};
+      if (mod.type === J2W68_KEY_TYPE.KEY) return done({ kind: 'key-remap', ...at, desRow: mod.keyRow, desCol: mod.keyCol, ...rapid });
+      const mouse = mod.type === J2W68_KEY_TYPE.MOUSE ? j2w68MouseActionOf({ button: mod.msButton, x: mod.msX, y: mod.msY, wheel: mod.msWheel }) : null;
+      if (!mouse) return { reason: `remap target type ${mod.type} with button ${mod.msButton}, x ${mod.msX}, y ${mod.msY}, wheel ${mod.msWheel} is not a stock target` };
+      return done({ kind: 'key-mouse', ...at, mouse, ...rapid });
+    }
+    case J2W68_KEY_MODE.DKS: {
+      const { dks } = record;
+      if (dks.type === J2W68_KEY_TYPE.KEY) return done({ kind: 'key-dks', ...at, desRow: dks.keyRow, desCol: dks.keyCol, interval: dks.interval });
+      const mouse = dks.type === J2W68_KEY_TYPE.MOUSE ? j2w68MouseActionOf({ button: dks.msButton, x: dks.msX, y: dks.msY, wheel: dks.msWheel }) : null;
+      if (mouse !== 'left' && mouse !== 'right' && mouse !== 'middle') return { reason: `DKS target type ${dks.type} is not a stock mouse button` };
+      return done({ kind: 'key-dks-mouse', ...at, button: dks.msButton as 1 | 2 | 4, interval: dks.interval });
+    }
+    case J2W68_KEY_MODE.FN: return done({ kind: 'key-fn', ...at, layerNum: record.layer.layerNum as 0 | 1 | 2 | 3 });
+    case J2W68_KEY_MODE.MEDIA: return done({ kind: 'key-media', ...at, index: record.media.index, data: record.media.data });
     case J2W68_KEY_MODE.PROG:
       if (!steps) return { reason: 'a macro whose steps the backup does not carry (only macros written and verified in the page session that made the backup are known); macro steps cannot be read back reliably, so it is not restored' };
-      return { request: { kind: 'key-macro', ...at, isRoll: record.prog.isRoll as 0 | 1, isCombo: record.prog.isCombo as 0 | 1, rollDelay: record.prog.rollDelay, steps } };
+      return done({ kind: 'key-macro', ...at, isRoll: record.prog.isRoll as 0 | 1, isCombo: record.prog.isCombo as 0 | 1, rollDelay: record.prog.rollDelay, steps });
     case J2W68_KEY_MODE.SNAP: return { reason: 'a SNAP marker outside the layer-3 counter-strafe keys has no measured write' };
     default: return { reason: `key mode ${record.mode} has no measured write` };
   }
@@ -260,8 +286,10 @@ function assignmentOf(page: Uint8Array, layer: 0 | 1 | 2, row: number, col: numb
 const describe = (request: J2w68WriteRequest | null) => {
   if (!request) return 'default record';
   switch (request.kind) {
-    case 'key-remap': return `remap to row ${request.desRow} (one-based), column ${request.desCol}`;
+    case 'key-remap': return `remap to row ${request.desRow} (one-based), column ${request.desCol}${request.rapidFire === undefined ? '' : `, rapid fire interval ${request.rapidFire}`}`;
+    case 'key-mouse': return `remap to mouse ${request.mouse}${request.rapidFire === undefined ? '' : `, rapid fire interval ${request.rapidFire}`}`;
     case 'key-dks': return `DKS with row ${request.desRow} (one-based), column ${request.desCol}, interval ${request.interval}`;
+    case 'key-dks-mouse': return `DKS with mouse button ${request.button}, interval ${request.interval}`;
     case 'key-fn': return `FN layer ${request.layerNum}`;
     case 'key-media': return `media index ${request.index}, data ${request.data}`;
     case 'key-macro': return `macro with ${request.steps.length} step(s)`;
@@ -346,11 +374,19 @@ function planKeyRecord(ctx: LayerContext, row: number, col: number) {
   // (claude-studio-clean-stale-20261123t152141z), and a set over such remains was
   // not measured: set, reset (which clears them; the set already zeroed the
   // words) and set again, or reset first (which keeps the macro's words).
-  const candidates = [sequence];
+  const cores = [sequence];
   if (set && wanted?.kind !== 'key-macro') {
-    candidates.push([set, [reset[0], `${item}: reset (clears the step count and flags the set leaves)`], [set[0], `${item}: ${describe(wanted)} again`]]);
-    candidates.push([[reset[0], `${item}: reset to the default record first`], set]);
+    cores.push([set, [reset[0], `${item}: reset (clears the step count and flags the set leaves)`], [set[0], `${item}: ${describe(wanted)} again`]]);
+    cores.push([[reset[0], `${item}: reset to the default record first`], set]);
   }
+  // key_t.locked: a locked record takes only the bare unlock frame, and a bare
+  // LOCK frame changes only the flag (claude-x-key2-20261123t150743z), so unlock
+  // first and lock last.
+  const lockStep = (locked: 0 | 1) => [{ kind: 'key-lock', layer, row, col, locked } as J2w68WriteRequest,
+    `${item}: ${locked ? 'lock (stock "disable" flag; physical effect not observed)' : 'unlock (stock "disable" flag off)'}`] as const;
+  const unlock = decodeJ2w68KeyRecord(current, row, col).locked === 1 ? [lockStep(0)] : [];
+  const relock = assignment.lock ? [lockStep(1)] : [];
+  const candidates = cores.map(core => [...unlock, ...core, ...relock]);
   const accept = () => sameMasked() && (targetIsMacro || !wipe || sameBytes(wordsOf(page(), row, col), wordsOf(target, row, col)));
   const reasons = sim.firstOf(family, candidates, accept, true);
   if (reasons !== null) {
@@ -416,7 +452,7 @@ function planProgramming(
   out: NotRestored[], saveOptions: RestoreSave[], tokensRestored: boolean,
 ) {
   const start = sim.images.dev![2];
-  // Layers that lose macro steps first, so the 64-step totals are not exceeded on the way.
+  // Layers that lose macro steps first, so the 300-step totals are not exceeded on the way.
   const order = ([0, 1, 2] as const).filter(layer => families.includes(J2W68_PROGRAMMING_KEYS[layer]))
     .map(layer => ({ layer, delta: allStepOf(backup.images[J2W68_PROGRAMMING_KEYS[layer]]) - allStepOf(sim.images[J2W68_PROGRAMMING_KEYS[layer]]!) }))
     .sort((a, b) => a.delta - b.delta || (a.layer === start ? -1 : b.layer === start ? 1 : a.layer - b.layer));
@@ -490,8 +526,8 @@ function planCombo(sim: Simulation, target: Uint8Array, out: NotRestored[]) {
     if (sameBytes(range(sim.images.combo!), range(target))) continue;
     const item = `Combo slot ${slot + 1}`;
     const { isActived, reserved, triggers, commands } = wanted[slot];
-    if (isActived !== 1 || reserved !== 0) {
-      out.push({ family, item, reason: `is_actived ${isActived} and byte 1 ${reserved} in the backup: Combo frames always send is_actived 1, and a reset stores 01 00` });
+    if (isActived > 1 || reserved !== 0) {
+      out.push({ family, item, reason: `is_actived ${isActived} and byte 1 ${reserved} in the backup: only is_actived 0/1 were measured, and no frame sets byte 1 (a reset stores 0)` });
       continue;
     }
     const packed = (pairs: { row: number; col: number }[]) => {
@@ -507,7 +543,13 @@ function planCombo(sim: Simulation, target: Uint8Array, out: NotRestored[]) {
     const trig = [{ kind: 'combo-trigger', slot, keys: t } as J2w68WriteRequest, `${item}: trigger keys (saves itself)`] as const;
     const cmd = [{ kind: 'combo-command', slot, keys: c } as J2w68WriteRequest, `${item}: command keys (saves itself)`] as const;
     const sets = [...(t.length ? [trig] : []), ...(c.length ? [cmd] : [])];
-    const candidates = t.length ? [sets, [reset, ...sets]] : [[reset]];
+    // claude-x-key2-20261123t150743z: is_actived 0 goes out with the slot's trigger
+    // pairs, 1 with its command pairs (a command write also enables the slot); a
+    // reset was measured on an enabled slot only, so a disabled one is enabled first.
+    const disable = isActived === 0 ? [[{ kind: 'combo-active', slot, actived: 0 } as J2w68WriteRequest, `${item}: disable (is_actived 0, saves itself)`] as const] : [];
+    const enable = [{ kind: 'combo-active', slot, actived: 1 } as J2w68WriteRequest, `${item}: enable (is_actived 1, saves itself)`] as const;
+    const bases = t.length ? [sets, [reset, ...sets]] : [[reset]];
+    const candidates = [...bases, ...bases.map(sequence => [enable, ...sequence])].map(sequence => [...sequence, ...disable]);
     const reasons = sim.firstOf(family, candidates, () => sameBytes(range(sim.images.combo!), range(target)));
     if (reasons !== null) out.push({ family, item, reason: reasons.join('; ') || 'no Combo frame sequence reproduces this slot' });
   }
@@ -663,8 +705,19 @@ function planMixEnter(sim: Simulation, target: Uint8Array, out: NotRestored[]) {
       if (reasons !== null) out.push({ family, item, reason: reasons.join('; ') || 'no measured MixEnter frame sequence reproduces this record' });
     }
   }
-  if (!sameBytes(sim.images.me!.subarray(4, J2W68_ME_HEADER_BYTES), target.subarray(4, J2W68_ME_HEADER_BYTES))) {
-    out.push({ family, item: 'MixEnter header bytes 4–11 (unify fields)', reason: 'the MixEnter unify frames were not measured' });
+  // The unify header (claude-x-me2-20261123t145756z): mode, custom and R,G,B at
+  // [6..11) are written by the ff ff frame; bytes 4–5 and 11 by no frame.
+  const header = (page: Uint8Array) => page.subarray(4, J2W68_ME_HEADER_BYTES);
+  if (!sameBytes(header(sim.images.me!), header(target))) {
+    const fixed = (page: Uint8Array) => [page[4], page[5], page[11]].join(',');
+    if (fixed(sim.images.me!) !== fixed(target)) {
+      out.push({ family, item: 'MixEnter header bytes 4–5 and 11', reason: 'no frame writes them' });
+    } else {
+      const unify = [{ kind: 'me-unify', mode: target[6], custom: target[7], r: target[8], g: target[9], b: target[10] } as J2w68WriteRequest,
+        `MixEnter unify header: mode ${target[6]}, custom ${target[7]}, R,G,B ${[8, 9, 10].map(i => hex(target[i])).join(' ')} (used for every key while enter_unify is on)`] as const;
+      const reasons = sim.firstOf(family, [[unify]], () => sameBytes(header(sim.images.me!), header(target)));
+      if (reasons !== null) out.push({ family, item: 'MixEnter unify header (bytes 6–10)', reason: reasons.join('; ') || 'the unify frame does not reproduce it' });
+    }
   }
 }
 
@@ -799,6 +852,11 @@ export function planStaleWordClean(shown: J2w68Images, positions?: readonly { ro
     if ('reason' in assignment) { out.push({ family: key, item, reason: assignment.reason }); continue; }
     const sequence = staleWordWipe(layer, row, col);
     if (assignment.request) sequence.push([assignment.request, `${item}: ${describe(assignment.request)} again`]);
+    // A locked record is unlocked first and locked again last.
+    if (assignment.lock) {
+      sequence.unshift([{ kind: 'key-lock', layer, row, col, locked: 0 }, `${item}: unlock (stock "disable" flag off)`]);
+      sequence.push([{ kind: 'key-lock', layer, row, col, locked: 1 }, `${item}: lock again`]);
+    }
     const range = (bytes: Uint8Array) => bytes.subarray(recordAt(row, col), recordAt(row, col) + J2W68_KEY_RECORD_BYTES);
     const reasons = sim.firstOf(key, [sequence], () => sameBytes(range(sim.images[key]!), range(target)));
     if (reasons !== null) out.push({ family: key, item, reason: reasons.join('; ') || 'the sequence does not reproduce the record with zero words' });

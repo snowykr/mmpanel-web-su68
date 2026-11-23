@@ -13,11 +13,14 @@ import { createFakeSu68 } from './fixtures/fake-su68-hid.mjs';
 // combo: read the Combo slots, set slot 1 to Z+X → G and reset it.
 // stray: the keyboard answers the first step frame; Studio must stop after two
 //        frames and report "not confirmed".
+// gaps:  remap T to the mouse left button, lock and unlock T, reset it; set slot 1
+//        to Z+X → G, disable, enable and clear all Combo slots (claude-x-key2 frames).
 export async function verifyMacroComboWrites(page, url) {
   const macro = await run(page, url, 'macro');
   const combo = await run(page, url, 'combo');
   const stray = await run(page, url, 'stray');
-  return { macro, combo, stray };
+  const gaps = await run(page, url, 'gaps');
+  return { macro, combo, stray, gaps };
 }
 
 async function run(page, url, scenario) {
@@ -78,7 +81,35 @@ async function run(page, url, scenario) {
       const unsaved = () => document.querySelector('section[aria-label="Unsaved changes"]')?.textContent ?? '';
       const notes = [];
       await click('Request HID permission');
-      if (scenario === 'combo') {
+      if (scenario === 'gaps') {
+        await click('Read Programming layers');
+        await note('Programming layer 1 is active');
+        await select('Programming key', 'T (row 1, column 5)');
+        await select('Remap target', 'Mouse');
+        await select('Mouse target', 'Left button');
+        await click('Write remap');
+        notes.push(await note('Remap T (row 1, column 5) to mouse left button: verified by complete readback'));
+        await note('Remap target: mouse left button, mod mode 1');
+        await click('Lock key (stock "disable" flag)');
+        notes.push(await note('Lock T (row 1, column 5): verified by complete readback'));
+        await note('This key is locked');
+        await click('Unlock key');
+        notes.push(await note('Unlock T (row 1, column 5): verified by complete readback'));
+        await click('Reset key to default');
+        notes.push(await note('Reset T (row 1, column 5): verified by complete readback'));
+        await click('Read Combo slots');
+        await click('Set trigger keys');
+        await note('Combo slot 1 trigger keys: applied and verified');
+        await click('Set command keys');
+        await note('Combo slot 1 command keys: applied and verified');
+        await click('Disable combo slot');
+        notes.push(await note('Disable Combo slot 1: applied and verified'));
+        await note('command row 3 (one-based), column 5 (G); disabled');
+        await click('Enable combo slot');
+        notes.push(await note('Enable Combo slot 1: applied and verified'));
+        await click('Clear all Combo slots');
+        notes.push(await note('Clear all Combo slots: applied and verified'));
+      } else if (scenario === 'combo') {
         await click('Read Combo slots');
         await note('Combo slot 1 holds trigger');
         await click('Set trigger keys');
@@ -122,6 +153,14 @@ async function run(page, url, scenario) {
       assert.match(result.writes[3], /^08c100/);
       assert.equal(result.writes[4], '0803020000000105000000000000000000000000');
       assert.match(result.notes[1], /saved to keyboard.*Macro steps verified/);
+    } else if (scenario === 'gaps') {
+      assert.deepEqual(result.writes, [
+        '0803010000000105000101000000000001000000', '0803010000000105100000000000000000000000',
+        '0803010000000105000000000000000000000000', '0803020000000105000000000000000000000000',
+        '080d01000104010402ffffffffffff0000000000', '080d0200010305ffffffffffffffff0000000000',
+        '080d01000004010402ffffffffffff0000000000', '080d0200010305ffffffffffffffff0000000000',
+        '080d080000000000000000000000000000000000',
+      ]);
     } else if (scenario === 'combo') {
       assert.deepEqual(result.writes, [
         '080d01000104010402ffffffffffff0000000000', '080d0200010305ffffffffffffffff0000000000', '080d030000000000000000000000000000000000',

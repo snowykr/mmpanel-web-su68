@@ -6,14 +6,15 @@
 //
 // These describe RAM state right after the write. Persistence needs the save
 // commands (KEY/MAG CRC, DRIVER_ED); see j2w68_frames.ts.
-import { j2w68FrameLogical, type J2w68Frame } from './j2w68_frames.ts';
+import { j2w68FrameLogical, type J2w68Frame, type J2w68MacroStep } from './j2w68_frames.ts';
 import {
   J2W68_CBK_CMD, J2W68_COMBO_PAIRS, J2W68_COMBO_RECORD_BYTES, J2W68_DEV_CFG_FIELDS, J2W68_IMAGE_BYTES, J2W68_KEY_FIELD,
   J2W68_KEY_MODE, J2W68_KEY_RECORD_BYTES, J2W68_MACRO_WORD_BYTES, J2W68_MACRO_WORD_COUNT, J2W68_MACRO_WORD_MAX,
   J2W68_MACRO_WORD_MIN, J2W68_MASTER_CMD, J2W68_PROGRAMMING_HEADER_BYTES, J2W68_SEQUENCE_BYTES_PER_STEP,
   J2W68_MB_LIGHTS, J2W68_MB_MODE, J2W68_MC_LIGHTS, J2W68_ME_MODE, J2W68_ME_RECORD_BYTES, J2W68_MT_MODE, J2W68_MT_RECORD_BYTES,
   J2W68_PROG_CMD, J2W68_SEQ_CMD, j2w68FactoryKeyRecord, j2w68KeyRecordOffset, j2w68MagRecordOffset, j2w68MbLightOffset,
-  j2w68McLightOffset, j2w68MeRecordOffset, j2w68MtRecordOffset, type J2w68DevCfgField,
+  j2w68McLightOffset, j2w68MeRecordOffset, j2w68MtRecordOffset, J2W68_KEY_TYPE, J2W68_ME_CMD, J2W68_ME_UNIFY_ADDRESS,
+  J2W68_REMAP_MODE, J2W68_STEP_TYPE, j2w68MouseActionOf, type J2w68DevCfgField,
   type J2w68MbLightName, type J2w68McLightName,
 } from './j2w68_protocol.ts';
 
@@ -92,16 +93,24 @@ function requireFactoryRecord(page: Uint8Array, row: number, col: number, what: 
   return offset;
 }
 
-// Fields that differed from the factory record in the measured reset preimages
-// (remap, DKS, FN, MEDIA and macro records). dks.interval is included because a
-// DKS write with a non-default interval stores it there; that reset is an
-// extrapolation that only a complete readback can confirm.
+// Fields that a reset, or a set of another family, returns to the factory value:
+// those of the measured reset preimages (remap, DKS, FN, MEDIA and macro
+// records) and the mouse type, mouse fields and rapid-fire interval that a set
+// of another family cleared (claude-x-key2-20261123t150743z: DKS over a
+// rapid-fire remap cleared mod mode and interval, media over a DKS mouse cleared
+// the DKS type and button). dks.interval is included because a DKS write with a
+// non-default interval stores it there. A reset of a mouse or rapid-fire record
+// and of a non-default DKS interval is an extrapolation of these that only the
+// complete readback confirms. key_t.locked is not included: a locked record
+// takes nothing but the bare unlock frame.
+const f0 = J2W68_KEY_FIELD;
 const resettableFields = new Set<number>([
-  J2W68_KEY_FIELD.mode, J2W68_KEY_FIELD.mediaIndex, J2W68_KEY_FIELD.mediaData, J2W68_KEY_FIELD.layerNum,
-  J2W68_KEY_FIELD.modKeyRow, J2W68_KEY_FIELD.modKeyCol, J2W68_KEY_FIELD.modMode,
-  J2W68_KEY_FIELD.progStep, J2W68_KEY_FIELD.progStep + 1, J2W68_KEY_FIELD.progIsRoll, J2W68_KEY_FIELD.progIsCombo,
-  J2W68_KEY_FIELD.progRollDelay, J2W68_KEY_FIELD.progRollDelay + 1, J2W68_KEY_FIELD.dksKeyRow, J2W68_KEY_FIELD.dksKeyCol,
-  J2W68_KEY_FIELD.dksInterval, J2W68_KEY_FIELD.dksInterval + 1,
+  f0.mode, f0.mediaIndex, f0.mediaData, f0.layerNum,
+  f0.modType, f0.modKeyRow, f0.modKeyCol, f0.modMsButton, f0.modMsX, f0.modMsX + 1, f0.modMsY, f0.modMsY + 1, f0.modMsWheel,
+  f0.modMode, f0.modInterval, f0.modInterval + 1,
+  f0.progStep, f0.progStep + 1, f0.progIsRoll, f0.progIsCombo, f0.progRollDelay, f0.progRollDelay + 1,
+  f0.dksType, f0.dksKeyRow, f0.dksKeyCol, f0.dksMsButton, f0.dksMsX, f0.dksMsX + 1, f0.dksMsY, f0.dksMsY + 1, f0.dksMsWheel,
+  f0.dksInterval, f0.dksInterval + 1,
 ]);
 
 // True when PROG_SINGE_RESET of this record has a predicted after-image.
@@ -184,6 +193,67 @@ function setAllStep(page: Uint8Array, value: number) {
   new DataView(page.buffer, page.byteOffset, page.byteLength).setUint32(4, value, true);
 }
 
+// The target bytes 9–19 of a MOD or DKS set, checked against the measured
+// shapes and the record before the set. mod_key_t and dks_key_t share the
+// layout type, key_row, key_col, ms_button, ms_x, ms_y, ms_wheel; frame bytes
+// 10–15 carry key_row/key_col for type 0 and the mouse fields for type 1.
+// Transitions inside one family that only the readback could decide are refused:
+// a mouse target over a target other than the key's default one (would the
+// firmware keep it?), and a remap without rapid fire over a stored interval.
+function checkTargetFrame(page: Uint8Array, row: number, col: number, family: number, logical: Uint8Array) {
+  const f = J2W68_KEY_FIELD;
+  const o = j2w68KeyRecordOffset(row, col);
+  const type = logical[9];
+  if (type === J2W68_KEY_TYPE.KEY) {
+    if (logical[10] < 1 || logical[10] > 5 || logical[11] > 14 || logical.subarray(12, 16).some(byte => byte !== 0)) {
+      throw new RangeError('Not a measured key target');
+    }
+  } else if (type === J2W68_KEY_TYPE.MOUSE) {
+    if (j2w68MouseActionOf({ button: logical[10], x: le16(logical, 11), y: le16(logical, 13), wheel: logical[15] }) === null) {
+      throw new RangeError('Not a stock mouse target (button 1/2/4, wheel 1/ff or a ±8 move)');
+    }
+  } else {
+    throw new RangeError('Unmeasured target type');
+  }
+  if (logical[19] !== 0) throw new RangeError('Byte 19 (apply to all) was measured only as 0');
+  if (family === J2W68_KEY_MODE.MOD) {
+    const mode = logical[16];
+    const interval = le16(logical, 17);
+    if (mode > J2W68_REMAP_MODE.RAPID_FIRE) throw new RangeError('Unmeasured remap mode');
+    if (mode === J2W68_REMAP_MODE.RAPID_FIRE ? interval === 0 : interval !== 0) throw new RangeError('Only a rapid-fire remap (mode 2) carries an interval');
+    if (page[o + f.mode] === J2W68_KEY_MODE.MOD) {
+      if (type === J2W68_KEY_TYPE.MOUSE && page[o + f.modType] === J2W68_KEY_TYPE.KEY &&
+          (page[o + f.modKeyRow] !== row + 1 || page[o + f.modKeyCol] !== col)) {
+        throw new RangeError('A mouse target over a remap to another key was not measured: reset the key first');
+      }
+      if (mode !== J2W68_REMAP_MODE.RAPID_FIRE && le16(page, o + f.modInterval) !== 0) {
+        throw new RangeError('Replacing rapid fire by a remap without it was not measured: reset the key first');
+      }
+    }
+    return;
+  }
+  if (logical[16] !== 0) throw new RangeError('DKS byte 16 was measured only as 0');
+  if (page[o + f.mode] === J2W68_KEY_MODE.DKS && type === J2W68_KEY_TYPE.MOUSE && page[o + f.dksType] === J2W68_KEY_TYPE.KEY) {
+    const factory = j2w68FactoryKeyRecord(row, col);
+    if (page[o + f.dksKeyRow] !== factory[f.dksKeyRow] || page[o + f.dksKeyCol] !== factory[f.dksKeyCol]) {
+      throw new RangeError('A DKS mouse button over a DKS pair other than the default was not measured: reset the key first');
+    }
+  }
+}
+
+// Writes the frame's target into a record whose family fields are at their
+// defaults; `typeAt` is the offset of mod_key_t.type or dks_key_t.type.
+function writeTarget(after: Uint8Array, typeAt: number, logical: Uint8Array) {
+  if (logical[9] === J2W68_KEY_TYPE.KEY) {
+    after[typeAt + 1] = logical[10];
+    after[typeAt + 2] = logical[11];
+  } else {
+    after[typeAt + 3] = logical[10];
+    after.set(logical.subarray(11, 15), typeAt + 4);
+    after[typeAt + 8] = logical[15];
+  }
+}
+
 export type J2w68ProgrammingExpectation = {
   // The expected page; words of `macroRecords` are copied from the preimage.
   expected: Uint8Array;
@@ -193,10 +263,12 @@ export type J2w68ProgrammingExpectation = {
 };
 
 // Applies a sequence of KEY / KEY_SEQ frames, all sent while the page's layer
-// was active. Measured: MOD remap, DKS, FN and MEDIA set on a factory-default
-// record with an unchanged total step count, PROG_SINGE_RESET of remap, DKS,
-// FN, MEDIA and macro records, and macro headers (each followed by its KEY_SEQ
-// packs) on factory-default records. SNAP and mouse targets throw.
+// was active. Measured: MOD remap (key and mouse targets, rapid fire), DKS (key
+// and mouse button), FN and MEDIA sets with an unchanged total step count, on a
+// default record or over another assignment (claude-x-keyover, claude-x-key2);
+// PROG_SINGE_RESET of remap, DKS, FN, MEDIA and macro records; macro headers
+// (each followed by its KEY_SEQ packs); and the bare LOCK frame, which changes
+// only key_t.locked. SNAP and every unmeasured transition throw.
 export function expectJ2w68ProgrammingAfter(
   page: Uint8Array, frames: J2w68Frame | readonly J2w68Frame[],
 ): J2w68ProgrammingExpectation {
@@ -211,8 +283,12 @@ export function expectJ2w68ProgrammingAfter(
     const row = logical[6];
     const col = logical[7];
     const allStep = le16(logical, 4);
+    const at = j2w68KeyRecordOffset(row, col);
+    const locked = after[at + f.locked];
+    if (locked > 1) throw new RangeError('This record holds an unmeasured lock value');
     if (logical[2] === J2W68_PROG_CMD.PROG_SINGE_RESET) {
-      const offset = j2w68KeyRecordOffset(row, col);
+      if (locked) throw new RangeError('A reset of a locked key was not measured: unlock the key first');
+      const offset = at;
       const factory = j2w68FactoryKeyRecord(row, col);
       const current = recordWithoutWords(after, offset);
       if (current.some((byte, i) => byte !== factory[i] && !resettableFields.has(i))) {
@@ -224,6 +300,22 @@ export function expectJ2w68ProgrammingAfter(
       continue;
     }
     if (logical[2] !== J2W68_PROG_CMD.PROG_SINGE_SET) throw new RangeError('Only single set and single reset were measured');
+    // Byte 8 = (locked << 4) | family. A lock bit that differs from the record's
+    // changes only key_t.locked (claude-x-key2-20261123t150743z: 0x10 locked a
+    // media record without touching mode or media, 0x00 unlocked it), measured
+    // with the bare stock LOCK frame (nothing from byte 9 on).
+    const lockBit = logical[8] >> 4;
+    const bare = (logical[8] & 0x0f) === 0 && logical.subarray(9).every(byte => byte === 0);
+    if (lockBit > 1) throw new RangeError('Unmeasured KEY lock bits');
+    if (locked && !(lockBit === 0 && bare)) {
+      throw new RangeError('This key is locked: only the bare unlock frame was measured on a locked record; unlock it first');
+    }
+    if (lockBit !== locked) {
+      if (!bare) throw new RangeError('A lock change was measured only with the bare stock LOCK frame');
+      if (allStep !== allStepOf(after)) throw new RangeError('A KEY frame that changes the total step count was not measured');
+      after[at + f.locked] = lockBit;
+      continue;
+    }
     const mode = logical[8];
     if (mode === J2W68_KEY_MODE.PROG) {
       // A default record (stale words allowed: claude-phys-stale), an existing macro
@@ -255,6 +347,7 @@ export function expectJ2w68ProgrammingAfter(
       [J2W68_KEY_MODE.FN]: 'An FN write', [J2W68_KEY_MODE.MEDIA]: 'A MEDIA write',
     };
     if (!(mode in names)) throw new RangeError('SNAP records have no complete-page measurement');
+    if (mode === J2W68_KEY_MODE.MOD || mode === J2W68_KEY_MODE.DKS) checkTargetFrame(after, row, col, mode, logical);
     // claude-x-keyover-20261123t144443z: a set over another assignment returns the
     // previous mode's fields to their defaults and writes the new ones (DKS → remap,
     // remap → FN, FN → media, media → DKS, remap over remap). A set over a macro
@@ -282,10 +375,12 @@ export function expectJ2w68ProgrammingAfter(
       if (allStep !== allStepOf(after)) throw new RangeError('A KEY frame that changes the total step count was not measured');
     }
     if (mode === J2W68_KEY_MODE.MOD) {
-      if (logical[9] !== 0) throw new RangeError('Only keyboard remaps were measured');
-      after[offset + f.modKeyRow] = logical[10];
-      after[offset + f.modKeyCol] = logical[11];
+      // claude-x-key2: type 0 stores the target row/column, type 1 the four mouse
+      // fields (the type-0 target stays); every frame stores type, mode and interval.
+      after[offset + f.modType] = logical[9];
+      writeTarget(after, offset + f.modType, logical);
       after[offset + f.modMode] = logical[16];
+      after.set(logical.subarray(17, 19), offset + f.modInterval);
     } else if (mode === J2W68_KEY_MODE.FN) {
       // claude-m-subcommands: mode 0→3 and layer.layer_num ff→n.
       after[offset + f.mode] = J2W68_KEY_MODE.FN;
@@ -297,9 +392,10 @@ export function expectJ2w68ProgrammingAfter(
       after[offset + f.mediaIndex] = logical[9];
       after[offset + f.mediaData] = logical[10];
     } else {
+      // claude-x-key2: DKS mouse left → dks type 1 and dks ms_button 1, the pair kept.
       after[offset + f.mode] = J2W68_KEY_MODE.DKS;
-      after[offset + f.dksKeyRow] = logical[10];
-      after[offset + f.dksKeyCol] = logical[11];
+      after[offset + f.dksType] = logical[9];
+      writeTarget(after, offset + f.dksType, logical);
       after.set(logical.subarray(17, 19), offset + f.dksInterval);
     }
   }
@@ -327,7 +423,7 @@ export function expectJ2w68ProgrammingAfter(
 // of the records whose content is known (by record index); the others are null
 // and cannot be compared. Returns null when the page total disagrees with the
 // sum of its macro records (an unmeasured layout).
-export type J2w68MacroStepValue = { row: number; col: number; down: boolean; interval: number };
+export type J2w68MacroStepValue = J2w68MacroStep;
 export function expectJ2w68LayerSequence(page: Uint8Array, known: Readonly<Record<number, readonly J2w68MacroStepValue[]>>) {
   requireImage(page, J2W68_IMAGE_BYTES.PROGRAMMING, 'Programming page');
   const records: { recordIndex: number; offset: number; count: number; block: Uint8Array | null }[] = [];
@@ -405,16 +501,22 @@ export function expectJ2w68CounterStrafeAfter(page: Uint8Array, frame: J2w68Fram
 
 // KEY_M1/M2/M3_SEQ_INIT block for one record: LE16 intervals, then types,
 // columns, one-based rows, mouse buttons and states, one byte per step each.
-// The page holds the blocks of all macro records in record order. Before a
-// save and reboot firmware 1.5.7 returned zeros instead of the RAM steps.
-export function expectJ2w68MacroSequenceBlock(steps: readonly { row: number; col: number; down: boolean; interval: number }[]) {
+// A mouse step (type 1) has column and row 0 and its button in the mouse array
+// (claude-x-mstep-20261123t150848z: key 8 = types 0,1,1,0 / columns 1,0,0,1 /
+// rows 3,0,0,3 / mouse 0,2,2,0). The page holds the blocks of all macro records
+// in record order. Before a save and reboot firmware 1.5.7 returned zeros
+// instead of the RAM steps.
+export function expectJ2w68MacroSequenceBlock(steps: readonly J2w68MacroStepValue[]) {
   const n = steps.length;
   const block = new Uint8Array(7 * n);
-  steps.forEach(({ row, col, down, interval }, i) => {
+  steps.forEach(({ row, col, down, interval, button }, i) => {
     block[2 * i] = interval & 0xff;
     block[2 * i + 1] = interval >> 8;
-    block[3 * n + i] = col;
-    block[4 * n + i] = row;
+    const mouse = button !== undefined && (button as number) !== 0;
+    block[2 * n + i] = mouse ? J2W68_STEP_TYPE.MOUSE : J2W68_STEP_TYPE.KEY;
+    block[3 * n + i] = mouse ? 0 : col;
+    block[4 * n + i] = mouse ? 0 : row;
+    block[5 * n + i] = mouse ? button : 0;
     block[6 * n + i] = down ? 1 : 0;
   });
   return block;
@@ -639,11 +741,49 @@ export function expectJ2w68MixTopAfter(page: Uint8Array, frame: J2w68Frame) {
 // equals the record's, mode (1–5), custom (0/1) and R,G,B are stored as sent;
 // when it differs, only locked changes. The follow byte is never stored.
 
+// claude-x-me2-20261123t145756z adds: column/row ff ff with cmd 1 writes the
+// unify header (mode [6], custom [7], R,G,B [8..11) as sent; modes 4 and 2,
+// locked and follow bytes 0); cmd 2 resets a record to locked 0, mode 1, custom
+// 0, R,G,B ff 00 ff (also from locked 1), and at ff ff the header to mode 1,
+// R,G,B ff 00 ff (measured with custom 0, which stayed 0).
+export const J2W68_ME_DEFAULT_RGB = [0xff, 0x00, 0xff] as const;
+
 export function expectJ2w68MixEnterAfter(page: Uint8Array, frame: J2w68Frame) {
   requireImage(page, J2W68_IMAGE_BYTES.ME, 'ME_INIT page');
   const logical = logicalOf(frame, J2W68_MASTER_CMD.ME, 'ME');
-  if (logical[2] !== 0x01 || logical[3] !== 0 || logical[4] !== 0 || logical.subarray(14).some(byte => byte !== 0)) {
+  const header = logical[5] === J2W68_ME_UNIFY_ADDRESS && logical[6] === J2W68_ME_UNIFY_ADDRESS;
+  if (logical[2] === J2W68_ME_CMD.RESET) {
+    if (logical[3] !== 0 || logical[4] !== 0 || logical.subarray(7).some(byte => byte !== 0)) throw new RangeError('Not the measured MixEnter reset frame');
+    const after = Uint8Array.from(page);
+    if (header) {
+      if (page[7] !== 0) throw new RangeError('A unify header reset was measured only with the custom colour flag 0');
+      after[6] = J2W68_ME_MODE.SINGLE;
+      after.set(J2W68_ME_DEFAULT_RGB, 8);
+      return after;
+    }
+    const offset = j2w68MeRecordOffset(logical[6], logical[5]);
+    const record = page.subarray(offset, offset + J2W68_ME_RECORD_BYTES);
+    if (record[0] > 1 || record[1] < J2W68_ME_MODE.SINGLE || record[1] > J2W68_ME_MODE.CUSTOM || record[4] > 1) {
+      throw new RangeError('This MixEnter record holds an unmeasured locked, mode or custom value');
+    }
+    after[offset] = 0;
+    after[offset + 1] = J2W68_ME_MODE.SINGLE;
+    after[offset + 4] = 0;
+    after.set(J2W68_ME_DEFAULT_RGB, offset + 5);
+    return after;
+  }
+  if (logical[2] !== J2W68_ME_CMD.SET || logical[3] !== 0 || logical[4] !== 0 || logical.subarray(14).some(byte => byte !== 0)) {
     throw new RangeError('Only the MixEnter single-record frame was measured');
+  }
+  if (header) {
+    const [, , locked, mode, follow, custom] = logical.subarray(5, 11);
+    if (locked !== 0 || follow !== 0) throw new RangeError('The unify header frame was measured with locked and follow bytes 0');
+    if (mode < J2W68_ME_MODE.SINGLE || mode > J2W68_ME_MODE.RIPPLE || custom > 1) throw new RangeError('Unmeasured MixEnter unify mode or custom value');
+    const after = Uint8Array.from(page);
+    after[6] = mode;
+    after[7] = custom;
+    after.set(logical.subarray(11, 14), 8);
+    return after;
   }
   const [col, row, locked, mode, , custom] = logical.subarray(5, 11);
   const offset = j2w68MeRecordOffset(row, col);
@@ -701,17 +841,33 @@ export function expectJ2w68TokenAfter(page: Uint8Array, token: number) {
 // ---------------------------------------------------------------------------
 // CBK_M1_INIT. Trigger and command sets overwrite the slot's five trigger or
 // five command pairs with the frame's pairs; reset returns the slot to the
-// empty factory record `01 00 ff×20`. Only measured with an unchanged
-// is_actived and with ff ff in every pair the frame leaves unused.
+// empty factory record `01 00 ff×20` (measured on an enabled slot). Only
+// measured with ff ff in every pair the frame leaves unused. is_actived
+// (claude-x-key2-20261123t150743z): a trigger set stores 0 as sent, a command
+// set with 1 sets a disabled slot back to 1; an unchanged is_actived stays.
+// CBK_CLEAR sets every slot's pairs to ff and keeps is_actived and byte 1
+// (measured with every slot enabled).
 
 export function expectJ2w68ComboAfter(page: Uint8Array, frame: J2w68Frame) {
   requireImage(page, J2W68_IMAGE_BYTES.CBK, 'CBK_M1_INIT page');
   const logical = logicalOf(frame, J2W68_MASTER_CMD.CBK, 'CBK');
-  const slot = logical[3];
-  if (slot >= page.length / J2W68_COMBO_RECORD_BYTES) throw new RangeError('Invalid combo slot');
-  const offset = slot * J2W68_COMBO_RECORD_BYTES;
+  const slots = page.length / J2W68_COMBO_RECORD_BYTES;
   const after = Uint8Array.from(page);
+  if (logical[2] === J2W68_CBK_CMD.CBK_CLEAR) {
+    if (logical.subarray(3).some(byte => byte !== 0)) throw new RangeError('Not the measured Combo clear frame');
+    for (let slot = 0; slot < slots; slot++) {
+      const offset = slot * J2W68_COMBO_RECORD_BYTES;
+      if (page[offset] !== 1) throw new RangeError('Clearing every slot was measured only with every slot enabled');
+      after.fill(0xff, offset + 2, offset + J2W68_COMBO_RECORD_BYTES);
+    }
+    return after;
+  }
+  const slot = logical[3];
+  if (slot >= slots) throw new RangeError('Invalid combo slot');
+  const offset = slot * J2W68_COMBO_RECORD_BYTES;
+  if (page[offset] > 1) throw new RangeError('This slot holds an unmeasured is_actived value');
   if (logical[2] === J2W68_CBK_CMD.CBK_RESET) {
+    if (page[offset] !== 1) throw new RangeError('A reset of a disabled slot was not measured: enable the slot first');
     after.set([1, 0], offset);
     after.fill(0xff, offset + 2, offset + J2W68_COMBO_RECORD_BYTES);
     return after;
@@ -719,7 +875,13 @@ export function expectJ2w68ComboAfter(page: Uint8Array, frame: J2w68Frame) {
   if (logical[2] !== J2W68_CBK_CMD.CBK_TRIG_SET && logical[2] !== J2W68_CBK_CMD.CBK_CMD_SET) {
     throw new RangeError('This CBK command has no measured effect');
   }
-  if (logical[4] !== page[offset]) throw new RangeError('A change of is_actived was not measured');
+  const actived = logical[4];
+  if (actived !== page[offset]) {
+    const disable = logical[2] === J2W68_CBK_CMD.CBK_TRIG_SET && actived === 0;
+    const enable = logical[2] === J2W68_CBK_CMD.CBK_CMD_SET && actived === 1;
+    if (!disable && !enable) throw new RangeError('This change of is_actived was not measured');
+    after[offset] = actived;
+  }
   const start = offset + (logical[2] === J2W68_CBK_CMD.CBK_TRIG_SET ? 2 : 12);
   for (let pair = 0; pair < J2W68_COMBO_PAIRS; pair++) {
     const unused = logical[5 + 2 * pair] === 0xff && logical[6 + 2 * pair] === 0xff;

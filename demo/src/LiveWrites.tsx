@@ -7,10 +7,12 @@ import {
 import type { J2w68ImageKey, J2w68SaveRequest, J2w68WriteRequest, LiveScene } from './liveReadSession';
 import { lightEffects } from '../../tools/encode_j2w68_remap';
 import {
-  J2W68_COLUMNS, J2W68_COMBO_PAIRS, J2W68_COMBO_SLOTS, J2W68_KEY_MODE, J2W68_LIGHT_CFG_FIELDS, J2W68_MACRO_INTERVAL_MAX,
+  J2W68_COLUMNS, J2W68_COMBO_PAIRS, J2W68_COMBO_SLOTS, J2W68_KEY_MODE, J2W68_MEDIA_COMMANDS, J2W68_MOUSE_ACTIONS,
+  J2W68_MACRO_STOCK_MAX_STEPS, J2W68_RAPID_FIRE_DEFAULT_INTERVAL, j2w68MediaLabel, j2w68MouseActionOf, j2w68RapidFireClicks,
+  j2w68RapidFireInterval, J2W68_LIGHT_CFG_FIELDS, J2W68_MACRO_INTERVAL_MAX,
   J2W68_MACRO_MAX_STEPS, J2W68_MB_LIGHTS, J2W68_MB_MODE, J2W68_MC_LIGHTS, J2W68_ME_MODE, J2W68_MT_MODE, J2W68_ROWS,
   decodeJ2w68ComboPage, decodeJ2w68DevConfig, decodeJ2w68G24Config, decodeJ2w68KeyRecord, decodeJ2w68MixButtom,
-  decodeJ2w68MixCircle, decodeJ2w68MixEnterRecord, decodeJ2w68MixTopRecord, decodeJ2w68ProgrammingPage, isJ2w68MacroOrComboKey,
+  decodeJ2w68MixCircle, decodeJ2w68MixEnterHeader, decodeJ2w68MixEnterRecord, decodeJ2w68MixTopRecord, decodeJ2w68ProgrammingPage, isJ2w68MacroOrComboKey,
   type J2w68LightCfgField,
 } from '../../tools/j2w68_protocol';
 import {
@@ -91,6 +93,32 @@ const modeNames: Record<number, string> = {
 
 const cleanLabel = 'Clean stale macro words';
 
+// Rapid fire choices: off, the stock default interval 20 and 1–30 clicks per
+// second through the stock converter (interval = 500 / clicks − 1).
+const rapidFireOptions: readonly (readonly [number, string, number | undefined])[] = [
+  [0, 'Off (mode 1)', undefined],
+  [1, `Stock default: interval ${J2W68_RAPID_FIRE_DEFAULT_INTERVAL} (shown by the stock app as ${Math.floor(j2w68RapidFireClicks(J2W68_RAPID_FIRE_DEFAULT_INTERVAL))} clicks/s)`, J2W68_RAPID_FIRE_DEFAULT_INTERVAL],
+  ...range(1, 30).map(clicks => [clicks + 1, `${clicks} clicks/s (interval ${j2w68RapidFireInterval(clicks)})`, j2w68RapidFireInterval(clicks)] as const),
+];
+
+const mouseText = (fields: { button: number; x: number; y: number; wheel: number }) => {
+  const action = j2w68MouseActionOf(fields);
+  return action ? `mouse ${J2W68_MOUSE_ACTIONS.find(entry => entry.action === action)!.label.toLowerCase()}`
+    : `mouse fields button ${fields.button}, x ${fields.x}, y ${fields.y}, wheel ${fields.wheel} (not a stock target)`;
+};
+const modTargetText = (record: ReturnType<typeof decodeJ2w68KeyRecord>) => {
+  const { mod } = record;
+  const target = mod.type === 0 ? `row ${mod.keyRow} (one-based), column ${mod.keyCol}`
+    : mod.type === 1 ? mouseText({ button: mod.msButton, x: mod.msX, y: mod.msY, wheel: mod.msWheel }) : `type ${mod.type}`;
+  const mode = mod.mode === 2 ? `rapid fire, interval ${mod.interval} (stock display ${Math.floor(j2w68RapidFireClicks(mod.interval))} clicks/s)` : `mod mode ${mod.mode}`;
+  return `${target}, ${mode}`;
+};
+const dksTargetText = (record: ReturnType<typeof decodeJ2w68KeyRecord>) => {
+  const { dks } = record;
+  return dks.type === 0 ? `pair row ${dks.keyRow} (one-based), column ${dks.keyCol}`
+    : dks.type === 1 ? mouseText({ button: dks.msButton, x: dks.msX, y: dks.msY, wheel: dks.msWheel }) : `type ${dks.type}`;
+};
+
 function ProgrammingPanel({ busy, scene, onReadScene, onWrite, onWriteCounterStrafe, onRunPlan, progress }: LiveWritesProps) {
   // Source keys: the same stock-labelled positions the magnetic editor offers.
   const [position, setPosition] = useState(0);
@@ -104,6 +132,12 @@ function ProgrammingPanel({ busy, scene, onReadScene, onWrite, onWriteCounterStr
   const [cleanPlan, setCleanPlan] = useState<RestorePlan | null>(null);
   const [mediaIndex, setMediaIndex] = useState(1);
   const [mediaData, setMediaData] = useState(0);
+  const [mediaChoice, setMediaChoice] = useState(0);
+  const [remapKind, setRemapKind] = useState<'key' | 'mouse'>('key');
+  const [mouseAction, setMouseAction] = useState(0);
+  const [rapidFire, setRapidFire] = useState(0);
+  const [dksKind, setDksKind] = useState<'key' | 'mouse'>('key');
+  const [dksButton, setDksButton] = useState<1 | 2 | 4>(1);
   const dev = scene?.images.dev;
   const active = dev && dev[2] <= 2 ? dev[2] as 0 | 1 | 2 : null;
   const page = active === null ? undefined : scene?.images[programmingKeys[active]];
@@ -116,7 +150,12 @@ function ProgrammingPanel({ busy, scene, onReadScene, onWrite, onWriteCounterStr
   // A set replaces any other assignment, and a set over a macro ends the macro
   // (claude-x-keyover-20261123t144443z); only a record with an unmeasured field is refused.
   const leftovers = page ? hasJ2w68MacroLeftovers(page, row, col) : false;
-  const setBlocked = blocked || leftovers || !(isDefault || resettable || holdsMacro);
+  // key_t.locked (stock LOCK, "disable"): a locked record takes only the bare unlock frame.
+  const locked = record ? record.locked !== 0 : false;
+  const setBlocked = blocked || locked || leftovers || !(isDefault || resettable || holdsMacro);
+  const lockBlocked = blocked || !record || record.locked > 1;
+  const rapid = rapidFireOptions[rapidFire]?.[2];
+  const media = mediaChoice < J2W68_MEDIA_COMMANDS.length ? J2W68_MEDIA_COMMANDS[mediaChoice] : { index: mediaIndex, data: mediaData };
   const stale = page ? staleWordRecords(page) : [];
   const keyStale = stale.some(entry => entry.row === row && entry.col === col);
   const shownClean = cleanPlan && cleanPlan.shown[active === null ? 'p1' : programmingKeys[active]] === page ? cleanPlan : null;
@@ -148,33 +187,48 @@ function ProgrammingPanel({ busy, scene, onReadScene, onWrite, onWriteCounterStr
         onChange={setPosition} />
       {record && <p className="muted" role="status">
         {target} on {layerName}: {modeNames[record.mode] ?? `mode ${record.mode}`}{isDefault ? ' (default record)' : ''}.
-        {' '}Key target row {record.mod.keyRow} (one-based), column {record.mod.keyCol} (mod mode {record.mod.mode}).
-        {' '}Stored DKS pair row {record.dks.keyRow} (one-based), column {record.dks.keyCol}, interval {record.dks.interval}.
-        {' '}FN layer {record.layer.layerNum === 0xff ? 'none' : record.layer.layerNum}. Media index {record.media.index}, data {record.media.data}.
-        {' '}Macro steps {record.prog.step}.
+        {' '}Remap target: {modTargetText(record)}.
+        {' '}DKS: {dksTargetText(record)}, interval {record.dks.interval}.
+        {' '}FN layer {record.layer.layerNum === 0xff ? 'none' : record.layer.layerNum}. Media index {record.media.index}, data {record.media.data}{j2w68MediaLabel(record.media.index, record.media.data) ? ` (${j2w68MediaLabel(record.media.index, record.media.data)})` : ''}.
+        {' '}Macro steps {record.prog.step}. Locked (stock "disable" flag): {record.locked === 0 ? 'no' : record.locked === 1 ? 'yes' : `raw ${record.locked}`}.
       </p>}
-      {record && !isDefault && <p className="status" role="status">{leftovers && !blocked
+      {record && !isDefault && <p className="status" role="status">{locked && !blocked
+        ? 'This key is locked (the stock "disable" flag). Only "Unlock key" is offered: a set, reset or macro on a locked record was not measured.'
+        : leftovers && !blocked
         ? `This key keeps the step count (${record.prog.step}) and flags of a macro that a set ended; a set over them was not measured, so reset the key first.`
         : setBlocked && !blocked
         ? 'This record holds a field no measured write sets; set writes are disabled.'
         : holdsMacro ? 'This key holds a macro: a set ends it (its steps leave the layer total; the record keeps the step count and flags until a reset).' : 'This key holds another assignment: a set replaces it.'}</p>}
       <div className="two-up">
-        <SelectField label="Remap destination row" value={desRow} options={desRows} onChange={setDesRow} />
-        <SelectField label="Remap destination column" value={desCol} options={desCols(desRow)} onChange={setDesCol} />
+        <SelectField label="Remap target" value={remapKind === 'key' ? 0 : 1} options={[[0, 'Keyboard key'], [1, 'Mouse']]} onChange={value => setRemapKind(value ? 'mouse' : 'key')} />
+        {remapKind === 'key' ? <>
+          <SelectField label="Remap destination row" value={desRow} options={desRows} onChange={setDesRow} />
+          <SelectField label="Remap destination column" value={desCol} options={desCols(desRow)} onChange={setDesCol} />
+        </> : <SelectField label="Mouse target" value={mouseAction} options={J2W68_MOUSE_ACTIONS.map(({ label }, i) => [i, label] as const)} onChange={setMouseAction} />}
+        <SelectField label="Rapid fire" value={rapidFire} options={rapidFireOptions.map(([value, text]) => [value, text] as const)} onChange={setRapidFire} />
       </div>
       <div className="button-row">
         <button className="quiet" type="button" disabled={setBlocked}
-          onClick={() => key && onWrite({ kind: 'key-remap', ...key, desRow, desCol }, `Remap ${target}`)}>Write remap</button>
+          onClick={() => key && onWrite(remapKind === 'key'
+            ? { kind: 'key-remap', ...key, desRow, desCol, ...(rapid === undefined ? {} : { rapidFire: rapid }) }
+            : { kind: 'key-mouse', ...key, mouse: J2W68_MOUSE_ACTIONS[mouseAction].action, ...(rapid === undefined ? {} : { rapidFire: rapid }) },
+          `Remap ${target} to ${remapKind === 'key' ? `row ${desRow}, column ${desCol}` : `mouse ${J2W68_MOUSE_ACTIONS[mouseAction].label.toLowerCase()}`}${rapid === undefined ? '' : ` with rapid fire (interval ${rapid})`}`)}>Write remap</button>
+        <span className="muted">Mouse targets are the stock ones: left, right or middle button, wheel up or down, or a move of 8 in one direction (measured: left click, wheel up and move up, claude-x-key2). Rapid fire is remap mode 2 with the interval in the record (measured with the stock default 20); the clicks per second are the stock app's model (interval = 500 / clicks − 1), not a measured rate. The physical effect of mouse targets and rapid fire was not observed. A mouse target over a remap to another key, and a remap without rapid fire over a rapid-fire key, were not measured: reset the key first.</span>
       </div>
       <div className="two-up">
-        <SelectField label="DKS paired row" value={dksRow} options={desRows} onChange={setDksRow} />
-        <SelectField label="DKS paired column" value={dksCol} options={desCols(dksRow)} onChange={setDksCol} />
+        <SelectField label="DKS target" value={dksKind === 'key' ? 0 : 1} options={[[0, 'Keyboard key (DKS pair)'], [1, 'Mouse button']]} onChange={value => setDksKind(value ? 'mouse' : 'key')} />
+        {dksKind === 'key' ? <>
+          <SelectField label="DKS paired row" value={dksRow} options={desRows} onChange={setDksRow} />
+          <SelectField label="DKS paired column" value={dksCol} options={desCols(dksRow)} onChange={setDksCol} />
+        </> : <SelectField label="DKS mouse button" value={dksButton} options={[[1, 'Left button'], [2, 'Right button'], [4, 'Middle button']]} onChange={value => setDksButton(value as 1 | 2 | 4)} />}
         <NumberField label="DKS interval (raw, 1–255)" value={dksInterval} min={1} max={255} onChange={setDksInterval} />
       </div>
       <div className="button-row">
         <button className="quiet" type="button" disabled={setBlocked || !valid(dksInterval, 1, 255)}
-          onClick={() => key && onWrite({ kind: 'key-dks', ...key, desRow: dksRow, desCol: dksCol, interval: dksInterval }, `DKS on ${target}`)}>Write DKS</button>
-        <span className="muted">The DKS pair is the key the DKS action emits (stored at record bytes 53–54). Only interval 20 was measured; other intervals rely on readback.</span>
+          onClick={() => key && onWrite(dksKind === 'key'
+            ? { kind: 'key-dks', ...key, desRow: dksRow, desCol: dksCol, interval: dksInterval }
+            : { kind: 'key-dks-mouse', ...key, button: dksButton, interval: dksInterval }, `DKS on ${target}`)}>Write DKS</button>
+        <span className="muted">The DKS pair is the key the DKS action emits (stored at record bytes 53–54); a mouse button is stored as DKS type 1 with the button (measured with the left button, claude-x-key2; physical effect not observed). Only interval 20 was measured; other intervals rely on readback.</span>
       </div>
       <div className="two-up">
         <SelectField label="FN layer number" value={fnLayer} options={[[0, 'layer_num 0'], [1, 'layer 1'], [2, 'layer 2'], [3, 'layer 3']]} onChange={value => setFnLayer(value as 0 | 1 | 2 | 3)} />
@@ -182,14 +236,27 @@ function ProgrammingPanel({ busy, scene, onReadScene, onWrite, onWriteCounterStr
           <button className="quiet" type="button" disabled={setBlocked}
             onClick={() => key && onWrite({ kind: 'key-fn', ...key, layerNum: fnLayer }, `FN on ${target}`)}>Write FN</button>
         </div>
-        <NumberField label="Media index (raw)" value={mediaIndex} min={0} max={255} onChange={setMediaIndex} />
-        <NumberField label="Media data (raw)" value={mediaData} min={0} max={255} onChange={setMediaData} />
+        <SelectField label="Media command" value={mediaChoice} onChange={setMediaChoice}
+          options={[...J2W68_MEDIA_COMMANDS.map(({ index, data, label }, i) => [i, `${label} (index ${index === 0xff ? 'ff' : index}, data ${data})`] as const),
+            [J2W68_MEDIA_COMMANDS.length, 'Raw index and data'] as const]} />
+        {mediaChoice >= J2W68_MEDIA_COMMANDS.length && <>
+          <NumberField label="Media index (raw)" value={mediaIndex} min={0} max={255} onChange={setMediaIndex} />
+          <NumberField label="Media data (raw)" value={mediaData} min={0} max={255} onChange={setMediaData} />
+        </>}
       </div>
       <div className="button-row">
-        <button className="quiet" type="button" disabled={setBlocked || !valid(mediaIndex, 0, 255) || !valid(mediaData, 0, 255)}
-          onClick={() => key && onWrite({ kind: 'key-media', ...key, index: mediaIndex, data: mediaData }, `Media on ${target}`)}>Write media</button>
-        <button className="quiet" type="button" disabled={blocked || !resettable}
+        <button className="quiet" type="button" disabled={setBlocked || !valid(media.index, 0, 255) || !valid(media.data, 0, 255)}
+          onClick={() => key && onWrite({ kind: 'key-media', ...key, index: media.index, data: media.data }, `Media on ${target}`)}>Write media</button>
+        <button className="quiet" type="button" disabled={blocked || locked || !resettable}
           onClick={() => key && onWrite({ kind: 'key-reset', ...key }, `Reset ${target}`)}>Reset key to default</button>
+        <span className="muted">The named media commands are the stock codes: index 1 and 2 are bit-coded consumer keys, index ff numbers the editing commands (copy 1 … redo 6; index ff data 1 measured, claude-x-key2). The firmware stores index and data as sent; the key's physical output was not observed for every command.</span>
+      </div>
+      <div className="button-row">
+        <button className="quiet" type="button" disabled={lockBlocked || locked}
+          onClick={() => key && onWrite({ kind: 'key-lock', ...key, locked: 1 }, `Lock ${target}`)}>Lock key (stock "disable" flag)</button>
+        <button className="quiet" type="button" disabled={lockBlocked || !locked}
+          onClick={() => key && onWrite({ kind: 'key-lock', ...key, locked: 0 }, `Unlock ${target}`)}>Unlock key</button>
+        <span className="muted">One bare frame (byte 8 = 0x10 to lock, 0x00 to unlock, nothing else): a lock bit that differs from the record changes only key_t.locked and keeps the assignment, a macro and the layer total (measured both ways, claude-x-key2). The stock app labels this flag "disable" (禁用); its physical effect was not observed. A locked key takes no set, reset or macro until it is unlocked.</span>
       </div>
       <p className="muted">Reset restores the default record of this key (target, DKS pair, FN and media fields, macro counts); it does not restore a previous assignment. The six macro words are firmware addresses and are kept. FN layer_num 0–3 are stored as sent; their effect on the keyboard was not observed.</p>
       <p className="muted" role="status">{!page ? '' : stale.length === 0 ? `No record on ${layerName} holds stale macro RAM-address words.`
@@ -230,23 +297,31 @@ function ProgrammingPanel({ busy, scene, onReadScene, onWrite, onWriteCounterStr
 // Keys a macro may sit on or press: stock-labelled keys other than Fn.
 const macroKeys = su68Matrix.filter(entry => isJ2w68MacroOrComboKey(entry.row, entry.column));
 const macroKeyOptions = macroKeys.map((entry, i) => [i, `${entry.label} (row ${entry.row}, column ${entry.column})`] as const);
+// Mouse-button steps (type 1, claude-x-mstep) use negative step keys.
+const mouseStepButtons: Readonly<Record<number, 1 | 2 | 4>> = { [-1]: 1, [-2]: 2, [-3]: 4 };
+const mouseStepNames: Readonly<Record<number, string>> = { 1: 'Mouse left button', 2: 'Mouse right button', 4: 'Mouse middle button' };
+const stepKeyOptions = [...macroKeyOptions, ...[-1, -2, -3].map(key => [key, `${mouseStepNames[mouseStepButtons[key]]} (mouse step)`] as const)];
 const keyIndexOf = (row: number, col: number) => macroKeys.findIndex(entry => entry.row === row && entry.column === col);
 const indexA = Math.max(0, keyIndexOf(2, 1));
 const indexT = Math.max(0, keyIndexOf(1, 5));
 type StepDraft = { key: number; down: boolean; interval: number };
-type Playback = 'once' | 'repeat' | 'hold';
+type Playback = 'once' | 'repeat' | 'hold' | 'both';
 const playbackFlags: Record<Playback, { isRoll: 0 | 1; isCombo: 0 | 1 }> = {
-  once: { isRoll: 0, isCombo: 0 }, repeat: { isRoll: 1, isCombo: 0 }, hold: { isRoll: 0, isCombo: 1 },
+  once: { isRoll: 0, isCombo: 0 }, repeat: { isRoll: 1, isCombo: 0 }, hold: { isRoll: 0, isCombo: 1 }, both: { isRoll: 1, isCombo: 1 },
 };
 const playbackOptions = [
   [0, 'Play once per press (is_roll 0, is_combo 0)'], [1, 'Repeat while held (is_roll 1)'], [2, 'Press-and-hold chord (is_combo 1)'],
+  [3, 'Repeat while held and press-and-hold (is_roll 1, is_combo 1; stored as sent, physical behaviour not observed)'],
 ] as const;
-const playbackOrder: readonly Playback[] = ['once', 'repeat', 'hold'];
-const toStep = ({ key, down, interval }: StepDraft): J2w68MacroStep =>
-  ({ row: macroKeys[key].row + 1, col: macroKeys[key].column, down, interval });
-const fromStep = ({ row, col, down, interval }: J2w68MacroStep): StepDraft => ({ key: Math.max(0, keyIndexOf(row - 1, col)), down, interval });
+const playbackOrder: readonly Playback[] = ['once', 'repeat', 'hold', 'both'];
+const toStep = ({ key, down, interval }: StepDraft): J2w68MacroStep => key < 0
+  ? { row: 0, col: 0, button: mouseStepButtons[key], down, interval }
+  : { row: macroKeys[key].row + 1, col: macroKeys[key].column, down, interval };
+const fromStep = ({ row, col, down, interval, button }: J2w68MacroStep): StepDraft => button
+  ? { key: Number(Object.entries(mouseStepButtons).find(([, value]) => value === button)?.[0] ?? -1), down, interval }
+  : { key: Math.max(0, keyIndexOf(row - 1, col)), down, interval };
 const describeSteps = (steps: readonly J2w68MacroStep[]) => steps.map(step =>
-  `${step.interval} ms → ${keyLabel(step.row - 1, step.col)} ${step.down ? 'press' : 'release'}`).join(', ');
+  `${step.interval} ms → ${step.button ? mouseStepNames[step.button] : keyLabel(step.row - 1, step.col)} ${step.down ? 'press' : 'release'}`).join(', ');
 
 function MacroPanel({ busy, scene, macroSteps, onReadScene, onWrite }: LiveWritesProps) {
   // The macro key is T and the default steps tap A, so the default macro does not press its own key.
@@ -278,7 +353,7 @@ function MacroPanel({ busy, scene, macroSteps, onReadScene, onWrite }: LiveWrite
   return (
     <Section title="Macro (active layer)">
       <p className="muted">A keyboard macro on a stock-labelled key (not Fn) of the active Programming layer: one header frame and one step frame per step, planned from the fresh complete page and sent once in order. Only the last step frame is answered. The page readback must equal the prediction exactly (macro mode, step count, playback flags, repeat gap, layer step total) except the six firmware RAM-address words of this key, which must be six 0x2000xxxx words. {macroStepsNote} Set is offered on a default record (stale words are fine), over an existing macro (edit), or over another assignment, whose fields return to their defaults first (a macro over a remap was measured). {ramOnlyNote}</p>
-      <p className="muted">Playback (measured on hardware): play once per press plays the steps once on each press; repeat while held repeats the whole sequence while the key is held, with the repeat gap between runs, and finishes the run in progress after release; press-and-hold chord presses all press steps together on the key press (their delays are ignored), holds them while the key is held and plays the release steps with their delays when it is released. Each step delay is the delay before that step (0–6000 ms). Steps send each key's default code: a remap or macro on a step key is ignored, and a step on the macro's own key types it once (measured, claude-phys3). At most 64 macro steps per layer and 64 across the three layers were measured; more is refused.</p>
+      <p className="muted">Playback (measured on hardware): play once per press plays the steps once on each press; repeat while held repeats the whole sequence while the key is held, with the repeat gap between runs, and finishes the run in progress after release; press-and-hold chord presses all press steps together on the key press (their delays are ignored), holds them while the key is held and plays the release steps with their delays when it is released. Each step delay is the delay before that step (0–6000 ms). Steps send each key's default code: a remap or macro on a step key is ignored, and a step on the macro's own key types it once (measured, claude-phys3). A step can also press or release a mouse button (stored as step type 1 with the button in the sequence page's mouse array, claude-x-mstep; its physical playback was not observed). Fn is never a step: it has no HID code, and its release makes the keyboard save device settings and lighting. Both playback flags together are stored as sent (claude-x-big; the stock app makes them exclusive in its UI only); their playback was not observed. At most 300 steps per macro, 300 per layer and 300 across the three layers: a 300-step macro was measured (claude-x-big), and nothing larger; the stock app allows {J2W68_MACRO_STOCK_MAX_STEPS} per macro and per layer. A long macro sends one frame per step about 60 ms apart (300 steps take about 20 s).</p>
       <div className="button-row">
         <button className="quiet" type="button" disabled={busy} onClick={() => onReadScene(['dev', 'p1', 'p2', 'p3'])}>Read Programming layers</button>
       </div>
@@ -295,7 +370,7 @@ function MacroPanel({ busy, scene, macroSteps, onReadScene, onWrite }: LiveWrite
         <button className="quiet" type="button" disabled={steps.length >= J2W68_MACRO_MAX_STEPS} onClick={addStep}>Add step</button>
         <button className="quiet" type="button" disabled={steps.length <= 1} onClick={() => setSteps(list => list.slice(0, -1))}>Remove last step</button>
         {known && <button className="quiet" type="button" onClick={() => setSteps(known.map(fromStep))}>Load the steps written in this session</button>}
-        <span className="muted">{steps.length} of {J2W68_MACRO_MAX_STEPS} steps. Every pressed key must be released by a later step.</span>
+        <span className="muted">{steps.length} of {J2W68_MACRO_MAX_STEPS} steps. Every pressed key or mouse button must be released by a later step.</span>
       </div>
       {stepsError && <p className="status" role="status">Steps not valid: {stepsError}.</p>}
       <div className="two-up">
@@ -303,7 +378,7 @@ function MacroPanel({ busy, scene, macroSteps, onReadScene, onWrite }: LiveWrite
         <NumberField label="Repeat gap (roll_delay, ms, 1–6000)" value={rollDelay} min={1} max={J2W68_MACRO_INTERVAL_MAX} onChange={setRollDelay} />
       </div>
       <div className="button-row">
-        <button className="primary" type="button" disabled={busy || !page || !request || !(isDefault || isMacro || (page && isJ2w68KeyRecordResettable(page, row, col))) || stepsError !== '' || !delayValid}
+        <button className="primary" type="button" disabled={busy || !page || !request || record?.locked !== 0 || !(isDefault || isMacro || (page && isJ2w68KeyRecordResettable(page, row, col))) || stepsError !== '' || !delayValid}
           onClick={() => request && onWrite(request, `Macro on ${target}`)}>Set macro</button>
         <button className="quiet" type="button" disabled={busy || !page || active === null || !isMacro}
           onClick={() => active !== null && onWrite({ kind: 'key-reset', layer: active, row, col }, `Clear macro on ${target}`)}>Clear macro</button>
@@ -316,7 +391,7 @@ function MacroPanel({ busy, scene, macroSteps, onReadScene, onWrite }: LiveWrite
 function StepRow({ index, step, onChange }: { index: number; step: StepDraft; onChange: (change: Partial<StepDraft>) => void }) {
   return <>
     <span className="step-index">{index + 1}</span>
-    <SelectField label={`Step ${index + 1} key`} value={step.key} options={macroKeyOptions} onChange={key => onChange({ key })} />
+    <SelectField label={`Step ${index + 1} key`} value={step.key} options={stepKeyOptions} onChange={key => onChange({ key })} />
     <SelectField label={`Step ${index + 1} action`} value={step.down ? 1 : 0} options={[[1, 'Press'], [0, 'Release']]} onChange={value => onChange({ down: value === 1 })} />
     <NumberField label={`Step ${index + 1} delay before (ms)`} value={step.interval} min={0} max={J2W68_MACRO_INTERVAL_MAX} onChange={interval => onChange({ interval })} />
   </>;
@@ -342,16 +417,22 @@ function ComboPanel({ busy, scene, onReadScene, onWrite }: LiveWritesProps) {
   const hasTriggers = stored?.triggers.some(({ row, col }) => !(row === 0xff && col === 0xff)) ?? false;
   const commandValid = commandKeys.length >= 1 && !repeats(commandKeys);
   const slotName = `Combo slot ${slot + 1}`;
+  const unused = ({ row, col }: { row: number; col: number }) => row === 0xff && col === 0xff;
+  const enabled = stored?.isActived === 1;
+  const disabledSlot = stored?.isActived === 0;
+  const hasCommands = stored ? !stored.commands.every(unused) : false;
+  const allEnabled = page ? decodeJ2w68ComboPage(page).every(entry => entry.isActived === 1) : false;
   return (
     <Section title="Combo slots (self-saving)">
       <p className="status" role="note">{comboSavedNote} Each Combo write is sent once, answered by SAVE_END and verified against the complete page 0x0d.</p>
       <p className="muted">Playback (measured on hardware with Z+X → G): the trigger keys are not withheld (they type first), the command keys are held while the whole trigger chord is held, and when the chord breaks the trigger key still held is typed again as a tap. Triggers are 2–5 keys, commands 1–5 keys, stock-labelled keys other than Fn, no key twice and no key in both lists. Set the trigger keys first: a slot with command keys only was not measured. Setting fewer keys than the slot already holds needs Reset first. The Combo flag (cbk_actived) is under Device settings.</p>
+      <p className="muted">Enable and disable change only the slot's is_actived byte (page 0x0d byte 0 of the slot): disable re-sends the slot's own trigger keys with is_actived 0, enable re-sends its own command keys with is_actived 1 (both measured, claude-x-key2; no stock frame carries 0). A trigger write keeps the slot's state; a command write carries is_actived 1, so it also enables a disabled slot. Reset was measured on an enabled slot only, so a disabled slot is enabled first. "Clear all Combo slots" (08 0d 08, the stock clear) empties every slot's keys and keeps each slot's is_actived (measured with every slot enabled, so it is offered only then). What a disabled slot does on the keyboard was not observed.</p>
       <div className="button-row">
         <button className="quiet" type="button" disabled={busy} onClick={() => onReadScene(['combo', 'dev'])}>Read Combo slots</button>
       </div>
       <ComboSlots scene={scene} />
       <SelectField label="Combo slot" value={slot} options={Array.from({ length: J2W68_COMBO_SLOTS }, (_, i) => [i, `slot ${i + 1}`] as const)} onChange={setSlot} />
-      {stored && <p className="muted" role="status">{slotName} holds trigger {pairsText(stored.triggers)} and command {pairsText(stored.commands)}.</p>}
+      {stored && <p className="muted" role="status">{slotName} holds trigger {pairsText(stored.triggers)} and command {pairsText(stored.commands)}; {enabled ? 'enabled' : disabledSlot ? 'disabled' : `is_actived ${stored.isActived}`}.</p>}
       <div className="two-up">
         {triggers.map((key, i) => <SelectField key={`t${i}`} label={`Trigger key ${i + 1}`} value={key} options={comboKeyOptions}
           onChange={value => setTriggers(list => list.map((old, j) => j === i ? value : old))} />)}
@@ -365,9 +446,18 @@ function ComboPanel({ busy, scene, onReadScene, onWrite }: LiveWritesProps) {
           onClick={() => onWrite({ kind: 'combo-trigger', slot, keys: triggerKeys }, `${slotName} trigger keys`)}>Set trigger keys</button>
         <button className="primary" type="button" disabled={busy || !page || !commandValid || !hasTriggers}
           onClick={() => onWrite({ kind: 'combo-command', slot, keys: commandKeys }, `${slotName} command keys`)}>Set command keys</button>
-        <button className="quiet" type="button" disabled={busy || !page}
+        <button className="quiet" type="button" disabled={busy || !page || !enabled}
           onClick={() => onWrite({ kind: 'combo-reset', slot }, `Reset ${slotName}`)}>Reset combo slot</button>
         <span className="muted">Up to {J2W68_COMBO_PAIRS} keys each. Each button sends one frame that the keyboard saves at once.</span>
+      </div>
+      <div className="button-row">
+        <button className="quiet" type="button" disabled={busy || !page || !enabled || !hasTriggers}
+          onClick={() => onWrite({ kind: 'combo-active', slot, actived: 0 }, `Disable ${slotName}`)}>Disable combo slot</button>
+        <button className="quiet" type="button" disabled={busy || !page || !disabledSlot || !hasCommands}
+          onClick={() => onWrite({ kind: 'combo-active', slot, actived: 1 }, `Enable ${slotName}`)}>Enable combo slot</button>
+        <button className="quiet" type="button" disabled={busy || !page || !allEnabled}
+          onClick={() => onWrite({ kind: 'combo-clear' }, 'Clear all Combo slots')}>Clear all Combo slots</button>
+        <span className="muted">{disabledSlot && !hasCommands ? 'This disabled slot has no command keys: set its command keys to enable it.' : 'Disable needs trigger keys, enable needs command keys (the frame re-sends them unchanged).'}</span>
       </div>
     </Section>
   );
@@ -410,7 +500,7 @@ function ComboSlots({ scene }: { scene: LiveScene | null }) {
       <caption>Combo slots 1–10 (one-based rows)</caption>
       <thead><tr><th scope="col">Slot</th><th scope="col">Active</th><th scope="col">Trigger</th><th scope="col">Command</th></tr></thead>
       <tbody>{decodeJ2w68ComboPage(page).map(slot => <tr key={slot.slot}>
-        <td>{slot.slot + 1}</td><td>{slot.isActived}</td><td>{pairsText(slot.triggers)}</td><td>{pairsText(slot.commands)}</td>
+        <td>{slot.slot + 1}</td><td>{slot.isActived === 1 ? 'enabled (1)' : slot.isActived === 0 ? 'disabled (0)' : slot.isActived}</td><td>{pairsText(slot.triggers)}</td><td>{pairsText(slot.commands)}</td>
       </tr>)}</tbody>
     </table></div>}
   </>;
@@ -423,7 +513,7 @@ const lightLabels: Record<J2w68LightCfgField, string> = {
   baoheR: 'Saturation red (baohe_r)', baoheG: 'Saturation green (baohe_g)', baoheB: 'Saturation blue (baohe_b)',
   swBright: 'Back Light brightness (sw_bright)', highlight: 'Highlight (dyn_bright)',
   buttomActived: 'Back Light switch (buttom_actived)', topActived: 'Single Light switch (top_actived)',
-  enterActived: 'Enter Light switch (enter_actived)', enterUnify: 'Enter unify (enter_unify)',
+  enterActived: 'Enter Light switch (enter_actived)', enterUnify: 'Enter unify (enter_unify: one header effect for all keys; physical effect not observed)',
   circleActived: 'Under Light switch (circle_actived)', circleBright: 'Circle brightness (circle_bright)',
   circleSync: 'Circle sync (circle_sync)', plateSyncActived: 'Plate sync (plate_sync_actived)',
   monitorActived: 'Monitor (monitor_actived)', mtBreathSpeed: 'MixTop breath speed', mtGradientSpeed: 'MixTop gradient speed',
@@ -601,6 +691,7 @@ function PerKeyLightingPanel({ busy, scene, onReadScene, onWrite, onWriteBatch }
   const [argb, setArgb] = useState({ a: 255, r: 255, g: 0, b: 0 });
   const [breath, setBreath] = useState({ r: 0, g: 0, b: 255 });
   const [effect, setEffect] = useState({ mode: J2W68_ME_MODE.SINGLE as number, custom: 1, r: 255, g: 0, b: 0 });
+  const [unify, setUnify] = useState({ mode: J2W68_ME_MODE.SINGLE as number, custom: 1, r: 255, g: 0, b: 0 });
   const [checked, setChecked] = useState<readonly number[]>([]);
   const [action, setAction] = useState<AuxAction>('mt-static');
   const { row, column: col, label } = su68Matrix[position];
@@ -609,6 +700,7 @@ function PerKeyLightingPanel({ busy, scene, onReadScene, onWrite, onWriteBatch }
   const light = scene?.images.light;
   const top = mt ? decodeJ2w68MixTopRecord(mt, row, col) : null;
   const enter = me ? decodeJ2w68MixEnterRecord(me, row, col) : null;
+  const header = me ? decodeJ2w68MixEnterHeader(me) : null;
   const topMeasured = top !== null && (top.active === 0 || top.active === 1) && top.mode <= 4;
   const enterMeasured = enter !== null && enter.locked <= 1 && enter.mode >= J2W68_ME_MODE.SINGLE && enter.mode <= J2W68_ME_MODE.CUSTOM && enter.custom <= 1;
   const argbValid = colourValid(argb, ['a', 'r', 'g', 'b']);
@@ -617,6 +709,7 @@ function PerKeyLightingPanel({ busy, scene, onReadScene, onWrite, onWriteBatch }
   const switchOf = (field: J2w68LightCfgField) => light ? light[J2W68_LIGHT_CFG_FIELDS.indexOf(field)] : null;
   const topSwitch = switchOf('topActived');
   const enterSwitch = switchOf('enterActived');
+  const unifySwitch = switchOf('enterUnify');
   const keyText = (at: { row: number; column: number; label: string }) => `${at.label} (row ${at.row}, column ${at.column})`;
   const target = keyText(su68Matrix[position]);
   const request = (kind: AuxAction, at: { row: number; column: number }): J2w68WriteRequest => {
@@ -635,7 +728,7 @@ function PerKeyLightingPanel({ busy, scene, onReadScene, onWrite, onWriteBatch }
   const toggle = (i: number) => setChecked(list => list.includes(i) ? list.filter(j => j !== i) : [...list, i].sort((a, b) => a - b));
   return (
     <Section title="Per-key lighting (MixTop and MixEnter)">
-      <p className="muted">MixTop (page 0x07) is a per-key resting backlight layer: a key that is on shows a static or a breathing colour at rest. MixEnter (page 0x08) is a per-key press effect: SINGLE (1) lights the pressed key in its custom colour while it is held (a key with custom colour 0 cycles through a rainbow), RIPPLE (4) sends a white ripple across neighbouring keys and ignores the custom colour (observed on E, claude-phys4); AREA (2) lights the pressed key and the keys around it in the custom colour, and LAZER (3) sends a white wave across the keys of the same row and ignores the custom colour (observed on E with custom red, claude-phys5); CUSTOM (5) and the locked flag are stored, but their effect was not observed. MixTop shows with the Single Light switch (top_actived, page 0x11 byte 6) on and MixEnter with the Enter Light switch (enter_actived, byte 7) on; both were on in that observation and are switched under Lighting.</p>
+      <p className="muted">MixTop (page 0x07) is a per-key resting backlight layer: a key that is on shows a static or a breathing colour at rest. MixEnter (page 0x08) is a per-key press effect: SINGLE (1) lights the pressed key in its custom colour while it is held (a key with custom colour 0 cycles through a rainbow), RIPPLE (4) sends a white ripple across neighbouring keys and ignores the custom colour (observed on E, claude-phys4); AREA (2) lights the pressed key and the keys around it in the custom colour, and LAZER (3) sends a white wave across the keys of the same row and ignores the custom colour (observed on E with custom red, claude-phys5); CUSTOM (5) and the locked flag (the stock "disable" flag) are stored, but their effect was not observed. MixTop shows with the Single Light switch (top_actived, page 0x11 byte 6) on and MixEnter with the Enter Light switch (enter_actived, byte 7) on; both were on in that observation and are switched under Lighting.</p>
       <p className="muted">Each write is one frame built from the fresh complete page and verified against the exact expected page; page 0x11 is read and must stay unchanged. Both tables are column-major (record = column × 5 + row). MixTop writes are saved by "Save device settings and lighting" (08 f2), and any Fn press on the keyboard saves them too. {meRamOnlyNote}</p>
       <div className="button-row">
         <button className="quiet" type="button" disabled={busy} onClick={() => onReadScene(['mt', 'me', 'light'])}>Read per-key lighting pages</button>
@@ -676,7 +769,23 @@ function PerKeyLightingPanel({ busy, scene, onReadScene, onWrite, onWriteBatch }
         <button className="quiet" type="button" disabled={busy || !enterMeasured}
           onClick={() => enter && onWrite({ kind: 'me', row, col, patch: { locked: 1 - enter.locked } }, `MixEnter locked flag ${1 - enter.locked} on ${target}`)}>
           Set MixEnter locked flag to {enter ? 1 - enter.locked : 1}</button>
-        <span className="muted">The effect frame keeps the stored locked flag. The locked flag is a raw stored byte whose physical meaning is unknown; a frame with a different locked value stores only that flag, so the lock and the effect are changed separately. The follow byte is sent as 0 and is never stored.</span>
+        <button className="quiet" type="button" disabled={busy || !enterMeasured}
+          onClick={() => onWrite({ kind: 'me-reset', row, col }, `MixEnter reset on ${target}`)}>Reset MixEnter key</button>
+        <span className="muted">The effect frame keeps the stored locked flag. The locked flag is the stock "disable" (禁用) flag; its physical effect was not observed. A frame with a different locked value stores only that flag, so the lock and the effect are changed separately. Reset (cmd 2) returns the key to SINGLE, custom 0, R,G,B ff 00 ff and unlocks it in one frame (claude-x-me2). The follow byte is sent as 0 and is never stored.</span>
+      </div>
+      <p className="muted" role="status">{!me ? 'Read the per-key lighting pages to show the MixEnter unify header.'
+        : `MixEnter unify header (page 0x08 bytes 6–10): ${meModeText(header!.unifyMode)}; custom colour ${header!.unifyCustomRgb}, R,G,B ${bytesText(header!.unifyR, header!.unifyG, header!.unifyB)}. Enter unify switch (enter_unify, page 0x11 byte 8): ${unifySwitch ?? 'not read'}.`}</p>
+      <div className="two-up">
+        <SelectField label="Unify press effect" value={unify.mode} options={meModes.filter(([mode]) => mode <= J2W68_ME_MODE.RIPPLE)} onChange={mode => setUnify({ ...unify, mode })} />
+        <SelectField label="Unify custom colour" value={unify.custom} options={[[1, 'on (1): use R, G, B'], [0, 'off (0)']]} onChange={custom => setUnify({ ...unify, custom })} />
+        <ColourFields prefix="Unify colour" value={unify} onChange={setUnify} />
+      </div>
+      <div className="button-row">
+        <button className="primary" type="button" disabled={busy || !me || !colourValid(unify, ['r', 'g', 'b'])}
+          onClick={() => onWrite({ kind: 'me-unify', ...unify }, 'MixEnter unify header')}>Set unify header</button>
+        <button className="quiet" type="button" disabled={busy || !me || header?.unifyCustomRgb !== 0}
+          onClick={() => onWrite({ kind: 'me-unify-reset' }, 'MixEnter unify header reset')}>Reset unify header</button>
+        <span className="muted">The stock "all keys" (全部按键) frame at column and row ff ff stores mode, custom and R,G,B in the page header (modes 4 and 2 measured, claude-x-me2); reset returns it to SINGLE and ff 00 ff (measured with custom colour 0, so it is offered only then). The Enter unify switch under Lighting (enter_unify) is what makes one effect apply to every key in the stock app; that physical effect was not observed. Saved with "Save MixEnter".</span>
       </div>
       <p className="muted" role="status">Batch keys: {checkedKeys.length ? checkedKeys.map(entry => entry.label).join(', ') : 'none checked'}.</p>
       <div className="matrix-grid" role="group" aria-label="Per-key lighting batch keys">

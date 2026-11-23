@@ -133,10 +133,12 @@ test('macro requests that are not measured or not balanced are refused before an
     macro([{ ...X, down: true, interval: 1 }]), // never released
     macro([{ ...X, down: false, interval: 1 }, { ...X, down: true, interval: 1 }]), // release first
     macro([{ ...X, down: true, interval: 1 }, { ...X, down: true, interval: 1 }, { ...X, down: false, interval: 1 }]),
-    macro(Array.from({ length: 9 }, () => [{ ...X, down: true, interval: 1 }, { ...X, down: false, interval: 1 }]).flat()), // 18 steps
+    macro(Array.from({ length: 151 }, () => [{ ...X, down: true, interval: 1 }, { ...X, down: false, interval: 1 }]).flat()), // 302 steps
     macro([{ ...X, down: true, interval: 6001 }, { ...X, down: false, interval: 1 }]),
     macro([{ ...X, down: true, interval: 1.5 }, { ...X, down: false, interval: 1 }]),
-    macro(tap4, { isRoll: 1, isCombo: 1 }),
+    macro([{ row: 0, col: 0, button: 3, down: true, interval: 1 }, { row: 0, col: 0, button: 3, down: false, interval: 1 }]), // mouse button 3
+    macro([{ row: 1, col: 0, button: 1, down: true, interval: 1 }, { row: 1, col: 0, button: 1, down: false, interval: 1 }]), // mouse step with a row
+    macro([{ row: 0, col: 0, button: 1, down: true, interval: 1 }, { row: 0, col: 0, button: 2, down: false, interval: 1 }]), // other button released
     macro(tap4, { rollDelay: 0 }),
     macro(tap4, { rollDelay: 6001 }),
     { ...macro(), row: 4, col: 10 }, // Fn as the macro key
@@ -150,15 +152,16 @@ test('macro requests that are not measured or not balanced are refused before an
   for (const request of bad) await assert.rejects(write(fake, request, page), RangeError, JSON.stringify(request.steps));
   noIo(fake);
   assert.deepEqual(fake.log.requests, [], 'refused requests read nothing');
-  // 16 balanced steps are accepted by the validator.
-  validateJ2w68MacroSteps(Array.from({ length: 8 }, () => [{ ...X, down: true, interval: 1 }, { ...X, down: false, interval: 1 }]).flat());
+  // 300 balanced steps (claude-x-big) and mouse steps are accepted by the validator.
+  validateJ2w68MacroSteps(Array.from({ length: 150 }, () => [{ ...X, down: true, interval: 1 }, { ...X, down: false, interval: 1 }]).flat());
+  validateJ2w68MacroSteps([{ row: 0, col: 0, button: 4, down: true, interval: 0 }, { ...X, down: true, interval: 1 }, { row: 0, col: 0, button: 4, down: false, interval: 1 }, { ...X, down: false, interval: 1 }]);
 });
 
 test('macro set refuses an unmeasured record, an inactive layer and an inconsistent page total before sending', async () => {
   const locked = programming(programmingTokens['02']);
-  locked[recordOffset(1, 5) + 1] = 1; // key_t.locked: no measured write sets it
+  locked[recordOffset(1, 5) + 1] = 1; // key_t.locked: only the bare unlock frame was measured on it
   const fake = await device({ 0x02: locked });
-  await assert.rejects(write(fake, macro(), locked), /no measured write sets.*reset it first/);
+  await assert.rejects(write(fake, macro(), locked), /locked: unlock it first/);
   const inactive = await device({ dev: devWith(2, 1) });
   await assert.rejects(write(inactive, macro(), programming(programmingTokens['02'])), J2w68StaleError);
   const odd = programming(programmingTokens['02']);
@@ -421,7 +424,9 @@ test('Combo requests outside the measured scope are refused before sending', asy
   await assert.rejects(write(held, { kind: 'combo-command', slot: 0, keys: [Z] }, set), /both a trigger and a command/);
   const inactive = withPatch(bases.combo, [[0, 0]]);
   const off = await device({ 0x0d: inactive });
-  await assert.rejects(write(off, { kind: 'combo-trigger', slot: 0, keys: [Z, Xc] }, inactive), /is_actived/);
+  await assert.rejects(write(off, { kind: 'combo-reset', slot: 0 }, inactive), /enable the slot first/);
+  await assert.rejects(write(off, { kind: 'combo-active', slot: 0, actived: 1 }, inactive), /no command keys/);
+  await assert.rejects(write(off, { kind: 'combo-clear' }, inactive), /every slot enabled/);
   for (const f of [held, off]) noIo(f);
   // Fewer triggers than stored: explained.
   const three = withPatch(bases.combo, [[2, 4], [3, 1], [4, 4], [5, 2], [6, 4], [7, 3]]);
@@ -468,24 +473,25 @@ test('every KEY write refuses a page whose total disagrees with its macro record
   for (const f of [fake, strafe]) noIo(f);
 });
 
-test('macro totals: at most 64 steps on a layer and 64 across the three layers (claude-w-total)', async () => {
-  // 48 steps on layer 1: a 16-step macro reaches 64 (measured); more is refused.
-  const forty8 = withMacros(programming(programmingTokens['02']), [[0, 1, 16], [0, 2, 16], [0, 3, 16]]);
-  const fake = await device({ 0x02: forty8 });
-  const ok = await write(fake, macro(sixteenSteps), forty8);
+test('macro totals: at most 300 steps on a layer and 300 across the three layers (claude-x-big)', async () => {
+  // 288 steps on layer 1: a 12-step macro reaches 300 (measured: one 300-step macro); more is refused.
+  const twelve = sixteenSteps.slice(0, 12);
+  const base = withMacros(programming(programmingTokens['02']), [[0, 1, 96], [0, 2, 96], [0, 3, 96]]);
+  const fake = await device({ 0x02: base });
+  const ok = await write(fake, macro(twelve), base);
   assert.equal(ok.outcome, 'applied-steps-unverified');
-  assert.equal(new DataView(ok.after.images.p1.buffer).getUint32(4, true), 64);
+  assert.equal(new DataView(ok.after.images.p1.buffer).getUint32(4, true), 300);
   // An edit at the limit that keeps the total is accepted; anything more is refused.
-  const edit = await write(fake, macro(sixteenSteps, { isRoll: 1 }), ok.after.images.p1);
+  const edit = await write(fake, macro(twelve, { isRoll: 1 }), ok.after.images.p1);
   assert.equal(edit.outcome, 'applied-steps-unverified');
-  await assert.rejects(write(fake, { ...macro(tap4.slice(0, 2)), row: 0, col: 4 }, edit.after.images.p1), /66 macro steps on the layer/);
-  // Across layers: 48 on layer 2 leaves room for 16 on layer 1.
-  const layer2 = withMacros(programming(programmingTokens['04']), [[0, 1, 16], [0, 2, 16], [0, 3, 16]]);
+  await assert.rejects(write(fake, { ...macro(tap4.slice(0, 2)), row: 0, col: 4 }, edit.after.images.p1), /302 macro steps on the layer/);
+  // Across layers: 288 on layer 2 leaves room for 12 on layer 1.
+  const layer2 = withMacros(programming(programmingTokens['04']), [[0, 1, 96], [0, 2, 96], [0, 3, 96]]);
   const across = await device({ 0x04: layer2 });
-  const at64 = await write(across, macro(sixteenSteps), programming(programmingTokens['02']));
-  assert.equal(at64.outcome, 'applied-steps-unverified');
-  await assert.rejects(write(across, { ...macro(tap4), row: 0, col: 7 }, at64.after.images.p1), /68 macro steps across the three layers/);
-  assert.equal(across.log.writes.length, 17, 'only the accepted macro was sent');
+  const at300 = await write(across, macro(twelve), programming(programmingTokens['02']));
+  assert.equal(at300.outcome, 'applied-steps-unverified');
+  await assert.rejects(write(across, { ...macro(tap4), row: 0, col: 7 }, at300.after.images.p1), /304 macro steps across the three layers/);
+  assert.equal(across.log.writes.length, 13, 'only the accepted macro was sent');
 });
 
 test('macro steps may press the macro key itself or a rebound key: they emit the default code (claude-phys3)', async () => {
