@@ -9,7 +9,8 @@
 import { j2w68FrameLogical, type J2w68Frame } from './j2w68_frames.ts';
 import {
   J2W68_CBK_CMD, J2W68_COMBO_PAIRS, J2W68_COMBO_RECORD_BYTES, J2W68_DEV_CFG_FIELDS, J2W68_IMAGE_BYTES, J2W68_KEY_FIELD,
-  J2W68_KEY_MODE, J2W68_KEY_RECORD_BYTES, J2W68_MACRO_WORD_BYTES, J2W68_MASTER_CMD,
+  J2W68_KEY_MODE, J2W68_KEY_RECORD_BYTES, J2W68_MACRO_WORD_BYTES, J2W68_MACRO_WORD_COUNT, J2W68_MACRO_WORD_MAX,
+  J2W68_MACRO_WORD_MIN, J2W68_MASTER_CMD, J2W68_PROGRAMMING_HEADER_BYTES, J2W68_SEQUENCE_BYTES_PER_STEP,
   J2W68_MB_LIGHTS, J2W68_MB_MODE, J2W68_MC_LIGHTS, J2W68_PROG_CMD, J2W68_SEQ_CMD, j2w68FactoryKeyRecord,
   j2w68KeyRecordOffset, j2w68MagRecordOffset, j2w68MbLightOffset, j2w68McLightOffset, type J2w68DevCfgField,
   type J2w68MbLightName, type J2w68McLightName,
@@ -117,6 +118,35 @@ export function isJ2w68KeyRecordDefault(page: Uint8Array, row: number, col: numb
   return sameBytes(recordWithoutWords(page, j2w68KeyRecordOffset(row, col)), j2w68FactoryKeyRecord(row, col));
 }
 
+// Bytes a macro header writes into key_t: mode and prog_key_t step, is_roll,
+// is_combo and roll_delay (the six words are firmware-assigned).
+const macroFields = new Set<number>([
+  J2W68_KEY_FIELD.mode, J2W68_KEY_FIELD.progStep, J2W68_KEY_FIELD.progStep + 1, J2W68_KEY_FIELD.progIsRoll,
+  J2W68_KEY_FIELD.progIsCombo, J2W68_KEY_FIELD.progRollDelay, J2W68_KEY_FIELD.progRollDelay + 1,
+]);
+
+// True when the record holds a macro (mode PROG) and differs from its factory
+// default only in the fields a macro header writes (macro words ignored): the
+// record a macro "edit" may overwrite. Overwriting an existing macro was not
+// measured on hardware; only the complete readback can confirm it.
+export function isJ2w68KeyRecordMacro(page: Uint8Array, row: number, col: number) {
+  requireImage(page, J2W68_IMAGE_BYTES.PROGRAMMING, 'Programming page');
+  const record = recordWithoutWords(page, j2w68KeyRecordOffset(row, col));
+  const factory = j2w68FactoryKeyRecord(row, col);
+  return record[J2W68_KEY_FIELD.mode] === J2W68_KEY_MODE.PROG && record.every((byte, i) => byte === factory[i] || macroFields.has(i));
+}
+
+// The six LE32 words of a record lie in the firmware RAM range a macro write produced.
+export function hasJ2w68MacroRamWords(page: Uint8Array, row: number, col: number) {
+  const start = j2w68KeyRecordOffset(row, col) + wordsOffset;
+  const view = new DataView(page.buffer, page.byteOffset, page.byteLength);
+  for (let i = 0; i < J2W68_MACRO_WORD_COUNT; i++) {
+    const word = view.getUint32(start + 4 * i, true);
+    if (word < J2W68_MACRO_WORD_MIN || word > J2W68_MACRO_WORD_MAX) return false;
+  }
+  return true;
+}
+
 function allStepOf(page: Uint8Array) {
   return new DataView(page.buffer, page.byteOffset, page.byteLength).getUint32(4, true);
 }
@@ -167,7 +197,9 @@ export function expectJ2w68ProgrammingAfter(
     if (logical[2] !== J2W68_PROG_CMD.PROG_SINGE_SET) throw new RangeError('Only single set and single reset were measured');
     const mode = logical[8];
     if (mode === J2W68_KEY_MODE.PROG) {
-      const offset = requireFactoryRecord(after, row, col, 'A macro write');
+      // A default record (stale words allowed: claude-phys-stale) or an existing macro record (edit).
+      const offset = isJ2w68KeyRecordMacro(after, row, col) ? j2w68KeyRecordOffset(row, col)
+        : requireFactoryRecord(after, row, col, 'A macro write');
       const steps = le16(logical, 9);
       const packs = queue.slice(index + 1, index + 1 + steps);
       if (packs.length !== steps || packs.some((pack, i) => pack[0] !== 0x08 || pack[1] !== J2W68_MASTER_CMD.KEY_SEQ ||
@@ -226,7 +258,40 @@ export function expectJ2w68ProgrammingAfter(
   return {
     expected: after,
     macroRecords,
-    matches: actual => actual instanceof Uint8Array && actual.length === after.length && sameBytes(maskRecords(actual), maskedExpected),
+    // Every byte is fixed except the six words of each written macro record,
+    // which must be six words in the firmware RAM range.
+    matches: actual => actual instanceof Uint8Array && actual.length === after.length && sameBytes(maskRecords(actual), maskedExpected) &&
+      macroRecords.every(({ row, col }) => hasJ2w68MacroRamWords(actual, row, col)),
+  };
+}
+
+// The expected KEY_M*_SEQ_INIT content of a layer: the mode-1 records of the
+// page in row-major order, each as its sequence block. `known` gives the steps
+// of the records whose content is known (by record index); the others are null
+// and cannot be compared. Returns null when the page total disagrees with the
+// sum of its macro records (an unmeasured layout).
+export type J2w68MacroStepValue = { row: number; col: number; down: boolean; interval: number };
+export function expectJ2w68LayerSequence(page: Uint8Array, known: Readonly<Record<number, readonly J2w68MacroStepValue[]>>) {
+  requireImage(page, J2W68_IMAGE_BYTES.PROGRAMMING, 'Programming page');
+  const records: { recordIndex: number; offset: number; count: number; block: Uint8Array | null }[] = [];
+  let offset = 0;
+  for (let index = 0; index < 75; index++) {
+    const base = J2W68_PROGRAMMING_HEADER_BYTES + J2W68_KEY_RECORD_BYTES * index;
+    if (page[base + J2W68_KEY_FIELD.mode] !== J2W68_KEY_MODE.PROG) continue;
+    const count = le16(page, base + J2W68_KEY_FIELD.progStep);
+    const steps = Object.hasOwn(known, index) ? known[index] : undefined;
+    const block = steps && steps.length === count ? expectJ2w68MacroSequenceBlock(steps) : null;
+    records.push({ recordIndex: index, offset, count, block });
+    offset += J2W68_SEQUENCE_BYTES_PER_STEP * count;
+  }
+  if (offset !== J2W68_SEQUENCE_BYTES_PER_STEP * allStepOf(page)) return null;
+  return {
+    length: offset, records,
+    // True when every known block is at its place in `actual`.
+    matches(actual: Uint8Array) {
+      return actual.length === offset && records.every(({ offset: at, block }) =>
+        !block || sameBytes(actual.subarray(at, at + block.length), block));
+    },
   };
 }
 

@@ -15,6 +15,17 @@
 //   7. re-read every image. The readback decides: the target must equal the exact
 //      expected after-image from j2w68_expect.ts and every other image its preimage.
 //
+// A macro set is the one multi-frame write: one KEY header and one KEY_SEQ pack
+// per step, all planned (frames and the complete expected page) from the fresh
+// preimage before the first is sent, sent in order with a short gap, and only
+// the final pack may be answered (by a KEY receipt, which is then required). Any
+// status or other report after an earlier frame stops sending at once. The
+// page readback verifies everything except the six firmware-assigned words of
+// the written record (which must be RAM-range words); the steps themselves
+// cannot be read back before a save, so the outcome is
+// "applied-steps-unverified". The KEY save then verifies the steps on the
+// sequence page when the caller supplies the steps it wrote.
+//
 // Any difference after the send yields "unconfirmed": nothing is retried and
 // nothing is rolled back; the caller must tell the user to re-read. Errors
 // thrown before the send (firmware, stale base, invalid or unmeasured request)
@@ -22,25 +33,32 @@
 //
 // Writes change RAM only. They are lost on reconnect or power cycle until the
 // matching save command runs (KEY and MAG CRC per layer or bank, ME CRC, and
-// DRIVER_ED for DEV, LIGHT_CFG, MB, MC and MT). G24_SET saves itself.
+// DRIVER_ED for DEV, LIGHT_CFG, MB, MC and MT). G24_SET and the Combo (CBK)
+// frames save themselves.
 import { decodeJ2w68Input } from './decode_j2w68.ts';
-import { readJ2w68MagneticState, readJ2w68Page, readJ2w68Version, type J2w68Trace, type J2w68Transport } from './read_j2w68.ts';
 import {
-  J2W68_DEV_CFG_FIELDS, J2W68_IMAGE_BYTES, J2W68_LIGHT_CFG_FIELDS, classifyJ2w68Status, j2w68MagRecordOffset,
-  decodeJ2w68KeyRecord, decodeJ2w68ProgrammingPage, j2w68MbLightOffset, j2w68McLightOffset, requireJ2w68KeyPosition,
+  readJ2w68MagneticState, readJ2w68Page, readJ2w68SequencePage, readJ2w68Version, type J2w68Trace, type J2w68Transport,
+} from './read_j2w68.ts';
+import {
+  J2W68_COMBO_PAIRS, J2W68_COMBO_SLOTS, J2W68_DEV_CFG_FIELDS, J2W68_IMAGE_BYTES, J2W68_KEY_MODE, J2W68_LIGHT_CFG_FIELDS,
+  J2W68_MACRO_INTERVAL_MAX, J2W68_MACRO_MAX_STEPS, J2W68_SEQUENCE_SELECTORS, classifyJ2w68Status, j2w68MagRecordOffset,
+  decodeJ2w68ComboPage, decodeJ2w68KeyRecord, decodeJ2w68ProgrammingPage, isJ2w68MacroOrComboKey, j2w68MbLightOffset,
+  j2w68McLightOffset, requireJ2w68KeyPosition,
   type J2w68DevCfgField, type J2w68LightCfgField, type J2w68Status,
 } from './j2w68_protocol.ts';
 import {
-  encodeJ2w68CounterStrafe, encodeJ2w68DevConfig, encodeJ2w68DriverEnd, encodeJ2w68G24Speed, encodeJ2w68KeyDks,
+  encodeJ2w68ComboCommand, encodeJ2w68ComboReset, encodeJ2w68ComboTrigger, encodeJ2w68CounterStrafe,
+  encodeJ2w68DevConfig, encodeJ2w68DriverEnd, encodeJ2w68G24Speed, encodeJ2w68KeyDks,
   encodeJ2w68KeyFn, encodeJ2w68KeyMedia, encodeJ2w68KeyRemap, encodeJ2w68KeyReset, encodeJ2w68KeySave,
-  encodeJ2w68LightConfig, encodeJ2w68MagSave, encodeJ2w68MagSingleSet, encodeJ2w68MbEq, encodeJ2w68MbPreset,
+  encodeJ2w68LightConfig, encodeJ2w68Macro, encodeJ2w68MagSave, encodeJ2w68MagSingleSet, encodeJ2w68MbEq, encodeJ2w68MbPreset,
   encodeJ2w68McMode, encodeJ2w68MixEnterSave, j2w68FrameLogical,
-  type J2w68CounterStrafeMode, type J2w68Frame, type J2w68MbPreset, type J2w68McMode,
+  type J2w68ComboKey, type J2w68CounterStrafeMode, type J2w68Frame, type J2w68MacroStep, type J2w68MbPreset, type J2w68McMode,
 } from './j2w68_frames.ts';
 import {
-  expectJ2w68CounterStrafeAfter, expectJ2w68DevInitAfter, expectJ2w68G24After, expectJ2w68LightConfigAfter,
+  expectJ2w68ComboAfter, expectJ2w68CounterStrafeAfter, expectJ2w68DevInitAfter, expectJ2w68G24After,
+  expectJ2w68LayerSequence, expectJ2w68LightConfigAfter,
   expectJ2w68MagBankAfter, expectJ2w68MixButtomAfter, expectJ2w68MixCircleAfter, expectJ2w68ProgrammingAfter,
-  expectJ2w68TokenAfter, j2w68Crc32,
+  expectJ2w68TokenAfter, isJ2w68KeyRecordDefault, isJ2w68KeyRecordMacro, j2w68Crc32, type J2w68MacroStepValue,
 } from './j2w68_expect.ts';
 
 // The only firmware every verified expectation was measured on.
@@ -326,9 +344,31 @@ export type J2w68WriteRequest =
   // EQ gains are sent but no readable page reflects them; the frame is always sent.
   | { kind: 'mb-eq'; mode: number; backMode: number; backSpeed: number; specStyle: number; mainGain: number; specGains: readonly number[] }
   | { kind: 'mc'; mode: number; patch?: Partial<McFields> }
-  | { kind: 'g24'; speed: 1 | 4 };
+  | { kind: 'g24'; speed: 1 | 4 }
+  // A keyboard macro on a stock-labelled key (not Fn) of the active layer: on a
+  // default record (stale words allowed) or over an existing macro (edit). Steps
+  // use one-based rows and zero-based columns, 1–16 balanced press/release steps,
+  // intervals 0–6000 ms (the delay before the step). is_roll with is_combo is refused.
+  | ({ kind: 'key-macro'; isRoll: 0 | 1; isCombo: 0 | 1; rollDelay: number; steps: readonly J2w68MacroStep[] } & KeyTarget)
+  // Combo slot 0–9 (self-saving). Keys use one-based rows; triggers 2–5 keys,
+  // commands 1–5 keys, stock-labelled keys other than Fn, no repeats.
+  | { kind: 'combo-trigger'; slot: number; keys: readonly J2w68ComboKey[] }
+  | { kind: 'combo-command'; slot: number; keys: readonly J2w68ComboKey[] }
+  | { kind: 'combo-reset'; slot: number };
 
-type Family = 'mag' | 'key' | 'dev' | 'light' | 'mb' | 'mc' | 'g24';
+type Family = 'mag' | 'key' | 'dev' | 'light' | 'mb' | 'mc' | 'g24' | 'combo';
+
+// KEY receipts usually arrive within 1–2 ms, but a KEY frame that followed
+// sequence-page reads was answered ~1.7 s late (claude-w-limits-save-*).
+export const J2W68_KEY_RECEIPT_TIMEOUT_MS = 3500;
+
+type Built = {
+  frames: J2w68Frame[];
+  expected: Uint8Array;
+  matches(actual: Uint8Array): boolean;
+  // The page verifies the frames' readable fields, but not the macro steps they carry.
+  stepsUnverified?: boolean;
+};
 
 type Plan = {
   family: Family;
@@ -336,11 +376,14 @@ type Plan = {
   reads: readonly J2w68ImageKey[];
   receipt: J2w68Status['kind'] | null; // the plausible status class, if the family produces one
   receiptTimeoutMs?: number; // a family-specific wait for that receipt
+  // 'final': only the last of several frames may be answered, and it must be
+  // answered by exactly one status of the receipt class (macro packs).
+  receiptMode?: 'optional' | 'final';
   persistence: 'ram' | 'self-saved';
   // The frame carries fields no readable page reflects (EQ gains): send even
   // when the expected page equals the preimage.
   alwaysSend: boolean;
-  build(scene: J2w68Scene): { frame: J2w68Frame; expected: Uint8Array; matches(actual: Uint8Array): boolean };
+  build(scene: J2w68Scene): { frame: J2w68Frame; expected: Uint8Array; matches(actual: Uint8Array): boolean } | Built;
 };
 
 function exact(expected: Uint8Array) {
@@ -365,13 +408,14 @@ function requireActiveLayer(scene: J2w68Scene, layer: number) {
   }
 }
 
-function keyPlan(request: Extract<J2w68WriteRequest, { kind: `key-${string}` }>): Plan {
+function keyPlan(request: Extract<J2w68WriteRequest, { kind: 'key-remap' | 'key-reset' | 'key-dks' | 'key-fn' | 'key-media' }>): Plan {
   const { layer, row, col } = request;
   intIn('Programming layer', layer, 0, 2);
   requireJ2w68KeyPosition(row, col);
   const target = j2w68ProgrammingKey(layer);
   return {
-    family: 'key', target, reads: ['dev', target], receipt: 'key-receipt', persistence: 'ram', alwaysSend: false,
+    family: 'key', target, reads: ['dev', target], receipt: 'key-receipt', receiptTimeoutMs: J2W68_KEY_RECEIPT_TIMEOUT_MS,
+    persistence: 'ram', alwaysSend: false,
     build(scene) {
       requireActiveLayer(scene, layer);
       const page = image(scene, target);
@@ -391,6 +435,119 @@ function keyPlan(request: Extract<J2w68WriteRequest, { kind: `key-${string}` }>)
       }
       const expectation = expectJ2w68ProgrammingAfter(page, frame);
       return { frame, expected: expectation.expected, matches: expectation.matches };
+    },
+  };
+}
+
+function flagIn(name: string, value: unknown): 0 | 1 {
+  return intIn(name, value, 0, 1) as 0 | 1;
+}
+
+// Balanced keyboard steps on stock keys: every pressed key is released later,
+// nothing is released before it is pressed, and a held key is not pressed again.
+export function validateJ2w68MacroSteps(steps: readonly J2w68MacroStep[]) {
+  if (!Array.isArray(steps) || steps.length < 1 || steps.length > J2W68_MACRO_MAX_STEPS) {
+    throw new RangeError(`A macro has 1 to ${J2W68_MACRO_MAX_STEPS} steps`);
+  }
+  const held = new Set<string>();
+  steps.forEach((step, i) => {
+    const what = `Macro step ${i + 1}`;
+    const row = intIn(`${what} row`, step?.row, 1, 5);
+    const col = intIn(`${what} column`, step?.col, 0, 14);
+    if (!isJ2w68MacroOrComboKey(row - 1, col)) throw new RangeError(`${what} is not a stock-labelled key other than Fn`);
+    if (typeof step.down !== 'boolean') throw new RangeError(`${what} must be a press or a release`);
+    intIn(`${what} interval`, step.interval, 0, J2W68_MACRO_INTERVAL_MAX);
+    const key = `${row},${col}`;
+    if (step.down) {
+      if (held.has(key)) throw new RangeError(`${what} presses a key that is already held`);
+      held.add(key);
+    } else {
+      if (!held.has(key)) throw new RangeError(`${what} releases a key that is not held`);
+      held.delete(key);
+    }
+  });
+  if (held.size) throw new RangeError('Every pressed key must be released by a later step');
+}
+
+function macroPlan(request: Extract<J2w68WriteRequest, { kind: 'key-macro' }>): Plan {
+  const { layer, row, col, steps } = request;
+  intIn('Programming layer', layer, 0, 2);
+  requireJ2w68KeyPosition(row, col);
+  if (!isJ2w68MacroOrComboKey(row, col)) throw new RangeError('Macros are set only on stock-labelled keys other than Fn');
+  const isRoll = flagIn('macro repeat flag (is_roll)', request.isRoll);
+  const isCombo = flagIn('macro press-and-hold flag (is_combo)', request.isCombo);
+  if (isRoll && isCombo) throw new RangeError('is_roll together with is_combo was never measured; choose one playback mode');
+  const rollDelay = intIn('macro repeat gap (roll_delay)', request.rollDelay, 1, J2W68_MACRO_INTERVAL_MAX);
+  validateJ2w68MacroSteps(steps);
+  const target = j2w68ProgrammingKey(layer);
+  return {
+    family: 'key', target, reads: ['dev', target], receipt: 'key-receipt', receiptTimeoutMs: J2W68_KEY_RECEIPT_TIMEOUT_MS,
+    receiptMode: 'final', persistence: 'ram', alwaysSend: true,
+    build(scene) {
+      requireActiveLayer(scene, layer);
+      const page = image(scene, target);
+      const { allStep, keys } = decodeJ2w68ProgrammingPage(page);
+      const recorded = keys.reduce((sum, key) => sum + (key.mode === J2W68_KEY_MODE.PROG ? key.prog.step : 0), 0);
+      if (recorded !== allStep) {
+        throw new RangeError(`The page total of ${allStep} macro steps differs from its macro records (${recorded}); this layout was not measured`);
+      }
+      const isMacro = isJ2w68KeyRecordMacro(page, row, col);
+      if (!isMacro && !isJ2w68KeyRecordDefault(page, row, col)) {
+        throw new RangeError('This key holds another assignment: a macro is set only on a default record or over an existing macro. Reset the key first');
+      }
+      const old = isMacro ? decodeJ2w68KeyRecord(page, row, col).prog.step : 0;
+      const total = intIn('macro total step count', allStep - old + steps.length, steps.length, 0xffff);
+      const frames = encodeJ2w68Macro({ row, col, keyMem: 0, allStep: total, isRoll, isCombo, rollDelay, steps });
+      const expectation = expectJ2w68ProgrammingAfter(page, frames);
+      return { frames, expected: expectation.expected, matches: expectation.matches, stepsUnverified: true };
+    },
+  };
+}
+
+function comboKeys(keys: readonly J2w68ComboKey[], min: number, what: string) {
+  if (!Array.isArray(keys) || keys.length < min || keys.length > J2W68_COMBO_PAIRS) {
+    throw new RangeError(`A Combo ${what} has ${min} to ${J2W68_COMBO_PAIRS} keys`);
+  }
+  const seen = new Set<string>();
+  keys.forEach(({ row, col }, i) => {
+    intIn(`Combo ${what} key ${i + 1} row`, row, 1, 5);
+    intIn(`Combo ${what} key ${i + 1} column`, col, 0, 14);
+    if (!isJ2w68MacroOrComboKey(row - 1, col)) throw new RangeError(`Combo ${what} key ${i + 1} is not a stock-labelled key other than Fn`);
+    if (seen.has(`${row},${col}`)) throw new RangeError(`Combo ${what} key ${i + 1} repeats a key`);
+    seen.add(`${row},${col}`);
+  });
+}
+
+function comboPlan(request: Extract<J2w68WriteRequest, { kind: `combo-${string}` }>): Plan {
+  const slot = intIn('Combo slot', request.slot, 0, J2W68_COMBO_SLOTS - 1);
+  if (request.kind === 'combo-trigger') comboKeys(request.keys, 2, 'trigger');
+  if (request.kind === 'combo-command') comboKeys(request.keys, 1, 'command');
+  return {
+    // Hardware: every CBK frame was answered by SAVE_END after 168–181 ms and saved the page itself.
+    family: 'combo', target: 'combo', reads: ['combo', 'dev'], receipt: 'save-end', persistence: 'self-saved', alwaysSend: false,
+    build(scene) {
+      const page = image(scene, 'combo');
+      let frame: J2w68Frame;
+      if (request.kind === 'combo-reset') {
+        frame = encodeJ2w68ComboReset(slot);
+      } else {
+        const stored = decodeJ2w68ComboPage(page)[slot];
+        const other = (request.kind === 'combo-trigger' ? stored.commands : stored.triggers)
+          .filter(({ row, col }) => !(row === 0xff && col === 0xff)).map(({ row, col }) => `${row},${col}`);
+        if (request.keys.some(({ row, col }) => other.includes(`${row},${col}`))) {
+          throw new RangeError('A key cannot be both a trigger and a command of the same slot (not measured)');
+        }
+        const encode = request.kind === 'combo-trigger' ? encodeJ2w68ComboTrigger : encodeJ2w68ComboCommand;
+        frame = encode({ slot, keys: request.keys });
+      }
+      try {
+        return { frame, ...exact(expectJ2w68ComboAfter(page, frame)) };
+      } catch (failure) {
+        if (failure instanceof RangeError && /omission/.test(failure.message)) {
+          throw new RangeError('Setting fewer keys than the slot already holds was not measured; reset the slot first');
+        }
+        throw failure;
+      }
     },
   };
 }
@@ -429,6 +586,10 @@ function planJ2w68Write(request: J2w68WriteRequest): Plan {
     }
     case 'key-remap': case 'key-reset': case 'key-dks': case 'key-fn': case 'key-media':
       return keyPlan(request);
+    case 'key-macro':
+      return macroPlan(request);
+    case 'combo-trigger': case 'combo-command': case 'combo-reset':
+      return comboPlan(request);
     case 'counter-strafe': {
       const frame = encodeJ2w68CounterStrafe(request.mode); // validates the mode before any I/O
       return {
@@ -561,6 +722,9 @@ export type J2w68TransactionOptions = {
   receiptTimeoutMs?: number;
   // How long to keep collecting status frames after the send or the last frame.
   settleMs?: number;
+  // The gap after each frame but the last of a multi-frame write (macro packs
+  // went ~60 ms apart on hardware); any input in it stops the sequence.
+  interFrameMs?: number;
   // A scene read on this channel (with firmware) and nothing sent since; replaces the pre-read.
   fresh?: J2w68Scene;
 };
@@ -570,12 +734,15 @@ export type J2w68WriteResult = {
   //   persistence is 'self-saved'); unchanged: nothing needed to be sent;
   // sent-unverifiable: the frame was sent once and the readback is unchanged, as
   //   expected, but no readable field reflects what it carried (EQ gains), so
-  //   nothing confirms it; unconfirmed: something differed after the send.
-  //   Re-read before anything else.
-  outcome: 'applied' | 'unchanged' | 'sent-unverifiable' | 'unconfirmed';
+  //   nothing confirms it; applied-steps-unverified: a macro whose page image
+  //   (mode, counts, toggles, delay, page total, RAM-range words) equals the
+  //   prediction, while its steps cannot be read back before a save;
+  //   unconfirmed: something differed after the send. Re-read before anything else.
+  outcome: 'applied' | 'unchanged' | 'sent-unverifiable' | 'applied-steps-unverified' | 'unconfirmed';
   persistence: 'ram' | 'self-saved' | 'unknown' | null;
   framesSent: number;
-  frame: Uint8Array | null; // the logical frame that was (or would have been) sent
+  frame: Uint8Array | null; // the (first) logical frame that was (or would have been) sent
+  frames: Uint8Array[]; // every planned logical frame, in order
   target: J2w68ImageKey;
   before: J2w68Scene;
   after: J2w68Scene | null;
@@ -648,7 +815,7 @@ function assertBase(scene: J2w68Scene, base: Uint8Array | undefined, key: J2w68I
 export async function runJ2w68Write(
   channel: J2w68Channel, request: J2w68WriteRequest, base: Uint8Array, options: J2w68TransactionOptions,
 ): Promise<J2w68WriteResult> {
-  const { signal, trace, settleMs = 150 } = options;
+  const { signal, trace, settleMs = 150, interFrameMs = 60 } = options;
   const plan = planJ2w68Write(request);
   const receiptTimeoutMs = plan.receiptTimeoutMs ?? options.receiptTimeoutMs ?? 1000;
   let before: J2w68Scene;
@@ -661,28 +828,47 @@ export async function runJ2w68Write(
     before = await preRead(channel, plan.reads, { signal, trace });
   }
   assertBase(before, base, plan.target);
-  const { frame, expected, matches } = plan.build(before);
-  const logical = j2w68FrameLogical(frame);
+  // Everything is planned from the fresh preimage before the first frame.
+  const built = plan.build(before);
+  const frames = 'frames' in built ? built.frames : [built.frame];
+  const { expected, matches } = built;
+  const stepsUnverified = 'stepsUnverified' in built && built.stepsUnverified === true;
+  const logicalFrames = frames.map(frame => j2w68FrameLogical(frame));
   const expectsChange = !sameBytes(expected, before.images[plan.target]);
   const result: J2w68WriteResult = {
-    outcome: 'unchanged', persistence: null, framesSent: 0, frame: logical, target: plan.target, before, after: null,
-    expected, statuses: [], receipt: plan.receipt ? 'missing' : 'not-expected', problems: [],
+    outcome: 'unchanged', persistence: null, framesSent: 0, frame: logicalFrames[0], frames: logicalFrames, target: plan.target,
+    before, after: null, expected, statuses: [], receipt: plan.receipt ? 'missing' : 'not-expected', problems: [],
   };
   if (!plan.alwaysSend && !expectsChange) return result;
   await flushPending(channel, signal, trace);
 
-  // From here on the frame may have landed: never throw, never retry.
+  // From here on a frame may have landed: never throw, never retry.
   result.outcome = 'unconfirmed';
   const late: StatusRecord[] = [];
+  let stopped = false;
   try {
-    signal.throwIfAborted();
-    trace?.('tx', frame.data);
-    result.framesSent = 1;
-    await channel.send(frame.reportId, frame.data, signal);
-    const drained = await collectStatuses(channel, { signal, trace },
-      plan.receipt ? receiptTimeoutMs : settleMs, settleMs, plan.receipt ?? undefined);
-    late.push(...drained.statuses);
-    if (drained.unknown.length) result.problems.push(`${drained.unknown.length} unrecognized input report(s) followed the write.`);
+    for (let index = 0; index < frames.length; index++) {
+      const frame = frames[index];
+      signal.throwIfAborted();
+      trace?.('tx', frame.data);
+      result.framesSent = index + 1;
+      await channel.send(frame.reportId, frame.data, signal);
+      if (index < frames.length - 1) {
+        // Only the final frame of a sequence is answered: any input now stops it.
+        const gap = await collectStatuses(channel, { signal, trace }, interFrameMs, interFrameMs);
+        late.push(...gap.statuses);
+        if (gap.statuses.length || gap.unknown.length) {
+          result.problems.push(`Frame ${index + 1} of ${frames.length} was followed by ${gap.statuses.length + gap.unknown.length} input report(s) although only the final frame is answered; the remaining ${frames.length - index - 1} frame(s) were not sent.`);
+          stopped = true;
+          break;
+        }
+        continue;
+      }
+      const drained = await collectStatuses(channel, { signal, trace },
+        plan.receipt ? receiptTimeoutMs : settleMs, settleMs, plan.receipt ?? undefined);
+      late.push(...drained.statuses);
+      if (drained.unknown.length) result.problems.push(`${drained.unknown.length} unrecognized input report(s) followed the write.`);
+    }
     const readback = await readJ2w68Scene(channel, plan.reads, { signal, trace }, late);
     // Same handle, same session: the firmware read in the pre-read still applies.
     result.after = { ...readback, firmware: before.firmware };
@@ -693,9 +879,15 @@ export async function runJ2w68Write(
   const implausible = result.statuses.filter(status => status.kind !== plan.receipt);
   if (implausible.length) result.problems.push(`Unexpected status frame class: ${implausible.map(status => status.kind).join(', ')}.`);
   if (plan.receipt && result.statuses.some(status => status.kind === plan.receipt)) result.receipt = 'present';
+  if (plan.receiptMode === 'final' && !stopped && result.framesSent === frames.length) {
+    const receipts = result.statuses.filter(status => status.kind === plan.receipt).length;
+    if (receipts !== 1) {
+      result.problems.push(receipts === 0 ? 'The final step pack was not answered by a KEY receipt.' : `The final step pack was answered ${receipts} times.`);
+    }
+  }
   if (result.after) result.problems.push(...compareScene(before, result.after, plan.target, matches));
   if (result.problems.length === 0) {
-    result.outcome = expectsChange ? 'applied' : 'sent-unverifiable';
+    result.outcome = stepsUnverified ? 'applied-steps-unverified' : expectsChange ? 'applied' : 'sent-unverifiable';
     result.persistence = plan.persistence === 'self-saved' && result.receipt !== 'present' ? 'unknown' : plan.persistence;
   }
   return result;
@@ -704,8 +896,15 @@ export async function runJ2w68Write(
 // ---------------------------------------------------------------------------
 // Saving
 
+// The steps the caller wrote, by record index (row × 15 + column), for the
+// macro records of the layer being saved; records not listed are not compared.
+export type J2w68KnownMacroSteps = Readonly<Record<number, readonly J2w68MacroStepValue[]>>;
+
 export type J2w68SaveRequest =
-  | { kind: 'key'; layer: 0 | 1 | 2 }
+  // After a confirmed save of a layer holding macros, the sequence page is
+  // read (at most three times) and every known record's steps must be found in
+  // two consecutive identical reads; otherwise the save is unconfirmed.
+  | { kind: 'key'; layer: 0 | 1 | 2; macroSteps?: J2w68KnownMacroSteps }
   | { kind: 'mag'; bank: 0 | 1 | 2 }
   | { kind: 'mix-enter' }
   // DRIVER_ED: DEV, LIGHT_CFG, MB, MC and MT together; all five must be shown.
@@ -730,8 +929,64 @@ export type J2w68SaveResult = {
   before: J2w68Scene;
   after: J2w68Scene | null;
   statuses: J2w68Status[];
+  // KEY saves only (otherwise 'none'): the step check on the sequence page.
+  steps: J2w68StepCheck;
   problems: string[];
 };
+
+// none: no macro on the saved layer (or not a KEY save); verified: every macro
+// record's steps were known and found; partly-verified: the known ones were
+// found, others are unknown; not-verified: nothing known, or the save itself was
+// not confirmed, so no sequence was compared; failed: a known record's steps
+// were not found in two consecutive identical reads (the save is unconfirmed).
+export type J2w68StepCheck = {
+  check: 'none' | 'verified' | 'partly-verified' | 'not-verified' | 'failed';
+  records: number; known: number; reads: number;
+  // Unsolicited SAVE_END-class frames dropped around and inside the sequence replies.
+  interleaves: number;
+};
+
+// Sequence replies are preceded and even interrupted by unsolicited SAVE_END-class
+// frames (claude-f-macro, claude-w-limits-save-*): drop and count them there only.
+function sequenceTransport(channel: J2w68Channel, late: StatusRecord[], interleaves: StatusRecord[], trace?: J2w68Trace): J2w68Transport {
+  return {
+    send: (reportId, data, deadline) => channel.send(reportId, data, deadline),
+    async receive(deadline) {
+      for (;;) {
+        const frame = await channel.next(deadline);
+        if (!frame) throw new Error('No SU68 reply');
+        const logical = decodeJ2w68Input(frame.reportId, frame.data);
+        const status = classifyJ2w68Status(logical);
+        if (status) {
+          trace?.('rx', wireOf(frame));
+          (status.kind === 'save-end' ? interleaves : late).push({ status, logical });
+          continue;
+        }
+        return frame;
+      }
+    },
+  };
+}
+
+// Read the sequence page until two consecutive identical reads both carry every
+// known block (at most three reads). Before a save even identical reads were
+// wrong, so this is used only after a confirmed save.
+async function verifyJ2w68Sequence(
+  channel: J2w68Channel, layer: number, matches: (bytes: Uint8Array) => boolean, { signal, trace }: ReadOptions,
+  late: StatusRecord[], interleaves: StatusRecord[],
+) {
+  const transport = sequenceTransport(channel, late, interleaves, trace);
+  const reads: Uint8Array[] = [];
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const { bytes } = await readJ2w68SequencePage(transport, J2W68_SEQUENCE_SELECTORS[layer], { signal, trace, randomTail });
+    reads.push(bytes);
+    const n = reads.length;
+    if (n >= 2 && matches(bytes) && sameBytes(bytes, reads[n - 2])) return { ok: true, reads: n };
+    // A pair can still form only if this read carries the steps.
+    if (n >= 2 && !matches(bytes)) return { ok: false, reads: n };
+  }
+  return { ok: false, reads: reads.length };
+}
 
 function tokenOf(page: Uint8Array) {
   return new DataView(page.buffer, page.byteOffset, page.byteLength).getUint32(0, true);
@@ -791,7 +1046,7 @@ export async function runJ2w68Save(
   const result: J2w68SaveResult = {
     outcome: 'unconfirmed', framesSent: 0, frame: j2w68FrameLogical(frame), token, previousToken,
     restsOnSaveEnd: token === null || token === previousToken, saveEnd: false,
-    before, after: null, statuses: [], problems: [],
+    before, after: null, statuses: [], steps: { check: 'none', records: 0, known: 0, reads: 0, interleaves: 0 }, problems: [],
   };
   const late: StatusRecord[] = [];
   try {
@@ -807,18 +1062,59 @@ export async function runJ2w68Save(
   } catch (failure) {
     result.problems.push(`The save or its readback did not complete: ${failure instanceof Error ? failure.message : String(failure)}`);
   }
-  result.statuses = late.map(record => record.status);
-  // A SAVE_END that arrives during the readback still counts.
-  result.saveEnd = result.statuses.some(status => status.kind === 'save-end');
-  const implausible = result.statuses.filter(status => status.kind !== 'save-end');
+  const classify = () => {
+    result.statuses = late.map(record => record.status);
+    // A SAVE_END that arrives during the readback still counts.
+    result.saveEnd = result.statuses.some(status => status.kind === 'save-end');
+    return result.statuses.filter(status => status.kind !== 'save-end');
+  };
+  let implausible = classify();
   if (implausible.length) result.problems.push(`Unexpected status frame class: ${implausible.map(status => status.kind).join(', ')}.`);
   if (result.after) {
     const matches = (actual: Uint8Array) => sameBytes(actual, expectedTarget!);
     const tokenCheck = request.kind === 'mag' ? { key: target as J2w68BankKey, token: token! } : undefined;
     result.problems.push(...compareScene(before, result.after, target, matches, tokenCheck));
   }
+  if (request.kind === 'key') await checkSavedSteps(channel, request, result, late, { signal, trace });
+  const earlier = implausible.length;
+  implausible = classify();
+  if (implausible.length > earlier) {
+    result.problems.push(`Unexpected status frame class during the step check: ${implausible.slice(earlier).map(status => status.kind).join(', ')}.`);
+  }
   if (result.problems.length === 0) result.outcome = result.saveEnd ? 'saved' : 'persistence-unknown';
   return result;
+}
+
+// The sequence page reflects saved steps only (claude-w-limits-save-*), so the
+// steps are checked once the save itself is confirmed by SAVE_END and readback.
+async function checkSavedSteps(
+  channel: J2w68Channel, request: Extract<J2w68SaveRequest, { kind: 'key' }>, result: J2w68SaveResult,
+  late: StatusRecord[], options: ReadOptions,
+) {
+  const page = result.after?.images[j2w68ProgrammingKey(request.layer)] ?? result.before.images[j2w68ProgrammingKey(request.layer)];
+  if (!page) return;
+  const layout = expectJ2w68LayerSequence(page, request.macroSteps ?? {});
+  const steps = result.steps;
+  if (layout) {
+    steps.records = layout.records.length;
+    steps.known = layout.records.filter(record => record.block).length;
+  }
+  if (layout && layout.records.length === 0) return;
+  if (!layout || !result.after || result.problems.length || !result.saveEnd || steps.known === 0) {
+    steps.check = 'not-verified';
+    return;
+  }
+  const interleaves: StatusRecord[] = [];
+  try {
+    const verdict = await verifyJ2w68Sequence(channel, request.layer, layout.matches, options, late, interleaves);
+    steps.reads = verdict.reads;
+    steps.check = verdict.ok ? (steps.known === steps.records ? 'verified' : 'partly-verified') : 'failed';
+    if (!verdict.ok) result.problems.push(`The saved macro steps were not found in two consecutive identical reads of the sequence page (${verdict.reads} read(s)).`);
+  } catch (failure) {
+    steps.check = 'failed';
+    result.problems.push(`The step check after the save did not complete: ${failure instanceof Error ? failure.message : String(failure)}`);
+  }
+  steps.interleaves = interleaves.length;
 }
 
 // ---------------------------------------------------------------------------

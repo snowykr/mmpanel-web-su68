@@ -9,6 +9,20 @@
 // delays every other reply; sendDelayMs
 // (logical) → ms keeps sendReport pending. init.firmware sets DEV_INFO.
 //
+// Macros and the sequence pages 0x03/0x05/0x14 follow the 2026-11-22/23
+// captures (claude-f-macro, claude-j-macro2, claude-phys-stale, claude-w-limits*):
+// a macro header gets no reply, the packs are collected and only the last one
+// is answered by a KEY receipt, which also applies the record with six new
+// firmware RAM words; a reset keeps the words. A sequence read returns the
+// previous transfer buffer unless the previous request was the same selector
+// (one request behind); its real content is the saved steps, and zeros while
+// the layer has unsaved macro changes; with no steps it is 12 stale bytes of
+// page 0x08. Every sequence reply is preceded, and one of three fragments or
+// more is interrupted, by an unsolicited SAVE_END-class frame. Options:
+// sequenceFresh drops the one-request-behind behaviour; noSequenceInterleave
+// drops the unsolicited frames. init.steps = { [layer]: { [record]: steps } }
+// seeds saved steps (rows one-based). CBK frames are answered by SAVE_END.
+//
 // The function is self-contained (no imports, no outer references) so browser
 // smoke tests can inject `createFakeSu68.toString()` into a page.
 export function createFakeSu68(init = {}, options = {}) {
@@ -35,6 +49,15 @@ export function createFakeSu68(init = {}, options = {}) {
   const log = { writes: [], requests: [], hands: 0, statuses: [], versionReads: 0 };
   const firmware = Array.from(init.firmware ?? [1, 5, 7]);
   let pending = [];
+  const sequenceSelectors = [0x03, 0x05, 0x14];
+  // Saved and RAM macro steps per layer, by record index; `dirty` marks a layer
+  // whose RAM macros differ from what was last saved.
+  const steps = [0, 1, 2].map(layer => new Map(Object.entries(init.steps?.[layer] ?? {}).map(([k, v]) => [Number(k), v])));
+  const dirty = [false, false, false];
+  let pendingMacro = null;
+  let wordCursor = 0x20003568;
+  let lastTransfer = new Uint8Array(0);
+  let lastSelector = null;
 
   const reports = [{ reportId: 4, items: [{ reportSize: 8, reportCount: 20 }] }];
   const device = new EventTarget();
@@ -48,12 +71,20 @@ export function createFakeSu68(init = {}, options = {}) {
       const logical = Uint8Array.from(data, (byte, i) => byte ^ txMask[i]);
       if (logical[0] === 0x04) {
         log.hands++;
+        // Unsolicited frames queued between fragments go out before the next one.
+        while (pending.length && pending[0].status) emit(pending.shift().status);
         if (pending.length) emit(pending.shift());
         return;
       }
       if (pending.length) throw new Error('Fake SU68: request before the previous page finished');
       options.onRequest?.(logical, api);
-      if (logical[0] === 0x08 && logical[1] === 0x00) return read(logical[2]);
+      if (logical[0] === 0x08 && logical[1] === 0x00) {
+        const selector = logical[2];
+        const previous = lastSelector;
+        lastSelector = selector;
+        return sequenceSelectors.includes(selector) ? readSequence(selector, previous) : read(selector);
+      }
+      lastSelector = null;
       if (logical[0] === 0x10) {
         log.versionReads++;
         return emit(Uint8Array.of(0x10, 0, 0, 0, 0, 0, 0, 0, ...firmware, ...new Array(9).fill(0)));
@@ -86,6 +117,7 @@ export function createFakeSu68(init = {}, options = {}) {
     if (command === 0xc5) return 340;
     if (command === 0xf2) return 380;
     if (command === 0x0f) return 180;
+    if (command === 0x0d) return 173;
     return 0;
   }
 
@@ -110,12 +142,66 @@ export function createFakeSu68(init = {}, options = {}) {
     if (!profile) throw new Error(`Fake SU68 has no page 0x${selector.toString(16)}`);
     const [count, advertised] = profile;
     const page = pages[selector];
+    lastTransfer = Uint8Array.from(page);
+    const fragments = fragmentsOf(selector, page, count, advertised);
+    emit(fragments.shift());
+    pending = fragments;
+  }
+
+  function fragmentsOf(selector, body, count, advertised) {
     const fragments = [];
     for (let index = 1; index <= count; index++) {
       const payload = new Uint8Array(20);
       payload.set([0x08, 0, selector, count & 0xff, count >> 8, index & 0xff, index >> 8, advertised]);
-      payload.set(page.subarray((index - 1) * 12, Math.min(index * 12, page.length)), 8);
+      payload.set(body.subarray((index - 1) * 12, Math.min(index * 12, body.length)), 8);
       fragments.push(payload);
+    }
+    return fragments;
+  }
+
+  const le16 = (bytes, offset) => bytes[offset] | (bytes[offset + 1] << 8);
+  const recordOffset = index => 8 + 64 * index;
+  // The layer's sequence content: saved steps in row-major record order.
+  function sequenceContent(layer) {
+    const page = pages[programmingSelectors[layer]];
+    const total = new DataView(page.buffer).getUint32(4, true);
+    if (total === 0) return Uint8Array.from(pages[0x08].subarray(0, 12));
+    const body = new Uint8Array(7 * total);
+    if (dirty[layer]) return body;
+    let base = 0;
+    for (let index = 0; index < 75 && base < body.length; index++) {
+      const o = recordOffset(index);
+      if (page[o] !== 1) continue;
+      const n = le16(page, o + 20);
+      const list = steps[layer].get(index) ?? [];
+      list.slice(0, n).forEach((step, i) => {
+        body[base + 2 * i] = step.interval & 0xff;
+        body[base + 2 * i + 1] = (step.interval >> 8) & 0xff;
+        body[base + 3 * n + i] = step.col;
+        body[base + 4 * n + i] = step.row;
+        body[base + 6 * n + i] = step.down ? 1 : 0;
+      });
+      base += 7 * n;
+    }
+    return body;
+  }
+
+  function readSequence(selector, previous) {
+    log.requests.push(selector);
+    const layer = sequenceSelectors.indexOf(selector);
+    const real = sequenceContent(layer);
+    let body = real;
+    if (!options.sequenceFresh && previous !== selector) {
+      body = new Uint8Array(real.length);
+      body.set(lastTransfer.subarray(0, real.length));
+    }
+    lastTransfer = Uint8Array.from(body);
+    const count = Math.ceil(body.length / 12);
+    const advertised = body.length - 12 * (count - 1);
+    const fragments = fragmentsOf(selector, body, count, advertised);
+    if (!options.noSequenceInterleave) {
+      emit(saveEnd(true));
+      if (count >= 3) fragments.splice(Math.floor(count / 2), 0, { status: saveEnd(true) });
     }
     emit(fragments.shift());
     pending = fragments;
@@ -126,13 +212,87 @@ export function createFakeSu68(init = {}, options = {}) {
     for (const [i, value] of pairs) frame[i] = value;
     return frame;
   };
-  const saveEnd = () => status([1, 0xfe], [18, 0xff]);
   const dev = () => pages[0x01];
+  const keyId = () => [0xc1, 0xc2, 0xc8][dev()[2]] ?? 0xc1;
+  const magId = () => 0xc9 + (dev()[11] <= 2 ? dev()[11] : 0);
+  // `sticky` adds the last KEY and magnetic ids at bytes 5 and 7, as the
+  // unsolicited sequence frames and the CBK replies carry them.
+  const saveEnd = (sticky = false) => sticky
+    ? status([1, 0xfe], [5, keyId()], [7, magId()], [18, 0xff]) : status([1, 0xfe], [18, 0xff]);
+  const keyReceipt = () => status([1, keyId()], [3, magId()], [14, 0xff]);
+
+  // Factory key_t (j2w68FactoryKeyRecord in tools/j2w68_protocol.ts).
+  const dksPartners = { 17: [2, 2], 32: [1, 2], 31: [2, 3], 33: [2, 1], 58: [4, 13], 73: [3, 13], 72: [4, 14], 74: [4, 12] };
+  function factoryRecord(row, col) {
+    const record = new Uint8Array(64);
+    const [dksRow, dksCol] = dksPartners[row * 15 + col] ?? [row, col];
+    record[2] = 1; record[4] = 0xff; record[9] = row + 1; record[10] = col; record[23] = 1; record[24] = 30;
+    record[53] = dksRow + 1; record[54] = dksCol; record[62] = 20;
+    return record;
+  }
+  function allocateWords(page, o) {
+    const view = new DataView(page.buffer);
+    // claude-w-limits: 0x20003568, …590, …5a8, …5c0, …5d8, …5f0 (not uniformly spaced).
+    [0, 0x28, 0x40, 0x58, 0x70, 0x88].forEach((gap, i) => view.setUint32(o + 28 + 4 * i, wordCursor + gap, true));
+    wordCursor = wordCursor + 0xa0 > 0x2000ff00 ? 0x20003568 : wordCursor + 0xa0;
+  }
+
+  function macroModel(logical) {
+    const layer = dev()[2];
+    const page = pages[programmingSelectors[layer]];
+    if (logical[1] === 0x03 && logical[2] === 0x01 && logical[8] === 1) {
+      pendingMacro = { layer, row: logical[6], col: logical[7], count: le16(logical, 9), isRoll: logical[11],
+        isCombo: logical[12], rollDelay: le16(logical, 13), allStep: le16(logical, 4), steps: [] };
+      return [];
+    }
+    if (logical[1] === 0x04 && logical[2] === 0x01) {
+      const macro = pendingMacro;
+      if (!macro || macro.layer !== layer || le16(logical, 3) !== macro.count || le16(logical, 5) !== macro.steps.length ||
+          logical[8] !== macro.col || logical[9] !== macro.row || le16(logical, 10) !== macro.count) {
+        throw new Error(`Fake SU68: unexpected KEY_SEQ pack ${toHex(logical)}`);
+      }
+      macro.steps.push({ interval: le16(logical, 12), col: logical[17], row: logical[18], down: logical[19] === 1 });
+      if (macro.steps.length < macro.count) return [];
+      const index = macro.row * 15 + macro.col;
+      const o = recordOffset(index);
+      page[o] = 1;
+      page.set([macro.count & 0xff, macro.count >> 8, macro.isRoll, macro.isCombo, macro.rollDelay & 0xff, macro.rollDelay >> 8], o + 20);
+      allocateWords(page, o);
+      new DataView(page.buffer).setUint32(4, macro.allStep, true);
+      steps[layer].set(index, macro.steps);
+      dirty[layer] = true;
+      pendingMacro = null;
+      return [keyReceipt()];
+    }
+    if (logical[1] === 0x03 && logical[2] === 0x02) {
+      const index = logical[6] * 15 + logical[7];
+      const o = recordOffset(index);
+      const record = factoryRecord(logical[6], logical[7]);
+      record.set(page.subarray(o + 28, o + 52), 28); // the six words stay
+      page.set(record, o);
+      new DataView(page.buffer).setUint32(4, le16(logical, 4), true);
+      if (steps[layer].delete(index)) dirty[layer] = true;
+      return [keyReceipt()];
+    }
+    return undefined;
+  }
 
   // The measured effects, enough for the generic transaction. KEY frames are
   // left to the test (`onWrite`) because their page effects are fixture data.
   function model(logical) {
     const command = logical[1];
+    const macro = macroModel(logical);
+    if (macro !== undefined) return macro;
+    if (command === 0x0d) {
+      // CBK: trigger (1) or command (2) pairs as sent; reset (3) to 01 00 ff×20.
+      const o = 22 * logical[3];
+      if (logical[2] === 0x03) { pages[0x0d].set([1, 0], o); pages[0x0d].fill(0xff, o + 2, o + 22); }
+      else if (logical[2] === 0x01 || logical[2] === 0x02) {
+        pages[0x0d][o] = logical[4];
+        pages[0x0d].set(logical.subarray(5, 15), o + (logical[2] === 0x01 ? 2 : 12));
+      } else throw new Error(`Fake SU68 has no model for ${toHex(logical)}`);
+      return [saveEnd(true)];
+    }
     if (command === 0x31 && logical[2] === 0x01) {
       const bank = pages[0x19 + logical[3]];
       const offset = (logical[4] * 15 + logical[5]) * 14;
@@ -156,12 +316,14 @@ export function createFakeSu68(init = {}, options = {}) {
     if (command >= 0xc9 && command <= 0xcb) { bankTokens[logical[2]] = token; return [saveEnd()]; }
     if ([0xc1, 0xc2, 0xc8].includes(command)) {
       new DataView(pages[programmingSelectors[logical[2]]].buffer).setUint32(0, token, true);
+      // The saved layer's steps are what the sequence page reports from now on.
+      if (logical[2] === [0xc1, 0xc2, 0xc8].indexOf(command)) dirty[logical[2]] = false;
       return [saveEnd()];
     }
     if (command === 0xc5) { new DataView(pages[0x08].buffer).setUint32(0, token, true); return [saveEnd()]; }
     throw new Error(`Fake SU68 has no model for ${toHex(logical)}`);
   }
 
-  const api = { pages, bankTokens, log, status, saveEnd, device, emit: frame => emit(bytesOf(frame)) };
+  const api = { pages, bankTokens, log, status, saveEnd, keyReceipt, steps, dirty, device, emit: frame => emit(bytesOf(frame)) };
   return api;
 }

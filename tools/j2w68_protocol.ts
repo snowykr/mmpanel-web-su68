@@ -236,6 +236,24 @@ export function requireJ2w68KeyPosition(row: number, col: number) {
   }
 }
 
+// The seven matrix positions the stock layout leaves unbound (zero-based row,
+// column); the operator's calibration left exactly these records empty on page
+// 0x18 (claude-cal-after-20261123t051826z). The other 68 are stock-labelled keys.
+const unboundPositions = new Set(['2,12', '3,11', '4,3', '4,4', '4,6', '4,7', '4,8']);
+// Fn (zero-based row 4, column 10). Every Fn release makes the firmware save
+// DEV and lighting on its own, so Fn is never used as a macro or Combo key.
+export const J2W68_FN_POSITION = { row: 4, col: 10 } as const;
+
+export function isJ2w68StockKey(row: number, col: number) {
+  return Number.isInteger(row) && row >= 0 && row < J2W68_ROWS && Number.isInteger(col) && col >= 0 && col < J2W68_COLUMNS &&
+    !unboundPositions.has(`${row},${col}`);
+}
+
+// A stock-labelled key other than Fn: the keys macro steps and Combo slots may use.
+export function isJ2w68MacroOrComboKey(row: number, col: number) {
+  return isJ2w68StockKey(row, col) && !(row === J2W68_FN_POSITION.row && col === J2W68_FN_POSITION.col);
+}
+
 // ---------------------------------------------------------------------------
 // Programming pages 0x02 / 0x04 / 0x13: full_key_prog_t.
 
@@ -258,6 +276,19 @@ export const J2W68_KEY_FIELD = {
 // macro step arrays, saved and reloaded as plain bytes; never compare them.
 export const J2W68_MACRO_WORD_COUNT = 6;
 export const J2W68_MACRO_WORD_BYTES = J2W68_MACRO_WORD_COUNT * 4;
+// Every word a macro write produced on firmware 1.5.7 lay in this range
+// (claude-f-macro, claude-j-macro2, claude-phys-stale, claude-w-limits). Their
+// spacing follows the array sizes but is not uniform, so only the range is required.
+export const J2W68_MACRO_WORD_MIN = 0x20000000;
+export const J2W68_MACRO_WORD_MAX = 0x2000ffff;
+
+// Sequence pages KEY_M1/M2/M3_SEQ_INIT, by Programming layer index.
+export const J2W68_SEQUENCE_SELECTORS = [0x03, 0x05, 0x14] as const;
+export const J2W68_SEQUENCE_BYTES_PER_STEP = 7;
+// The vendor interval box (按键前摇, delay before the key) limits a step interval to 0–6000 ms.
+export const J2W68_MACRO_INTERVAL_MAX = 6000;
+// Measured macro sizes: 2, 4, 6 and 16 steps (claude-w-limits-20261123t053348z).
+export const J2W68_MACRO_MAX_STEPS = 16;
 
 export function j2w68KeyRecordOffset(row: number, col: number) {
   requireJ2w68KeyPosition(row, col);

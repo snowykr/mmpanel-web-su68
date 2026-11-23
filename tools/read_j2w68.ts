@@ -125,6 +125,52 @@ async function readPage(
   return { selector, fragments: total, bytes: Uint8Array.from(body), candidateFullBytes };
 }
 
+// One read of a sequence page (0x03/0x05/0x14). Its length depends on the
+// layer's step total, so any consistent shape is accepted: every fragment
+// advertises the length of the final one, nonfinal fragments carry 12 bytes.
+// The content is returned raw: in the session that wrote or saved a macro a
+// read can return the previous transfer buffer, and before a save it never
+// returns the RAM steps (claude-f-macro, claude-w-limits-*). The caller's
+// transport must drop unsolicited status frames, which arrive before and even
+// between the fragments of these replies. The first fragment can take ~1.7 s.
+export async function readJ2w68SequencePage(transport: J2w68Transport, selector: number, options: PageReadOptions) {
+  const { signal, trace, randomTail } = options;
+  const deadline = readDeadline(signal);
+  const request = encodeJ2w68PageRead(selector);
+  trace?.('tx', request.data);
+  await transport.send(request.reportId, request.data, deadline, true);
+  let total = 0;
+  let advertised = 0;
+  let bytes = new Uint8Array(0);
+  for (let index = 1; index <= Math.max(total, 1); index++) {
+    deadline.throwIfAborted();
+    const frame = await transport.receive(deadline);
+    deadline.throwIfAborted();
+    trace?.('rx', new Uint8Array(frame.data.buffer, frame.data.byteOffset, frame.data.byteLength));
+    const logical = decodeJ2w68Input(frame.reportId, frame.data);
+    if (logical[0] !== 0x08 || logical[1] !== 0 || logical[2] !== selector) {
+      throw new RangeError(`Unexpected reply to sequence page 0x${selector.toString(16)}`);
+    }
+    const receivedTotal = logical[3] | (logical[4] << 8);
+    const receivedIndex = logical[5] | (logical[6] << 8);
+    if (index === 1) {
+      total = receivedTotal;
+      advertised = logical[7];
+      if (total < 1 || advertised < 1 || advertised > candidateFragmentBytes) throw new RangeError('Invalid sequence page shape');
+      bytes = new Uint8Array((total - 1) * candidateFragmentBytes + advertised);
+    } else if (receivedTotal !== total || logical[7] !== advertised) {
+      throw new RangeError(`Inconsistent sequence page fragment ${receivedIndex}/${receivedTotal}`);
+    }
+    if (receivedIndex !== index) throw new RangeError(`Unexpected sequence fragment ${receivedIndex}/${total}`);
+    const retained = index === total ? advertised : candidateFragmentBytes;
+    bytes.set(logical.subarray(8, 8 + retained), (index - 1) * candidateFragmentBytes);
+    const hand = encodeJ2w68Hand(randomTail());
+    await transport.send(hand.reportId, hand.data, deadline, index < total);
+    deadline.throwIfAborted();
+  }
+  return { selector, fragments: total, advertised, bytes };
+}
+
 // This order avoided the observed descriptor echo on firmware 1.5.7 with
 // one open WebHID handle. Count and length alone do not prove content.
 export async function readJ2w68Layer1Macro(transport: J2w68Transport, options: PageReadOptions) {
