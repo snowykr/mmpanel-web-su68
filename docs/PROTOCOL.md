@@ -176,6 +176,8 @@ On `snowin`, with MMPanel closed, the native harness staged each fixture while t
 | `claude-phys4-20261123t073518z` | `e8012daa7e728715` | [MixTop and MixEnter physical effect](#mixtop-and-mixenter-field-map-and-physical-effect) on E |
 | `claude-phys5-20261123t085808z` | `2bf19c1a4ea0d8bf` | MixEnter [AREA and LAZER](#mixtop-and-mixenter-field-map-and-physical-effect) on E; [Fn-release save of MB](#a-fn-release-saves-dev-and-lighting) |
 | `claude-phys6-20261123t105212z` | `d3a57f0d5f1e05ec` | [Coded light-touch passes over all magnetic coordinates](#magnetic-thresholds-and-physical-coordinates) after calibration |
+| `claude-phys7-20261124t134449z` | `be1ef5c5827562fc` | [Key modes 5–7 through set frames](#key-modes-5-and-above-through-set-frames-are-inert) on layer 1: stored, inert |
+| `claude-phys8-20261124t135111z` | `7d7d236d97c1cc6b` | [Stock SNAP on layer 3](#snap-is-last-input-priority-socd-on-ad): last-input priority on A/D |
 
 ### Macro toggle playback
 
@@ -1527,7 +1529,7 @@ The operator then repeated both overlap orders on confirmed Programming-3 fixtur
 | WASD DKS | `A → A+D → A → ∅ → D → ∅` | `D → A+D → D → ∅ → A → ∅` | `su68-overlap-key-wasd-observed-20261122T173212420Z`, `c18066d04d7be393` |
 | SNAP | `A → D → A → ∅` | `D → A → D → ∅` | `su68-overlap-key-snap-observed-20261122T173534483Z`, `6a245e6c9d0391a9` |
 
-WASD DKS emitted the previously released key for 19.749 ms or 19.625 ms after release of the last held key. SNAP sampled only the last-pressed key while both were down, then returned to the other still-held key. The Off capture has a separate Down arrow press and release at frames 23/25, after both planned sequences; SNAP contains no arrow usages. These are two physical A/D sequences per mode on this fixture, not W/S playback, all release orders, a configured SOCD pair editor, or retention after reconnect.
+WASD DKS emitted the previously released key for 19.749 ms or 19.625 ms after release of the last held key. SNAP sampled only the last-pressed key while both were down, then returned to the other still-held key. The Off capture has a separate Down arrow press and release at frames 23/25, after both planned sequences; SNAP contains no arrow usages. These are two physical A/D sequences per mode on this fixture, not W/S playback, all release orders, a configured SOCD pair editor, or retention after reconnect. A [2026-11-24 trial](#snap-is-last-input-priority-socd-on-ad) repeated SNAP and resolved it as last-input priority, including the release side.
 
 #### Physical W/S overlap in WASD DKS
 
@@ -1551,6 +1553,31 @@ The only settings OUTs were Programming 3 at 4911, WASD at 9817, Off at 16363, a
 After verifying the entire SNAP scene, the operator held W and S in both orders, releasing the second key first. Frames 4911/4913/4915/4917 recorded `W → W+S → W → ∅`; 4919/4921/4923/4925 recorded `S → W+S → S → ∅`. There were no retrigger pulses between the last releases and the inverse, nor any `MI_03` interrupt packets. Thus W/S remained ordinary overlap in this A/D SNAP scene, unlike the measured WASD DKS behavior. Off at 6539 and returning to Programming 1 at 11447 were the only settings reports in the second capture. Final reads at 11449/11457/13061/14665/16269/16345 restored the original `DEV_INIT`, all three Programming pages, and both lighting pages byte-for-byte.
 
 At 1280 × 720, rebuilt Studio accepted the `c9` status in a mock-HID replay of these full SNAP and Off images. The visible **SNAP** button sent exactly one `08 03 0b`, reported confirmation after the final `0x13` read, and closed the handle. The real SU68 trial above used the native Windows probe, not the browser replay.
+
+#### SNAP is last-input-priority SOCD on A/D
+
+SNAP is the control stock MMPanel 5.4.1.0 labels **SOCD**. A second native trial (operator approved, 2026-11-24, RAM only) measured it as a last-input-priority SOCD rule on A and D. `claude-phys8-20261124t135111z` (SHA-256 prefix `7d7d236d97c1cc6b`) selected layer 3 (`08 02` with byte 4 = 2, no reply), sent `08 03 0b` with bytes 4–5 = 0 (that page's `all_step` was 0), got `00 c8 … ff` after 1 ms, and read page `0x13`: only `[1992]` and `[2120]` changed, `00` → `05`. The operator then overlapped A and D in both orders, releasing the second key last:
+
+| Physical order | Keyboard report |
+| --- | --- |
+| A↓, D↓, D↑, A↑ | `A → D → A → ∅`: D's press releases A in the same report (only D is sent); D's release re-presses A in the same report |
+| D↓, A↓, A↑, D↑ | `D → A → D → ∅`: the mirror image |
+
+Neither key was dropped or delayed, and A+D never appeared. This repeats the [earlier A/D trial](#physical-ad-overlap) and adds the release side: the key still held is restored when the newer key goes up. `08 03 0a` (`00 c8` after 4 ms), layer 1 and a restart left the native state identical to the reference.
+
+The SU68's SOCD is therefore this fixed A/D rule on layer 3 (Studio **SNAP**). No configurable pair, neutral (cancel) mode, tap-hold or OKS has been found: set frames with modes ≥ 5 are inert ([below](#key-modes-5-and-above-through-set-frames-are-inert)), the 64-byte record has no pair field, the readable sibling firmware with that record size has none ([sibling key processing](FIRMWARE_STATIC_ANALYSIS.md#sibling-key-processing-analogy-only-not-su68-evidence)), and the SU68 application MCU image is encrypted. W/S stay ordinary in SNAP ([above](#physical-ws-overlap-in-ad-snap)).
+
+#### Key modes 5 and above through set frames are inert
+
+`claude-phys7-20261124t134449z` (SHA-256 prefix `be1ef5c5827562fc`, operator approved, layer 1, RAM only) tested the [sibling candidates](FIRMWARE_STATIC_ANALYSIS.md#candidate-su68-frames-predictions-by-analogy) #1–#3 and #6 with single set frames (`08 03 01 00 00 00 <row> <col> <mode> …`, layer-1 `all_step` 0). None of the set frames with mode ≥ 5 got a reply within 600 ms (as in the JW75/A68 handler); each reset got `00 c1 … ff`.
+
+| Frames | Page `0x02` change | Physical result |
+| --- | --- | --- |
+| Mode 5 on ← `(4,12)`, → `(4,14)`, A `(2,1)`, D `(2,3)` | `[4616]`, `[4744]`, `[1992]`, `[2120]` → `05`, nothing else | Overlapping ←/→ and A/D reported **both** keys: no last-input priority, every key typed normally |
+| Mode 6 on A with bytes 10–11 = `03 03` | `[1992]` → `06` only; S `[2056..]` unchanged, so nothing spilled past the 64-byte record (JW75/A68 layout, not the 68-byte QC layout) | A, S, A+S and A+D reported normally: no neutral cancel, and A was not dead |
+| Mode 7 on Q `(1,1)` | `[1032]` → `07` only | Q typed normally |
+
+Single resets returned each record to its default; after a restart the native state was identical to the reference. On layer 1, records with mode ≥ 5 are therefore stored but act as ordinary keys. Two predictions from the sibling JW75 code did not hold: the A/D mode-5 bytes alone did not give SNAP on layer 1, and modes 6/7 did not silence the key. Whether the SU68's SNAP needs state that only `08 03 0b` sets, or acts only on layer 3, was not separated; Studio sends SNAP only through that selector.
 
 ### Combo page baseline
 

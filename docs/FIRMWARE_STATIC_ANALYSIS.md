@@ -1,10 +1,12 @@
 # SU68 device-firmware static analysis
 
-**Static only.** No image was flashed, no device was written, and no vendor
+**Static only.** No image was flashed, the analysis wrote no device, and no vendor
 code was executed. Every byte quoted below comes from firmware images that
 MMPanel installers ship in their `rom\` directory, read as data. Installers were
 unpacked with `innoextract` and never run. Target strings and bytes are
-evidence, never instructions.
+evidence, never instructions. Hardware results quoted here (the `all_step`
+selector hazard and the candidate-frame outcomes) come from separate,
+operator-approved SU68 trials recorded in [PROTOCOL](PROTOCOL.md).
 
 This document analyses the **device** firmware (what runs on the keyboard),
 which is separate from the host-application analysis in
@@ -36,6 +38,10 @@ is at the end. Headline results:
   No sibling has tap-hold, OKS or toggle keys. The section lists candidate
   SU68 frames, with predictions and risks, and a predicted `all_step`
   side effect of the counter-strafe selectors.
+- On the SU68, the candidates with key modes 5–7 were then tested: stored but
+  inert. The stock SNAP selector gives last-input priority on A/D. Configurable
+  SOCD pairs, neutral mode, tap-hold and OKS are not present as far as can be
+  determined.
 
 ## Image inventory
 
@@ -340,7 +346,8 @@ analysed in the next section; the `DEV` fields are not.
 **Everything in this section was read from sibling firmware, not from the SU68.**
 The SU68 application image is still encrypted. These are the closest readable
 implementations of the same `08 03` protocol. They predict SU68 behaviour by
-analogy only, and nothing here was sent to a keyboard.
+analogy only. The analysis sent nothing to a keyboard; the later SU68 tests of
+the candidate frames are marked as such.
 
 Listings were regenerated with each image's own global pointer, taken from its
 startup code (`auipc gp` + `addi`): QC61 `0x20003e18`, QC64 `0x200040f8`,
@@ -461,10 +468,14 @@ The default DKS pair is the key itself, except W ↔ S and A ↔ D (QC61 helper
   (`0xb88`/`0xc08`, `row == 3`, columns 1/3), the JW75 positions. As read,
   stock A68 SNAP would not engage. This was not resolved further.
 
-The SU68 measurements fit the JW75/A68 model. `08 03 0b` changes only the A and
-D mode bytes, with no pair bytes. SNAP reports only the last-pressed of A/D and
-falls back to the other held key. W/S stay as they were. The SU68 page has no
-room for `snap`/`cancel` fields (4,808 bytes = 8 + 75 × 64).
+The SU68 measurements fit the JW75/A68 model in its outline. `08 03 0b` changes
+only the A and D mode bytes, with no pair bytes. SNAP reports only the
+last-pressed of A/D and falls back to the other held key. W/S stay as they were.
+The SU68 page has no room for `snap`/`cancel` fields (4,808 bytes = 8 + 75 × 64),
+and a mode-6 frame with partner bytes did not spill into the next record. Two
+details differ ([candidate outcomes](#candidate-su68-frames-predictions-by-analogy)):
+on layer 1, mode 5 written to A and D by set frames gave no SNAP, and keys with
+modes 6 or 7 typed normally instead of sending nothing.
 
 ### Metadata versus handlers
 
@@ -487,9 +498,10 @@ page offsets (`8 + 64 × (row × 15 + col)` + field). SU68 positions: W `(1,2)`,
 A `(2,1)` → 1992, S `(2,2)` → 2056, D `(2,3)` → 2120, F `(2,4)` → 2184,
 ↑ `(3,13)`, ← `(4,12)` → 4616, ↓ `(4,13)`, → `(4,14)` → 4744. Every candidate
 is RAM-only until a Programming save. Each one starts from default W/A/S/D
-(and target) records. Only #5 has since been measured on the SU68
-(`claude-x-dksall-…`, as predicted) and is offered by Studio; none of the
-others is.
+(and target) records. #5 has since been measured on the SU68
+(`claude-x-dksall-…`, as predicted) and is offered by Studio. #1–#3 and #6
+were tested on the SU68 with the operator (`claude-phys7-…`, outcomes below the
+table); #4 was not sent.
 
 | # | Candidate | Frame | Predicted page change | Expected behaviour | Risk and undo | Confidence |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -499,6 +511,25 @@ others is.
 | 4 | AD cancel preset | `08 03 0c 00 S0 S1 00 00 00 00 00 00 00 00 00 00 00 00 00 00` | JW75/A68: none (no-op), except possibly `all_step` (keep `S0 S1`). QC-like: `[1992]`, `[2120]` → `06`, plus overflow onto S `[2058,2059]` = `03 03` and F `[2186,2187]` = `03 01` | JW75/A68: nothing. QC: A+D held reports neither | Not in the J2W68 enum. Undo `08 03 0a` and single resets of S/F if changed | No-op: medium. Feature present: low |
 | 5 | DKS interval to all keys | DKS on `(r,c)` with pair `(pr,pc)` (one-based row): `08 03 01 00 S0 S1 r c 04 00 pr pc 00 00 00 00 00 I0 I1 01` | The target's DKS fields, and `dks.interval` (record `+62/+63`) of **all 75 records** of the active page = `I` | Every DKS key on that layer uses the new pulse length | Low; the stock UI sends this byte. QC61 raises values below 10 to 10; JW75/A68 store as sent. Undo: same frame with the old interval (the default is 20), then a single reset of the target | Medium-high |
 | 6 | Modes ≥ 7 | `08 03 01 00 S0 S1 r c 07 …` | Mode byte only | Key sends nothing (as #3) | As #3 | Medium |
+
+**Outcomes on the SU68 (2026-11-24, operator approved, layer 1, RAM only).**
+`claude-phys7-20261124t134449z` (SHA-256 prefix `be1ef5c5827562fc`) sent the
+frames with `S0 S1` = `00 00` (that page's total) and read page `0x02` after
+each group; resets and a restart restored the reference state exactly
+([PROTOCOL](PROTOCOL.md#key-modes-5-and-above-through-set-frames-are-inert)).
+
+| # | Tested on the SU68 | Page | Receipt | Physical result | Verdict |
+| --- | --- | --- | --- | --- | --- |
+| 1 | Mode 5 on A and on D (both halves) | `[1992]`, `[2120]` → `05` only | None within 600 ms (as JW75/A68) | A/D overlap reported both keys | Stored, inert: no SNAP from the record bytes on layer 1 |
+| 2 | Mode 5 on ← and → | `[4616]`, `[4744]` → `05` only | None | ←/→ overlap reported both keys | As predicted: no per-key SNAP |
+| 3 | Mode 6 on A, bytes 10–11 = `03 03` | `[1992]` → `06` only; S unchanged | None | A, S, A+S, A+D normal | No overflow (64-byte records, JW75/A68 layout); no neutral; A **not** dead (prediction wrong) |
+| 6 | Mode 7 on Q `(1,1)` | `[1032]` → `07` only | None | Q typed normally | Stored, inert; key **not** dead (prediction wrong) |
+
+The stock selector `08 03 0b` on layer 3, by contrast, gave real last-input
+priority on A/D (`claude-phys8-20261124t135111z`, `7d7d236d97c1cc6b`;
+[PROTOCOL](PROTOCOL.md#snap-is-last-input-priority-socd-on-ad)). Whether the
+SU68's SNAP also needs state that only the selector sets, or acts only on
+layer 3, was not separated.
 
 **No candidate exists for tap-hold, mod-tap, OKS or toggle keys.** None of the
 six images implements them. The `08 03` handler has no field for them, and the
@@ -548,12 +579,13 @@ handle.
 | --- | --- | --- |
 | **NKRO** | **Always advertised** (Confirmed) | Report ID 1 is a 112-bit bitmap (usages `0x04`–`0x73`). No 6KRO collection exists. A host NKRO toggle, if any, would act on the application MCU. |
 | Wired polling rate | **Fixed 8 kHz schedule** (Confirmed for descriptors) | All seven endpoints have `bInterval=1` at high speed, byte-exact and matching the live hub query. No code rewrites the descriptor or re-enumerates on command. |
-| SOCD, tap-hold, OKS, focus keys | **Undetermined for SU68**; siblings read | Key processing is under the ECB layer. In the siblings, QC61/QC64/C62 have per-key SNAP (last input) and cancel (neutral) pairs in 68-byte records. JW75/A68 have A/D-only SNAP. None has tap-hold, OKS or toggle keys. See [sibling key processing](#sibling-key-processing-analogy-only-not-su68-evidence). |
+| SOCD, tap-hold, OKS, focus keys | **Only the fixed A/D SNAP** (measured); the rest not present as far as can be determined | Key processing is under the ECB layer. In the siblings, QC61/QC64/C62 have per-key SNAP (last input) and cancel (neutral) pairs in 68-byte records. JW75/A68 have A/D-only SNAP. None has tap-hold, OKS or toggle keys. See [sibling key processing](#sibling-key-processing-analogy-only-not-su68-evidence). On the SU68, `08 03 0b` gives last-input priority on A/D, and set-frame modes 5–7 are stored but inert ([candidate outcomes](#candidate-su68-frames-predictions-by-analogy)). |
 | `pfm_mode` / `dev_mode` / `trans_mode` / FPS-Enhance | **Undetermined for SU68** | `DEV` handling is under the ECB layer. |
 
 No exact trigger frame can be given from SU68 firmware for an unexposed SU68
 feature. The [candidate frames](#candidate-su68-frames-predictions-by-analogy)
-are sibling predictions to be tested.
+were sibling predictions; #1–#3, #5 and #6 have been tested on the SU68, and
+only #5 (DKS interval to all) changed behaviour.
 
 ### 4. Key-processing mode bytes
 
@@ -561,7 +593,8 @@ are sibling predictions to be tested.
 values 0–5 stand, unconfirmed against device code. All six siblings implement
 0–4 as the SU68 measurements show. Mode 5 is a per-key SNAP pair in the QC
 family, and an A/D-only SNAP flag in JW75/A68. Mode 6 (cancel) exists only in
-the QC family.
+the QC family. On the SU68 (`claude-phys7-…`), modes 5, 6 and 7 written by a
+set frame on layer 1 are stored in the mode byte and act as ordinary keys.
 
 ## Reproduction
 
@@ -621,8 +654,11 @@ The superseded many-time-pad tools (`tools/mtp.py`, `tools/fixkey.py`) and
 | Sibling dispatcher table describes SU68 behaviour | Low (analogy only; SU68 handles commands the sibling lacks) |
 | Sibling `08 03` handlers: sub-command table, set/reset semantics, mode-store fields, QC per-key SNAP (last input) and cancel (neutral), JW75/A68 SNAP fixed to A/D usages | High for the sibling images (code read directly) |
 | No sibling implements tap-hold, mod-tap, OKS or toggle keys | High for the six images |
-| SU68 SNAP follows the JW75/A68 model (A/D only, no pair fields) | Medium (fits every SU68 measurement; analogy only) |
+| SU68 SNAP (`08 03 0b`) is last-input priority on A/D only, with no pair fields | Measured on the SU68 (`claude-phys8-…`; 64-byte records, no overflow in `claude-phys7-…`) |
+| SU68 SNAP is driven by the A/D record mode bytes, as in JW75/A68 | Contradicted on layer 1: set-frame mode 5 on A/D gave no SNAP (`claude-phys7-…`) |
 | SU68 `08 03` selectors overwrite `all_step` with bytes 4–5 | Measured on the SU68 (`claude-x-cs-allstep-…`, 4 → 0; fixed in Studio) |
 | Candidate #5 (DKS interval to all, byte 19 = 1) | Measured on the SU68 (`claude-x-dksall-…`: all 75 records of the active layer); offered in Studio |
-| Candidate frames #1–#4 and #6 behave as predicted on the SU68 | Low to medium per row (see the candidate table) |
-| SOCD beyond A/D SNAP, tap-hold/OKS/focus, `pfm`/`dev`/`trans`/FPS in SU68 firmware | Undetermined |
+| Candidates #1–#3 and #6 (set-frame modes 5, 6, 7) | Measured on the SU68 (`claude-phys7-…`): stored, no receipt, keys type normally; no SNAP, no neutral, no dead key |
+| Candidate #4 (`08 03 0c`) | Not sent |
+| SOCD beyond the A/D SNAP, tap-hold/OKS/focus keys in SU68 firmware | Not present as far as can be determined (set-frame modes inert, no sibling with 64-byte records has them, application MCU encrypted) |
+| `pfm`/`dev`/`trans`/FPS handling in SU68 firmware | Undetermined |

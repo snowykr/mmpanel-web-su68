@@ -296,6 +296,7 @@ function ProgrammingPanel({ busy, scene, onReadScene, onWrite, onWriteCounterStr
         <button className="quiet" type="button" disabled={strafeBlocked} onClick={() => onWriteCounterStrafe('snap')}>SNAP</button>
         <span className="muted">(selects Programming layer 3 with a verified DEV write when another layer is active, then sends one mode frame verified against the exact expected page 0x13; saved with Programming layer 3)</span>
       </div>
+      <p className="muted">SNAP is what stock MMPanel calls "SOCD": last-input priority on A and D only, physically measured on the real keyboard (with A held, pressing D releases A; releasing D presses A again; the same in the other order). W/S and other keys are unaffected, and the pair is fixed: no configurable SOCD pair, neutral/cancel mode, Tap Hold or OKS has been found in the SU68 firmware.</p>
     </Section>
   );
 }
