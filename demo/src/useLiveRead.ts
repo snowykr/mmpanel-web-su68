@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { startTransition, useEffect, useMemo, useRef, useState } from 'react';
 import {
   activateOwnedSu68MagneticBank, applyOwnedSu68Edit, applyOwnedSu68MagneticBatch, resetOwnedSu68MagneticRecord, readOwnedSu68Info,
   readOwnedSu68Layer1Macro, readOwnedSu68Page, readOwnedSu68PageCrcs, readOwnedSu68Scene, readOwnedSu68Session,
@@ -19,6 +19,7 @@ import { buildDeviceBackup, deviceBackupKeys, missingBackupImages } from './devi
 import type { RestorePlan } from './restorePlan';
 import type { J2w68CounterStrafeMode, J2w68RebootDevField } from '../../tools/j2w68_frames';
 import type { J2w68Bank } from '../../tools/read_j2w68';
+import { createTraceBuffer, type TraceBuffer } from './traceBuffer';
 
 export { ramOnlyNote };
 const traceLimit = 120;
@@ -84,14 +85,20 @@ export function useLiveRead() {
     liveRef.current = update(liveRef.current);
     setLiveState(liveRef.current);
   }
+  // The transcript is buffered and shown at most four times a second as a
+  // transition, so no HID frame waits for a render (traceBuffer.ts).
+  const traceBuffer = useRef<TraceBuffer | null>(null);
+  traceBuffer.current ??= createTraceBuffer(lines => {
+    if (mounted.current) startTransition(() => setTrace(old => [...old, ...lines].slice(-traceLimit)));
+  }, { limit: traceLimit });
   function record(direction: 'tx' | 'rx', wire: Uint8Array) {
-    const line = `${direction === 'tx' ? '→' : '←'} ${hex(wire)}`;
-    if (mounted.current) setTrace(lines => [...lines.slice(-(traceLimit - 1)), line]);
+    if (mounted.current) traceBuffer.current!.push(`${direction === 'tx' ? '→' : '←'} ${hex(wire)}`);
   }
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      traceBuffer.current?.clear();
       active.current?.abort(new DOMException('Studio closed', 'AbortError'));
     };
   }, []);
@@ -166,6 +173,7 @@ export function useLiveRead() {
     setPageCrcs(null);
     setPage(null);
     setWriteNote(null);
+    traceBuffer.current!.clear();
     setTrace([]);
     setError(null);
     setStatus('idle');

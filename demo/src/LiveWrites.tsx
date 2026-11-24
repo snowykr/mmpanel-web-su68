@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { memo, useCallback, useMemo, useState, type ReactNode } from 'react';
 import { su68Labels, su68Matrix } from './su68Matrix';
 import { Su68Board } from './Su68Board';
 import {
@@ -311,6 +311,10 @@ const macroKeyOptions = macroKeys.map((entry, i) => [i, `${entry.label} (row ${e
 const mouseStepButtons: Readonly<Record<number, 1 | 2 | 4>> = { [-1]: 1, [-2]: 2, [-3]: 4 };
 const mouseStepNames: Readonly<Record<number, string>> = { 1: 'Mouse left button', 2: 'Mouse right button', 4: 'Mouse middle button' };
 const stepKeyOptions = [...macroKeyOptions, ...[-1, -2, -3].map(key => [key, `${mouseStepNames[mouseStepButtons[key]]} (mouse step)`] as const)];
+// The step rows share one set of option elements: with 300 rows the editor
+// holds about 21,000 options, which must not be rebuilt on every render.
+const stepKeyOptionElements = stepKeyOptions.map(([option, text]) => <option key={option} value={option}>{text}</option>);
+const stepActionOptionElements = [<option key={1} value={1}>Press</option>, <option key={0} value={0}>Release</option>];
 const keyIndexOf = (row: number, col: number) => macroKeys.findIndex(entry => entry.row === row && entry.column === col);
 const indexA = Math.max(0, keyIndexOf(2, 1));
 const indexT = Math.max(0, keyIndexOf(1, 5));
@@ -348,14 +352,18 @@ function MacroPanel({ busy, scene, macroSteps, onReadScene, onWrite }: LiveWrite
   const isMacro = page ? isJ2w68KeyRecordMacro(page, row, col) : false;
   const entry = active === null ? undefined : macroSteps[`${active}:${row * 15 + col}`];
   const known = entry === 'unconfirmed' ? undefined : entry;
+  const frameSteps = useMemo(() => steps.map(toStep), [steps]);
   const request = active === null ? null : {
-    kind: 'key-macro' as const, layer: active, row, col, ...playbackFlags[playback], rollDelay, steps: steps.map(toStep),
+    kind: 'key-macro' as const, layer: active, row, col, ...playbackFlags[playback], rollDelay, steps: frameSteps,
   };
-  let stepsError = '';
-  try { validateJ2w68MacroSteps(request?.steps ?? steps.map(toStep)); } catch (failure) { stepsError = failure instanceof Error ? failure.message : String(failure); }
+  const stepsError = useMemo(() => {
+    try { validateJ2w68MacroSteps(frameSteps); return ''; } catch (failure) { return failure instanceof Error ? failure.message : String(failure); }
+  }, [frameSteps]);
   const delayValid = valid(rollDelay, 1, J2W68_MACRO_INTERVAL_MAX);
   const target = `${label} (row ${row}, column ${col})`;
-  const update = (i: number, change: Partial<StepDraft>) => setSteps(list => list.map((step, j) => j === i ? { ...step, ...change } : step));
+  // Stable, so the memoized step rows re-render only when their own step changes.
+  const update = useCallback((i: number, change: Partial<StepDraft>) =>
+    setSteps(list => list.map((step, j) => j === i ? { ...step, ...change } : step)), []);
   const addStep = () => setSteps(list => {
     const last = list[list.length - 1];
     return [...list, last ? { key: last.key, down: !last.down, interval: 20 } : { key: indexA, down: true, interval: 0 }];
@@ -363,7 +371,7 @@ function MacroPanel({ busy, scene, macroSteps, onReadScene, onWrite }: LiveWrite
   return (
     <Section title="Macro (active layer)">
       <p className="muted">A keyboard macro on a stock-labelled key (not Fn) of the active Programming layer: one header frame and one step frame per step, planned from the fresh complete page and sent once in order. Only the last step frame is answered. The page readback must equal the prediction exactly (macro mode, step count, playback flags, repeat gap, layer step total) except the six firmware RAM-address words of this key, which must be six 0x2000xxxx words. {macroStepsNote} Set is offered on a default record (stale words are fine), over an existing macro (edit), or over another assignment, whose fields return to their defaults first (a macro over a remap was measured). {ramOnlyNote}</p>
-      <p className="muted">Playback (measured on hardware): play once per press plays the steps once on each press; repeat while held repeats the whole sequence while the key is held, with the repeat gap between runs, and finishes the run in progress after release; press-and-hold chord presses all press steps together on the key press (their delays are ignored), holds them while the key is held and plays the release steps with their delays when it is released. Each step delay is the delay before that step (0–6000 ms). Steps send each key's default code: a remap or macro on a step key is ignored, and a step on the macro's own key types it once (measured, claude-phys3). A step can also press or release a mouse button (stored as step type 1 with the button in the sequence page's mouse array, claude-x-mstep; its physical playback was not observed). Fn is never a step: it has no HID code, and its release makes the keyboard save device settings and lighting. Both playback flags together are stored as sent (claude-x-big; the stock app makes them exclusive in its UI only); their playback was not observed. At most 300 steps per macro, 300 per layer and 300 across the three layers: a 300-step macro was measured (claude-x-big), and nothing larger; the stock app allows {J2W68_MACRO_STOCK_MAX_STEPS} per macro and per layer. Large macros take about a minute: the frames go out one per step (300 steps took about 27 s on the real keyboard), and while this editor holds hundreds of steps each page read is slower in the browser (about 6 s instead of under 1 s with 300 steps), so one 300-step Set took about 62 s and its save with the step check about 25 s (claude-studio-macro300b). Keep the page open until the result appears.</p>
+      <p className="muted">Playback (measured on hardware): play once per press plays the steps once on each press; repeat while held repeats the whole sequence while the key is held, with the repeat gap between runs, and finishes the run in progress after release; press-and-hold chord presses all press steps together on the key press (their delays are ignored), holds them while the key is held and plays the release steps with their delays when it is released. Each step delay is the delay before that step (0–6000 ms). Steps send each key's default code: a remap or macro on a step key is ignored, and a step on the macro's own key types it once (measured, claude-phys3). A step can also press or release a mouse button (stored as step type 1 with the button in the sequence page's mouse array, claude-x-mstep; its physical playback was not observed). Fn is never a step: it has no HID code, and its release makes the keyboard save device settings and lighting. Both playback flags together are stored as sent (claude-x-big; the stock app makes them exclusive in its UI only); their playback was not observed. At most 300 steps per macro, 300 per layer and 300 across the three layers: a 300-step macro was measured (claude-x-big), and nothing larger; the stock app allows {J2W68_MACRO_STOCK_MAX_STEPS} per macro and per layer. Large macros take a while: the frames go out one per step 60 ms apart, so a 300-step Set needs at least 18 s for its frames plus the page reads before and after. Keep the page open until the result appears.</p>
       <div className="button-row">
         <button className="quiet" type="button" disabled={busy} onClick={() => onReadScene(['dev', 'p1', 'p2', 'p3'])}>Read Programming layers</button>
       </div>
@@ -373,9 +381,7 @@ function MacroPanel({ busy, scene, macroSteps, onReadScene, onWrite }: LiveWrite
           : isDefault ? 'default record' : `${modeNames[record!.mode] ?? `mode ${record!.mode}`} assignment (a macro replaces it)`}.${
           isMacro ? known ? ` Steps written in this page session: ${describeSteps(known)}.` : entry === 'unconfirmed'
             ? ' A macro write or clear on this key was not confirmed in this page session; its steps are unknown.' : ' Its steps are not known to this page session.' : ''}`}</p>
-      <div className="step-grid" role="group" aria-label="Macro steps">
-        {steps.map((step, i) => <StepRow key={i} index={i} step={step} onChange={change => update(i, change)} />)}
-      </div>
+      <StepList steps={steps} onChange={update} />
       <div className="button-row">
         <button className="quiet" type="button" disabled={steps.length >= J2W68_MACRO_MAX_STEPS} onClick={addStep}>Add step</button>
         <button className="quiet" type="button" disabled={steps.length <= 1} onClick={() => setSteps(list => list.slice(0, -1))}>Remove last step</button>
@@ -398,14 +404,32 @@ function MacroPanel({ busy, scene, macroSteps, onReadScene, onWrite }: LiveWrite
   );
 }
 
-function StepRow({ index, step, onChange }: { index: number; step: StepDraft; onChange: (change: Partial<StepDraft>) => void }) {
+type StepChange = (index: number, change: Partial<StepDraft>) => void;
+
+// Memoized: the panel re-renders on every status change of a device task, and
+// the list re-renders only when the steps change.
+const StepList = memo(function StepList({ steps, onChange }: { steps: readonly StepDraft[]; onChange: StepChange }) {
+  return (
+    <div className="step-grid" role="group" aria-label="Macro steps">
+      {steps.map((step, i) => <StepRow key={i} index={i} step={step} onChange={onChange} />)}
+    </div>
+  );
+});
+
+// Each row re-renders only when its own step object changes.
+const StepRow = memo(function StepRow({ index, step, onChange }: { index: number; step: StepDraft; onChange: StepChange }) {
+  const n = index + 1;
   return <>
-    <span className="step-index">{index + 1}</span>
-    <SelectField label={`Step ${index + 1} key`} value={step.key} options={stepKeyOptions} onChange={key => onChange({ key })} />
-    <SelectField label={`Step ${index + 1} action`} value={step.down ? 1 : 0} options={[[1, 'Press'], [0, 'Release']]} onChange={value => onChange({ down: value === 1 })} />
-    <NumberField label={`Step ${index + 1} delay before (ms)`} value={step.interval} min={0} max={J2W68_MACRO_INTERVAL_MAX} onChange={interval => onChange({ interval })} />
+    <span className="step-index">{n}</span>
+    <label className="field"><span>Step {n} key</span>
+      <select value={step.key} onChange={event => onChange(index, { key: Number(event.currentTarget.value) })}>{stepKeyOptionElements}</select>
+    </label>
+    <label className="field"><span>Step {n} action</span>
+      <select value={step.down ? 1 : 0} onChange={event => onChange(index, { down: event.currentTarget.value === '1' })}>{stepActionOptionElements}</select>
+    </label>
+    <NumberField label={`Step ${n} delay before (ms)`} value={step.interval} min={0} max={J2W68_MACRO_INTERVAL_MAX} onChange={interval => onChange(index, { interval })} />
   </>;
-}
+});
 
 // ---------------------------------------------------------------------------
 // Combo slots (self-saving)
