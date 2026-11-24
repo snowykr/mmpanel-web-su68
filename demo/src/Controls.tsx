@@ -92,11 +92,9 @@ export function FunctionControls({ id, value, onChange }: { id: string; value: P
     onChange({ ...value, macros: updated });
   }
   return <>
-    <details open><summary>SOCD</summary><div className="detail-body">
-      <Select label="Opposite direction handling" value={socd.mode} onChange={mode => onChange({ ...value, socd: { ...socd, mode } })}><Options values={socdModes} /></Select>
-      {socd.mode !== 'Off' && <div className="two-up">{(['first', 'second'] as const).map((slot, i) => <Select label={`Key ${i + 1}`} key={slot} value={socd[slot]} onChange={key => onChange({ ...value, socd: { ...socd, [slot]: key } })}>
-        {keys.map(key => <option key={key.id} value={key.id} disabled={key.id === socd[slot === 'first' ? 'second' : 'first']}>{key.label}</option>)}
-      </Select>)}</div>}
+    <details open><summary>Counter-strafe (SOCD)</summary><div className="detail-body">
+      <Select label="Counter-strafe mode" value={socdModes.includes(socd.mode) ? socd.mode : 'Off'} onChange={mode => onChange({ ...value, socd: { mode } })}><Options values={socdModes} /></Select>
+      <p className="muted">The SU68's SOCD is fixed to A and D: SNAP (stock MMPanel's "SOCD") gives last-input priority on A/D, physically measured. No configurable key pair or neutral mode has been found in the firmware. This draft is illustrative; the keyboard's counter-strafe mode is set in the live Programming panel.</p>
     </div></details>
     <details><summary>Dynamic keystrokes</summary><div className="detail-body two-up">
       {dksPhases.map(phase => <Select label={phase} key={phase} value={dks[id]?.[phase] ?? ''} onChange={action => onChange({ ...value, dks: { ...dks, [id]: { ...dks[id], [phase]: action } } })}>

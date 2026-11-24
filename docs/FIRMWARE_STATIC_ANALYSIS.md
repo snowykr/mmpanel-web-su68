@@ -543,7 +543,9 @@ does the same: with a 4-step macro on layer 3, a zero selector set `all_step`
 from 4 to 0, and a selector carrying `04 00` kept it
 (`claude-x-cs-allstep-20261123t181817z`, `-allstep2-20261123t181851z`; see
 [PROTOCOL](PROTOCOL.md#selectors-overwrite-all_step)). Studio now sends the
-fresh page's total in bytes 4–5 instead of refusing.
+fresh page's total in bytes 4–5 instead of refusing, verified through Studio on
+the real keyboard with a 2-step layer-3 macro (`claude-studio-cs-dksall-…`:
+`08 03 0b 00 02 00` and `08 03 0a 00 02 00`, `all_step` kept at 2).
 
 **Safety notes.** None of these frames touches firmware, the bootloader,
 calibration or flash. A Programming save commits the result, and a reboot
@@ -656,8 +658,8 @@ The superseded many-time-pad tools (`tools/mtp.py`, `tools/fixkey.py`) and
 | No sibling implements tap-hold, mod-tap, OKS or toggle keys | High for the six images |
 | SU68 SNAP (`08 03 0b`) is last-input priority on A/D only, with no pair fields | Measured on the SU68 (`claude-phys8-…`; 64-byte records, no overflow in `claude-phys7-…`) |
 | SU68 SNAP is driven by the A/D record mode bytes, as in JW75/A68 | Contradicted on layer 1: set-frame mode 5 on A/D gave no SNAP (`claude-phys7-…`) |
-| SU68 `08 03` selectors overwrite `all_step` with bytes 4–5 | Measured on the SU68 (`claude-x-cs-allstep-…`, 4 → 0; fixed in Studio) |
-| Candidate #5 (DKS interval to all, byte 19 = 1) | Measured on the SU68 (`claude-x-dksall-…`: all 75 records of the active layer); offered in Studio |
+| SU68 `08 03` selectors overwrite `all_step` with bytes 4–5 | Measured on the SU68 (`claude-x-cs-allstep-…`, 4 → 0); fixed in Studio and verified there on hardware (`claude-studio-cs-dksall-…`) |
+| Candidate #5 (DKS interval to all, byte 19 = 1) | Measured on the SU68 (`claude-x-dksall-…`: all 75 records of the active layer); offered in Studio and verified there on hardware (`claude-studio-dksall-…`) |
 | Candidates #1–#3 and #6 (set-frame modes 5, 6, 7) | Measured on the SU68 (`claude-phys7-…`): stored, no receipt, keys type normally; no SNAP, no neutral, no dead key |
 | Candidate #4 (`08 03 0c`) | Not sent |
 | SOCD beyond the A/D SNAP, tap-hold/OKS/focus keys in SU68 firmware | Not present as far as can be determined (set-frame modes inert, no sibling with 64-byte records has them, application MCU encrypted) |

@@ -230,7 +230,7 @@ function ProgrammingPanel({ busy, scene, onReadScene, onWrite, onWriteCounterStr
       {dksKind === 'key' && <label className="muted"><input type="checkbox" checked={dksToAll} disabled={blocked}
         onChange={() => setDksToAll(value => !value)} />{' '}
         Apply this interval to all 75 keys of {layerName || 'the active layer'} (stock "apply to all", byte 19 = 1; measured natively: the key gets the DKS
-        assignment and every record of the active layer gets this DKS interval, nothing else changes, claude-x-dksall; in Studio tested on the simulated keyboard only)</label>}
+        assignment and every record of the active layer gets this DKS interval, nothing else changes, claude-x-dksall; verified through Studio on the real keyboard, claude-studio-dksall)</label>}
       <div className="button-row">
         <button className="quiet" type="button" disabled={setBlocked || !valid(dksInterval, 1, 255)}
           onClick={() => key && onWrite(dksKind === 'key'
