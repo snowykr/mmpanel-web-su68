@@ -38,7 +38,7 @@ export function KeymapLayout({ busy, debug, scene, onWriteBatch, layer }: WriteP
       <label className="check">
         <input type="checkbox" checked={rightAlt} disabled={blocked || state?.rightAlt === 'other'}
           onChange={event => page && setChoice({ page, value: event.currentTarget.checked })} />
-        Right Alt as Command{debug ? ' (not measured)' : ''}
+        Right Alt as Command
       </label>
       {shown === 'mac' && rightAlt !== shownRightAlt && (
         <button className="primary small" type="button" disabled={blocked} onClick={() => apply('mac', rightAlt)}>Apply</button>
