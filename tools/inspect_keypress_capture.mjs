@@ -9,7 +9,7 @@
 // Set SU68_BUS and SU68_ADDRESS when the capture started after enumeration and
 // therefore has no device descriptor to identify the keyboard with.
 import { readFileSync } from 'node:fs';
-import { decodeJ2w68Input, decodeJ2w68Output } from './decode_j2w68.ts';
+import { decodeJ2w68Input, decodeJ2w68Output } from '../protocol/decode_j2w68.ts';
 
 const path = process.argv[2];
 const maxDistinct = Number(process.argv[3] ?? 24);

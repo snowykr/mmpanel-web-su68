@@ -3,8 +3,8 @@ import {
   j2w68BankAdvertisedFragmentBytes, j2w68BankFragmentCount, j2w68MagneticRecordBytes,
   decodeJ2w68MacroSteps, echoesJ2w68MacroDescriptor, j2w68MacroSequenceBytesPerStep,
   j2w68AuxiliaryLightingPageProfiles, j2w68ComboPageProfile, j2w68WirelessConfigPageProfile, j2w68ComboPageSelector, j2w68ProgrammingPageProfile, j2w68ProgrammingPageSelectors as programmingPageSelectors, readJ2w68MacroDescriptor,
-} from './decode_j2w68.ts';
-import { modeOffTable, readModeWrite, snapOnTable, wasdDksTable } from './encode_j2w68_remap.ts';
+} from '../protocol/decode_j2w68.ts';
+import { modeOffTable, readModeWrite, snapOnTable, wasdDksTable } from '../protocol/encode_j2w68_remap.ts';
 
 export const maxCaptureBytes = 32 * 1024 * 1024;
 type Bank = 1 | 2 | 3;
