@@ -5,11 +5,7 @@
   "buildCommand": "npm run build",
   "outputDirectory": "web/dist",
   "git": {
-    "deploymentEnabled": {
-      "**": false,
-      "main": true,
-      "develop": true
-    }
+    "deploymentEnabled": false
   },
   "headers": [
     {
