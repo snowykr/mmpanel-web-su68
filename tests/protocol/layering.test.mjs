@@ -7,7 +7,16 @@ import test from 'node:test';
 // itself, and the app reaches device code only through protocol/, never the
 // offline analysis scripts in tools/.
 const root = path.resolve(import.meta.dirname, '..', '..');
-const specifiers = file => [...readFileSync(file, 'utf8').matchAll(/(?:^|\n)\s*(?:import|export)\b[^'"]*?from\s+'([^']+)'/g)].map(m => m[1]);
+// Static `import … from`, `export … from`, side-effect `import '…'` and dynamic
+// `import('…')`, with either quote style.
+const specifiers = file => {
+  const text = readFileSync(file, 'utf8');
+  return [
+    ...text.matchAll(/(?:^|\n)\s*(?:import|export)\b[^'"`;]*?\bfrom\s*(['"])([^'"]+)\1/g),
+    ...text.matchAll(/(?:^|\n)\s*import\s*(['"])([^'"]+)\1/g),
+    ...text.matchAll(/\bimport\s*\(\s*(['"])([^'"]+)\1\s*\)/g),
+  ].map(m => m[2]);
+};
 const sources = dir => readdirSync(dir, { recursive: true, withFileTypes: true })
   .filter(entry => entry.isFile() && /\.tsx?$/.test(entry.name))
   .map(entry => path.join(entry.parentPath, entry.name));
