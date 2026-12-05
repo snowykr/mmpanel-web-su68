@@ -220,7 +220,7 @@ const capabilityRows = [
   ['FPS Enhance, performance mode', 'confirmed reboot actions; Beast and Eye only'],
   ['2.4 GHz AirRate', '1–4; self-saving; no effect on the wired SU68'],
   ['Windows / Mac layout', 'per Programming layer: LWin/LAlt swap, optional Right Alt as Command, reset back'],
-  ['Calibration', 'start (08 30 01) and end (08 30 02) only, each once; the keyboard saves page 0x18 and restarts; the returning keyboard must match this run\'s key minima'],
+  ['Calibration', 'start (08 30 01) and end (08 30 02) only, each once; the keyboard saves page 0x18 and restarts; Studio does not reconnect, and the next Read keyboard is checked against this run\'s key minima (informational)'],
   ['Profiles, backup and restore', 'single-bank profiles with apply to Mx; full-device backup (calibration archived, never restored); planned restore with optional saves'],
   ['Not offered', 'transport modes, Balance and Energy, firmware update, bootloader, factory reset, calibration cancel and reset, MAG_MODEL'],
 ] as const;

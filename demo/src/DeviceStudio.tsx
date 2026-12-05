@@ -123,7 +123,7 @@ export function DeviceStudio() {
             onRunPlan={writes.onRunPlan} sessionMacroSteps={live.sessionMacroSteps} backup={backup} setBackup={setBackup} />}</TabPanel>
       </div>}
       {shownSection === 'calibration' && <Calibration busy={busy} debug={debug} scene={live.scene} firmware={live.fullFirmware}
-        calibration={live.calibration} confirmation={live.calibrationConfirmation} backupFile={live.backupFile}
+        calibration={live.calibration} run={live.calibrationRun} check={live.calibrationCheck} confirmation={live.calibrationConfirmation} backupFile={live.backupFile}
         onStart={live.onStartCalibration} onFinish={live.onFinishCalibration} onReadScene={live.onReadScene} />}
       {shownSection === 'debug' && <Debug status={live.status} snapshot={live.snapshot} scene={live.scene} firmware={live.firmware}
         pageCrcs={live.pageCrcs} page={live.page} trace={live.trace} onReadInfo={live.onReadInfo} onReadPageCrcs={live.onReadPageCrcs}

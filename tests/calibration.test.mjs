@@ -7,12 +7,13 @@ import { j2w68FrameLogical, assertJ2w68SettingsFrameAllowed } from '../tools/j2w
 import * as calibration from '../tools/j2w68_calibration.ts';
 import {
   decodeJ2w68CalibrationInput, decodeJ2w68CalibrationPage, encodeJ2w68CalibrationEnd, encodeJ2w68CalibrationStart,
-  j2w68CalibrationProblems, j2w68CalibrationState, J2W68_CAL_KEYS,
+  j2w68CalibrationCheckText, j2w68CalibrationProblems, j2w68CalibrationState, J2W68_CAL_KEYS, verifyJ2w68CalibrationRun,
 } from '../tools/j2w68_calibration.ts';
-import { J2w68FirmwareError, j2w68CalibrationMismatchProblem, j2w68CalibrationPartialProblem, withJ2w68HidChannel } from '../tools/j2w68_transaction.ts';
+import { J2w68FirmwareError, withJ2w68HidChannel } from '../tools/j2w68_transaction.ts';
 import { calibrateOwnedSu68, isSameLiveDevice, readOwnedSu68Scene, writeOwnedSu68 } from '../demo/src/liveReadSession.ts';
 import {
-  adoptScene, afterCalibration, afterWrite, calibrationConfirmation, calibrationEndUnknownNote, calibrationInterruptedNote, emptyLiveState,
+  adoptScene, afterCalibration, afterWrite, calibrationConfirmation, calibrationEndUnknownNote, calibrationInterruptedNote, calibrationSentNote,
+  emptyLiveState,
 } from '../demo/src/liveState.ts';
 
 const hex = bytes => Buffer.from(bytes).toString('hex');
@@ -31,13 +32,13 @@ function calibratedPage(offset = 0) {
   return page;
 }
 const fast = { rebootDisconnectMs: 5, rebootReconnectMs: 30 };
-const timeouts = { disconnectTimeoutMs: 300, reconnectTimeoutMs: 1000 };
+const timeouts = { disconnectTimeoutMs: 300 };
 function rig(cal = uncalibrated(), options = {}, init = {}) {
   return createFakeSu68({ pages: { 0x01: bases.devInit, 0x18: cal }, ...init }, { ...fast, ...options });
 }
 const until = async (check, ms = 5000) => {
   const end = Date.now() + ms;
-  while (!check()) { if (Date.now() > end) throw new Error('timeout'); await new Promise(r => setTimeout(r, 5)); }
+  while (!(await check())) { if (Date.now() > end) throw new Error('timeout'); await new Promise(r => setTimeout(r, 5)); }
 };
 
 test('the two calibration frames are exactly 08 30 01 and 08 30 02; nothing else of 08 30 or 08 33 is encodable', () => {
@@ -99,9 +100,10 @@ async function calibrate(fake, { press = J2W68_CAL_KEYS.map((_, i) => i), during
   let finish;
   const finished = new Promise(resolve => { finish = resolve; });
   const seen = [];
+  const sent = [];
   const controller = new AbortController();
   const running = calibrateOwnedSu68(fake.hid, AbortSignal.any([signal(), controller.signal]), scene.images, scene, {
-    finish: finished, onKey: key => seen.push(key.index), ...timeouts, ...rest,
+    finish: finished, onKey: key => seen.push(key.index), onSent: run => sent.push(run), ...timeouts, ...rest,
   });
   await until(() => fake.calibrating);
   const requestsAtStart = fake.log.requests.length;
@@ -111,55 +113,17 @@ async function calibrate(fake, { press = J2W68_CAL_KEYS.map((_, i) => i), during
   const quiet = { requests: fake.log.requests.length - requestsAtStart, writes: fake.log.writes.length - writesAtStart };
   if (during) await during(controller);
   if (!abort) finish();
-  return { result: await running, seen, quiet };
+  const result = await running;
+  return { result, seen, quiet, run: sent[0] };
 }
 
-test('applied: start, the stream, end, the expected restart and a complete new page 0x18', async () => {
-  const fake = rig();
-  const { result, seen, quiet } = await calibrate(fake);
-  assert.equal(result.outcome, 'applied', result.problems.join(' '));
-  assert.deepEqual(fake.log.writes, ['0830010000000000000000000000000000000000', '0830020000000000000000000000000000000000']);
-  assert.deepEqual(quiet, { requests: 0, writes: 0 }, 'nothing is sent or read while keys are pressed');
-  assert.equal(result.framesSent, 2);
-  assert.equal(result.keys.length, 68);
-  assert.equal(result.streamFrames, 68 * 4);
-  assert.equal(result.identity, 'matched');
-  assert.deepEqual(result.minima, J2W68_CAL_KEYS.map((_, i) => 1400 + i * 5), 'the running minimum, not the last (release) frame');
-  assert.equal(isSameLiveDevice(result.after, result.after), true, 'the returning keyboard is bound');
-  assert.equal(new Set(seen).size, 68);
-  assert.equal(result.disconnected, true);
-  assert.equal(result.reconnected, fake.device);
-  assert.equal(result.after.firmware, '1.5.7');
-  assert.equal(j2w68CalibrationState(result.after.images.cal), 'calibrated');
-  assert.deepEqual(fake.log.calibration.filter(entry => typeof entry === 'string'), ['start', 'end']);
-});
-
-test('unconfirmed: page 0x18 unchanged (from an uncalibrated and from a calibrated keyboard), or keys missing', async () => {
-  for (const start of [uncalibrated(), calibratedPage()]) {
-    const fake = rig(start, { calibrationNoStore: true });
-    const { result } = await calibrate(fake);
-    assert.equal(result.outcome, 'unconfirmed');
-    assert.deepEqual(result.problems, ['Page 0x18 is unchanged: the keyboard did not store a new calibration.']);
-    assert.equal(fake.log.writes.length, 2, 'never retried');
-  }
-  const fake = rig();
-  const { result } = await calibrate(fake, { press: [0, 1, 2] });
-  assert.equal(result.outcome, 'unconfirmed');
-  assert.equal(result.identity, 'partial');
-  assert.equal(result.problems[0], j2w68CalibrationPartialProblem);
-  assert.match(result.problems[1], /^65 labelled key\(s\) still hold the uncalibrated record/);
-});
-
-test('unconfirmed: no disconnect after the end frame, or no return', async () => {
-  const stays = rig(uncalibrated(), { rebootNoDisconnect: true });
-  const { result } = await calibrate(stays);
-  assert.equal(result.outcome, 'unconfirmed');
-  assert.match(result.problems.join(' '), /did not leave the bus within 300 ms/);
-  const gone = rig(uncalibrated(), { rebootNoReconnect: true });
-  const second = (await calibrate(gone)).result;
-  assert.equal(second.outcome, 'unconfirmed');
-  assert.match(second.problems.join(' '), /did not come back within 1000 ms/);
-});
+// The user's next Read keyboard: no bound object, so the sole granted SU68 is read.
+async function readAfterRestart(fake) {
+  await until(async () => (await fake.hid.getDevices()).length === 1 && !fake.device.opened);
+  return readOwnedSu68Scene(fake.hid, signal(), ['dev', 'cal']);
+}
+const START = '0830010000000000000000000000000000000000';
+const END = '0830020000000000000000000000000000000000';
 
 test('a HID disconnect or an abort (UI Disconnect) during the press phase ends the session without the end frame', async () => {
   const unplugged = rig();
@@ -199,75 +163,6 @@ test('the simulated keyboard refuses calibration cancel, reset and MAG_MODEL', a
   assert.ok(scene);
 });
 
-test('a Fn release during the press phase (its SAVE_END) does not end the run or change the outcome', async () => {
-  // In both stock captures every key, Fn included, was pressed and no frame other than the stream
-  // arrived between 08 30 01 and 08 30 02; the simulated SAVE_END is the pessimistic case.
-  const fake = rig();
-  const { result } = await calibrate(fake, { during: async () => fake.fnRelease() });
-  assert.equal(result.outcome, 'applied', result.problems.join(' '));
-  assert.deepEqual({ ...result.foreign, samples: result.foreign.samples.length }, { statuses: 1, unrecognized: 0, dropped: 0, samples: 1 });
-  assert.deepEqual(fake.log.writes, ['0830010000000000000000000000000000000000', '0830020000000000000000000000000000000000']);
-});
-
-test('confirmation and outcome notes: the lost list, applied, unconfirmed after the restart, and no restart', async () => {
-  const fake = createFakeSu68({ pages: { 0x01: bases.devInit, 0x11: bases.lightCfg, 0x06: bases.mb, 0x18: uncalibrated() } }, fast);
-  let state = adoptScene(emptyLiveState, await readOwnedSu68Scene(fake.hid, signal(), ['dev', 'light', 'mb', 'cal']));
-  assert.deepEqual(calibrationConfirmation(state), { lost: [], unknown: [] });
-  const request = { kind: 'light', field: 'buttomActived', value: 0 };
-  const written = await writeOwnedSu68(fake.hid, signal(), request, state.scene.images.light, state.scene);
-  ({ state } = afterWrite(state, request, written, 'Back Light off', ['light', 'mb']));
-  assert.deepEqual(calibrationConfirmation(state).lost, ['Device settings and lighting (08 f2): Back Light off']);
-
-  const scene = state.scene;
-  let finish;
-  const done = new Promise(resolve => { finish = resolve; });
-  const running = calibrateOwnedSu68(fake.hid, signal(), scene.images, scene, { finish: done, ...timeouts });
-  await until(() => fake.calibrating);
-  for (let i = 0; i < 68; i++) fake.pressCalibrationKey(i);
-  finish();
-  const result = await running;
-  const applied = afterCalibration(state, result);
-  assert.equal(applied.note.tone, 'status');
-  assert.match(applied.note.text, /^Calibration · saved; keyboard restarted/);
-  assert.match(applied.note.detail, /68 of 68 keys pressed.*whether it saves is not measured/);
-  assert.deepEqual(applied.state.unsaved, [], 'the restart discards the unsaved list');
-  assert.equal(j2w68CalibrationState(applied.state.scene.images.cal), 'calibrated');
-
-  const unchanged = afterCalibration(state, { ...result, outcome: 'unconfirmed', problems: ['Page 0x18 is unchanged: x.'] });
-  assert.equal(unchanged.note.tone, 'alert');
-  assert.match(unchanged.note.text, /^Calibration was not confirmed: Page 0x18 is unchanged: x\. Read the keyboard again\.$/);
-  assert.deepEqual(unchanged.state.unsaved, []);
-  const stayed = afterCalibration(state, { ...result, outcome: 'unconfirmed', disconnected: false, after: null, reconnected: null, problems: ['No restart.'] });
-  assert.equal(stayed.note.text, `Calibration was not confirmed: No restart. ${calibrationInterruptedNote}`);
-  assert.equal(stayed.state.scene?.images.cal, undefined, 'DEV_INIT and page 0x18 are forgotten');
-  assert.equal(stayed.state.unsaved.length, 1, 'no restart: the unsaved list stays');
-  assert.match(calibrationEndUnknownNote, /end frame was sent.*outcome is unknown/);
-});
-
-test('a different keyboard coming back with a complete calibration of its own is unconfirmed and not adopted', async () => {
-  const fake = rig(uncalibrated(), { calibrationOtherUnit: true });
-  const { result } = await calibrate(fake);
-  assert.equal(result.outcome, 'unconfirmed');
-  assert.equal(result.identity, 'mismatch');
-  assert.equal(j2w68CalibrationState(result.after.images.cal), 'calibrated', 'complete, so only the fingerprint catches it');
-  assert.match(result.problems[0], new RegExp(`^${j2w68CalibrationMismatchProblem.replace(/[.']/g, '\\$&')} 68 of 68 pressed key\\(s\\) differ, the first at index 0\\.$`));
-  assert.equal(isSameLiveDevice(result.after, result.after), false, 'the returning keyboard is not bound');
-  assert.deepEqual(fake.log.writes, ['0830010000000000000000000000000000000000', '0830020000000000000000000000000000000000']);
-  const note = afterCalibration(emptyLiveState, result);
-  assert.match(note.note.text, /may be a different keyboard\. Studio did not use it; check which keyboard is connected/);
-  assert.equal(note.state.scene, null, 'the session is cleared as after a disconnect');
-});
-
-test('a keyboard that fails the firmware gate after the restart is not adopted either', async () => {
-  const fake = rig(uncalibrated(), { firmwareAfterReboot: [1, 5, 6] });
-  const { result } = await calibrate(fake);
-  assert.equal(result.outcome, 'unconfirmed');
-  assert.equal(result.identity, 'unchecked');
-  assert.match(result.problems.join(' '), /reports firmware 1\.5\.6, not 1\.5\.7/);
-  assert.equal(isSameLiveDevice(result.after, result.after), false);
-  assert.equal(afterCalibration(emptyLiveState, result).state.scene, null);
-});
-
 test('foreign reports in the press phase are counted with at most 32 samples; the input queue is bounded', async () => {
   const fake = rig();
   const { result } = await calibrate(fake, { during: async () => { for (let i = 0; i < 40; i++) fake.emit('0899000000'); } });
@@ -287,31 +182,142 @@ test('foreign reports in the press phase are counted with at most 32 samples; th
   assert.deepEqual(dropped, { dropped: 76, first: 76 }, 'the oldest reports are dropped and counted');
 });
 
-test('fewer than 68 keys establish no identity: unconfirmed and not adopted, on another unit or the same one', async () => {
-  // A sole other SU68 whose min for the one pressed key coincides with this run's.
+test('sent-restarted: start, the stream, end and the restart; Studio never reconnects; the next read verifies the run', async () => {
+  const fake = rig(uncalibrated(), { rebootReconnectMs: 150 });
+  const { result, seen, quiet, run } = await calibrate(fake);
+  assert.equal(result.outcome, 'sent-restarted', result.problems.join(' '));
+  assert.deepEqual(fake.log.writes, [START, END]);
+  assert.deepEqual(quiet, { requests: 0, writes: 0 }, 'nothing is sent or read while keys are pressed');
+  assert.equal(result.framesSent, 2);
+  assert.equal(result.keys.length, 68);
+  assert.equal(result.streamFrames, 68 * 4);
+  assert.equal(new Set(seen).size, 68);
+  assert.equal(result.disconnected, true);
+  assert.deepEqual(result.minima, J2W68_CAL_KEYS.map((_, i) => 1400 + i * 5), 'the running minimum, not the last (release) frame');
+  assert.deepEqual(run, { before: uncalibrated(), minima: result.minima, keys: result.keys }, 'the run is handed over before the end frame');
+  assert.equal('after' in result || 'reconnected' in result, false);
+
+  // The keyboard comes back; Studio does not touch it.
+  const requests = fake.log.requests.length;
+  await new Promise(resolve => setTimeout(resolve, 400));
+  assert.equal(fake.log.requests.length, requests, 'no read after the end frame');
+  assert.equal(fake.device.opened, false, 'the returning keyboard is not opened');
+
+  const scene = await readAfterRestart(fake);
+  const check = verifyJ2w68CalibrationRun(run, scene.images.cal);
+  assert.deepEqual(check, { kind: 'verified', pressed: 68, matching: 68 });
+  assert.equal(j2w68CalibrationCheckText(check), 'Calibration verified (68 of 68 keys match this run)');
+});
+
+test('the next read says "does not match": page 0x18 unchanged, or a different keyboard with a calibration of its own', async () => {
+  for (const start of [uncalibrated(), calibratedPage()]) {
+    const fake = rig(start, { calibrationNoStore: true });
+    const { result, run } = await calibrate(fake);
+    assert.equal(result.outcome, 'sent-restarted', 'the runner cannot tell; the read does');
+    const check = verifyJ2w68CalibrationRun(run, (await readAfterRestart(fake)).images.cal);
+    assert.equal(check.kind, 'mismatch');
+    assert.deepEqual(check.reasons[0], 'page 0x18 is unchanged since before the run');
+    assert.match(j2w68CalibrationCheckText(check), /^Does not match the last calibration run \(\d+ of 68 keys match; page 0x18 is unchanged since before the run/);
+    assert.equal(fake.log.writes.length, 2, 'never retried');
+  }
+  // A different SU68 present after the restart: complete, but none of this run's minima.
+  const other = rig(uncalibrated(), { calibrationOtherUnit: true });
+  const { result, run } = await calibrate(other);
+  assert.equal(result.outcome, 'sent-restarted');
+  const scene = await readAfterRestart(other);
+  assert.equal(j2w68CalibrationState(scene.images.cal), 'calibrated');
+  const check = verifyJ2w68CalibrationRun(run, scene.images.cal);
+  assert.deepEqual(check, { kind: 'mismatch', pressed: 68, matching: 0, reasons: ['68 of 68 keys hold a min other than this run\'s'] });
+  assert.equal(j2w68CalibrationCheckText(check), 'Does not match the last calibration run (0 of 68 keys match; 68 of 68 keys hold a min other than this run\'s)');
+});
+
+test('a partial run is not verifiable, on another unit whose min coincides or on the same keyboard', async () => {
   const other = rig(uncalibrated(), { calibrationOtherUnit: 'coincide' });
-  const coincide = (await calibrate(other, { press: [5] })).result;
-  assert.equal(coincide.outcome, 'unconfirmed');
-  assert.equal(coincide.identity, 'partial', 'the pressed key matches, by coincidence');
-  assert.equal(j2w68CalibrationState(coincide.after.images.cal), 'calibrated');
-  assert.deepEqual(coincide.problems, [j2w68CalibrationPartialProblem]);
-  assert.equal(isSameLiveDevice(coincide.after, coincide.after), false);
-  assert.deepEqual(other.log.writes, ['0830010000000000000000000000000000000000', '0830020000000000000000000000000000000000'], 'the end frame is still sent');
-  const note = afterCalibration(emptyLiveState, coincide);
-  assert.equal(note.note.text, `Calibration was not confirmed: ${j2w68CalibrationPartialProblem}`);
-  assert.equal(note.state.scene, null, 'the session is cleared as for a mismatch');
-
-  // The same keyboard, already calibrated, one key again: the page is complete and matches, still unconfirmed.
+  const coincide = await calibrate(other, { press: [5] });
+  assert.equal(coincide.result.outcome, 'sent-restarted');
+  assert.deepEqual(other.log.writes, [START, END], 'the end frame is still sent');
+  const check = verifyJ2w68CalibrationRun(coincide.run, (await readAfterRestart(other)).images.cal);
+  assert.deepEqual(check, { kind: 'partial', pressed: 1 });
+  assert.equal(j2w68CalibrationCheckText(check), '1 of 68 keys pressed; not verifiable');
   const same = rig(calibratedPage());
-  const partial = (await calibrate(same, { press: [0] })).result;
-  assert.equal(partial.outcome, 'unconfirmed');
-  assert.equal(partial.identity, 'partial');
-  assert.deepEqual(partial.problems, [j2w68CalibrationPartialProblem]);
-  assert.equal(isSameLiveDevice(partial.after, partial.after), false);
+  const again = await calibrate(same, { press: [0] });
+  assert.deepEqual(verifyJ2w68CalibrationRun(again.run, (await readAfterRestart(same)).images.cal), { kind: 'partial', pressed: 1 });
+  const none = rig();
+  const empty = await calibrate(none, { press: [] });
+  assert.deepEqual(verifyJ2w68CalibrationRun(empty.run, (await readAfterRestart(none)).images.cal), { kind: 'partial', pressed: 0 });
+});
 
-  // No key at all, with a complete calibration of another unit.
-  const none = (await calibrate(rig(uncalibrated(), { calibrationOtherUnit: true }), { press: [] })).result;
-  assert.equal(none.outcome, 'unconfirmed');
-  assert.deepEqual(none.problems, [j2w68CalibrationPartialProblem]);
-  assert.equal(isSameLiveDevice(none.after, none.after), false);
+test('unconfirmed only without the disconnect; the runner does not wait for the keyboard to return', async () => {
+  const stays = rig(uncalibrated(), { rebootNoDisconnect: true });
+  const { result } = await calibrate(stays);
+  assert.equal(result.outcome, 'unconfirmed');
+  assert.match(result.problems.join(' '), /did not leave the bus within 300 ms/);
+  const slow = rig(uncalibrated(), { rebootReconnectMs: 20_000 });
+  const started = Date.now();
+  const late = await calibrate(slow);
+  assert.equal(late.result.outcome, 'sent-restarted');
+  assert.ok(Date.now() - started < 5000, 'returned without waiting for the keyboard to come back');
+  const gone = rig(uncalibrated(), { rebootNoReconnect: true });
+  assert.equal((await calibrate(gone)).result.outcome, 'sent-restarted');
+});
+
+test('a Fn release during the press phase (its SAVE_END) does not end the run or change the outcome', async () => {
+  // In both stock captures every key, Fn included, was pressed and no frame other than the stream
+  // arrived between 08 30 01 and 08 30 02; the simulated SAVE_END is the pessimistic case.
+  const fake = rig();
+  const { result } = await calibrate(fake, { during: async () => fake.fnRelease() });
+  assert.equal(result.outcome, 'sent-restarted', result.problems.join(' '));
+  assert.deepEqual({ ...result.foreign, samples: result.foreign.samples.length }, { statuses: 1, unrecognized: 0, dropped: 0, samples: 1 });
+  assert.deepEqual(fake.log.writes, [START, END]);
+});
+
+test('notes: the lost list; sent-restarted clears the session; unconfirmed with and without the restart', async () => {
+  const fake = createFakeSu68({ pages: { 0x01: bases.devInit, 0x11: bases.lightCfg, 0x06: bases.mb, 0x18: uncalibrated() } }, fast);
+  let state = adoptScene(emptyLiveState, await readOwnedSu68Scene(fake.hid, signal(), ['dev', 'light', 'mb', 'cal']));
+  assert.deepEqual(calibrationConfirmation(state), { lost: [], unknown: [] });
+  const request = { kind: 'light', field: 'buttomActived', value: 0 };
+  const written = await writeOwnedSu68(fake.hid, signal(), request, state.scene.images.light, state.scene);
+  ({ state } = afterWrite(state, request, written, 'Back Light off', ['light', 'mb']));
+  assert.deepEqual(calibrationConfirmation(state).lost, ['Device settings and lighting (08 f2): Back Light off']);
+
+  const scene = state.scene;
+  let finish;
+  const done = new Promise(resolve => { finish = resolve; });
+  const running = calibrateOwnedSu68(fake.hid, signal(), scene.images, scene, { finish: done, ...timeouts });
+  await until(() => fake.calibrating);
+  for (let i = 0; i < 68; i++) fake.pressCalibrationKey(i);
+  finish();
+  const result = await running;
+  const sent = afterCalibration(state, result);
+  assert.equal(sent.note.tone, 'status');
+  assert.equal(sent.note.text, calibrationSentNote);
+  assert.equal(sent.note.text, 'Calibration sent; the keyboard restarted. Read the keyboard to verify.');
+  assert.match(sent.note.detail, /68 of 68 keys pressed.*does not reconnect by itself.*whether it saves is not measured/);
+  assert.equal(sent.state.scene, null, 'the session is cleared as on a disconnect');
+  assert.deepEqual(sent.state.unsaved, []);
+
+  const unchanged = afterCalibration(state, { ...result, outcome: 'unconfirmed', problems: ['X.'] });
+  assert.equal(unchanged.note.text, 'Calibration was not confirmed: X. Read the keyboard again.');
+  assert.equal(unchanged.state.scene, null);
+  const stayed = afterCalibration(state, { ...result, outcome: 'unconfirmed', disconnected: false, problems: ['No restart.'] });
+  assert.equal(stayed.note.text, `Calibration was not confirmed: No restart. ${calibrationInterruptedNote}`);
+  assert.equal(stayed.state.scene?.images.cal, undefined, 'DEV_INIT and page 0x18 are forgotten');
+  assert.equal(stayed.state.unsaved.length, 1, 'no restart: the unsaved list stays');
+  assert.match(calibrationEndUnknownNote, /end frame was sent.*outcome is unknown/);
+});
+
+test('an abort while the initial open is pending keeps the ownership fence until the open settles, then closes', async () => {
+  const fake = rig(uncalibrated(), { openDelayMs: 200 });
+  const scene = await readOwnedSu68Scene(fake.hid, signal(), ['dev', 'cal']);
+  const controller = new AbortController();
+  const running = calibrateOwnedSu68(fake.hid, controller.signal, scene.images, scene, { finish: new Promise(() => {}) });
+  await new Promise(resolve => setTimeout(resolve, 20));
+  controller.abort(new Error('UI Disconnect'));
+  await assert.rejects(running, /UI Disconnect/);
+  await assert.rejects(readOwnedSu68Scene(fake.hid, signal(), ['dev'], scene), /still in flight/, 'the fence holds while the open is pending');
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.equal(fake.device.opened, false, 'the late open was closed again');
+  assert.deepEqual(fake.log.writes, [], 'nothing was sent');
+  const reread = await readOwnedSu68Scene(fake.hid, signal(), ['dev'], scene);
+  assert.ok(reread.images.dev, 'the fence is released after the open settled');
 });

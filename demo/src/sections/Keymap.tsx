@@ -37,7 +37,7 @@ export function Keymap(props: WriteProps & { macroDraft: MacroDraft; setMacroDra
       <div className="section-toolbar">
         <Tabs id={tabs} label="Keymap" value={tab} onChange={setTab}
           options={[{ id: 'assign', label: 'Assign' }, { id: 'macros', label: 'Macros' }, { id: 'combos', label: 'Combos' }, { id: 'strafe', label: 'Counter-strafe' }]} />
-        {perLayer && <Tabs id={layerTabsId} label="Layer" size="small" value={shownLayer} onChange={setViewLayer} options={layerTabs} />}
+        {perLayer && shownLayer !== null && <Tabs id={layerTabsId} label="Layer" size="small" value={shownLayer} onChange={setViewLayer} options={layerTabs} />}
         {perLayer && typeof shownLayer === 'number' && dev && shownLayer !== active && (
           <button className="quiet" type="button" disabled={busy || !dev}
             onClick={() => onWrite({ kind: 'dev', field: 'keyLayer', value: shownLayer }, `Select Programming layer ${shownLayer + 1}`)}>

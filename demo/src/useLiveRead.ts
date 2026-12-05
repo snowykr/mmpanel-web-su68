@@ -12,7 +12,8 @@ import {
 } from './liveState';
 import { lightPageSelector, readCounterStrakeMode, readProgrammingBindings } from '../../tools/encode_j2w68_remap';
 import { j2w68ComboPageSelector, readJ2w68ComboBaseline, readJ2w68DeviceConfig, readJ2w68MacroDescriptor } from '../../tools/decode_j2w68';
-import { j2w68BankKey, j2w68WriteTarget } from '../../tools/j2w68_transaction';
+import { j2w68BankKey, j2w68WriteTarget, type J2w68CalibrationRun } from '../../tools/j2w68_transaction';
+import { j2w68CalibrationCheckText, verifyJ2w68CalibrationRun, type J2w68CalibrationCheck } from '../../tools/j2w68_calibration';
 import { isSameLiveDevice } from './liveReadSession';
 import { afterCounterStrafe, planCounterStrafe, runCounterStrafe, type CounterStrafeOutcome } from './liveCounterStrafe';
 import { buildDeviceBackup, deviceBackupKeys, missingBackupImages } from './deviceBackup';
@@ -67,6 +68,13 @@ export function useLiveRead() {
   const calibratingRef = useRef(false);
   // After the end frame, until the outcome (the keyboard restarts meanwhile).
   const finishingRef = useRef(false);
+  // The last run whose end frame was sent (pre-read page 0x18 and streamed minima), and the
+  // check of the first read of page 0x18 after it. Informational: it never picks a device.
+  const [calibrationRun, setCalibrationRun] = useState<J2w68CalibrationRun | null>(null);
+  // The page 0x18 image shown when the run started: never the read that verifies it.
+  const calibrationStale = useRef<Uint8Array | null>(null);
+  // The check with the page it was computed on: shown only while that page is the one shown.
+  const [calibrationCheck, setCalibrationCheck] = useState<{ check: J2w68CalibrationCheck; page: Uint8Array } | null>(null);
   const calibrationFinish = useRef<(() => void) | null>(null);
   // The Key travel bank tab, read when a full read finishes.
   const bankRef = useRef(bank);
@@ -123,7 +131,9 @@ export function useLiveRead() {
         // Like a restart, without dropping the reboot task that caused it.
         expectingReboot.current = null;
         setLive(rebootedState);
-        setWriteNote({ tone: 'status', text: `${rebooting}: the keyboard left the bus as expected and is restarting; waiting up to ${rebooting === 'Calibration' ? 15 : 10} s for it to return…` });
+        setWriteNote({ tone: 'status', text: rebooting === 'Calibration'
+          ? 'Calibration: the keyboard left the bus as expected and is restarting.'
+          : `${rebooting}: the keyboard left the bus as expected and is rebooting; waiting up to 10 s for it to return…` });
         return;
       }
       const before = liveRef.current;
@@ -370,6 +380,9 @@ export function useLiveRead() {
     const cal = liveRef.current.scene?.images.cal;
     if (!owner || !dev || !cal) { setError('Read the keyboard before calibrating. No frame was sent.'); return; }
     setWriteNote(null);
+    setCalibrationRun(null);
+    setCalibrationCheck(null);
+    calibrationStale.current = cal;
     const done = new Set<number>();
     let started = false;
     const finish = new Promise<void>(resolve => { calibrationFinish.current = resolve; });
@@ -383,7 +396,9 @@ export function useLiveRead() {
           done.add(key.index);
           if (mounted.current) setCalibration(current => current && { ...current, done: [...current.done, key.index] });
         },
-        onSent: () => {
+        onSent: run => {
+          // Kept until the next calibration, a page reload, or the check of the next read is shown.
+          if (mounted.current) setCalibrationRun(run);
           calibratingRef.current = false;
           finishingRef.current = true;
           expectingReboot.current = 'Calibration';
@@ -399,8 +414,8 @@ export function useLiveRead() {
       result => {
         let note: LiveNote | undefined;
         setLive(state => { const next = afterCalibration(state, result); note = next.note; return next.state; });
-        if (result.disconnected && result.outcome !== 'applied') {
-          // Nothing of the returning keyboard is used: clear the rest as the UI Disconnect does.
+        if (result.disconnected) {
+          // Studio has no keyboard after the restart: clear the rest as the UI Disconnect does.
           setFirmware(null);
           setFullRead(null);
           setProgress(null);
@@ -414,6 +429,15 @@ export function useLiveRead() {
     );
   }
   function finishCalibration() { calibrationFinish.current?.(); }
+  // The first page 0x18 read after a run (Read keyboard, or Read calibration) is checked against it.
+  const shownCal = live.scene?.images.cal;
+  useEffect(() => {
+    if (!calibrationRun || !shownCal || shownCal === calibrationStale.current) return;
+    const check = verifyJ2w68CalibrationRun(calibrationRun, shownCal);
+    setCalibrationCheck({ check, page: shownCal });
+    setCalibrationRun(null);
+    setWriteNote({ tone: check.kind === 'mismatch' ? 'alert' : 'status', text: j2w68CalibrationCheckText(check) });
+  }, [calibrationRun, shownCal]);
 
   // Counter-strafe: planned from the shown images before any I/O (liveCounterStrafe.ts).
   function writeCounterStrafe(mode: J2w68CounterStrafeMode) {
@@ -616,7 +640,9 @@ export function useLiveRead() {
     onReadPage: readPage, onReadLayer1Macro: () => readPage(0x02, true), onReadScene: readScene, onWrite: write,
     onSave: save, onWriteBatch: writeBatch, onSetRebootSetting: setRebootSetting, rebootConfirmation: (field: J2w68RebootDevField, value: 0 | 1) => rebootConfirmation(live, field, value), onWriteCounterStrafe: writeCounterStrafe, onDisconnect: disconnect, onApply, onResetMagnetic: resetMagnetic, onRestore, canRestore,
     onApplyMagneticBatch: applyMagneticBatch,
-    calibration, onStartCalibration: startCalibration, onFinishCalibration: finishCalibration,
+    calibration, calibrationRun,
+    calibrationCheck: calibrationCheck && calibrationCheck.page === shownCal ? calibrationCheck.check : null,
+    onStartCalibration: startCalibration, onFinishCalibration: finishCalibration,
     calibrationConfirmation: () => calibrationConfirmation(live) };
 }
 

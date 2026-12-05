@@ -91,3 +91,38 @@ export function decodeJ2w68CalibrationInput(logical: Uint8Array) {
 export function isJ2w68CalibrationStream(logical: Uint8Array) {
   return logical.length >= 3 && logical[0] === 0x08 && logical[1] === 0x30 && logical[2] === 0x11;
 }
+
+// A later read checked against a calibration run (the page read before its start
+// and the lowest stream reading of each key). Informational only: it never
+// decides which keyboard is used. In the stock capture claude-mmpanel-calcancel-…
+// every saved min equalled the key's lowest streamed reading (bytes 6–7) exactly.
+export type J2w68CalibrationCheck =
+  // All 68 keys were pressed; the page is complete, differs from the pre-read and every min matches.
+  | { kind: 'verified'; pressed: number; matching: number }
+  // Fewer than 68 keys were pressed: the page is shown as usual, but nothing can be verified.
+  | { kind: 'partial'; pressed: number }
+  // All 68 pressed, and the page is unchanged, incomplete, or some min differs.
+  | { kind: 'mismatch'; pressed: number; matching: number; reasons: string[] };
+
+export function verifyJ2w68CalibrationRun(
+  run: { before: Uint8Array; minima: readonly (number | null)[] }, page: Uint8Array,
+): J2w68CalibrationCheck {
+  const pressed = run.minima.filter(low => low !== null).length;
+  if (pressed < J2W68_CAL_KEYS.length) return { kind: 'partial', pressed };
+  const records = decodeJ2w68CalibrationPage(page);
+  const matching = run.minima.filter((low, index) => {
+    const { row, col } = J2W68_CAL_KEYS[index];
+    return records[row * J2W68_COLUMNS + col].min === low;
+  }).length;
+  const reasons: string[] = [];
+  if (run.before.length === page.length && run.before.every((byte, i) => byte === page[i])) reasons.push('page 0x18 is unchanged since before the run');
+  else reasons.push(...j2w68CalibrationProblems(page).map(problem => problem.replace(/\.$/, '')));
+  if (matching < pressed) reasons.push(`${pressed - matching} of ${pressed} keys hold a min other than this run's`);
+  return reasons.length ? { kind: 'mismatch', pressed, matching, reasons } : { kind: 'verified', pressed, matching };
+}
+
+export function j2w68CalibrationCheckText(check: J2w68CalibrationCheck) {
+  if (check.kind === 'verified') return `Calibration verified (${check.matching} of ${check.pressed} keys match this run)`;
+  if (check.kind === 'partial') return `${check.pressed} of ${J2W68_CAL_KEYS.length} keys pressed; not verifiable`;
+  return `Does not match the last calibration run (${check.matching} of ${check.pressed} keys match; ${check.reasons.join('; ')})`;
+}

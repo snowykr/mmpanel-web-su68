@@ -57,6 +57,17 @@ export function Tabs<T extends string | number>({ id, label, value, options, onC
     (event.currentTarget.querySelector(`[data-tab="${CSS.escape(String(target))}"]`) as HTMLElement | null)?.focus();
     if (target !== value) onChange(target);
   }
+  // A tablist always has exactly one selected tab: with no value (nothing known yet) the same
+  // buttons are shown as a disabled placeholder group, not a tablist.
+  if (value === null || value === undefined) {
+    return (
+      <div className={`tabs${size === 'small' ? ' tabs-small' : ''}`} role="group" aria-label={label}>
+        {shown.map(option => <button key={String(option.id)} type="button" disabled data-tab={String(option.id)}>
+          {option.label}{option.marker && <span className="tab-marker">{option.marker}</span>}
+        </button>)}
+      </div>
+    );
+  }
   return (
     <div className={`tabs${size === 'small' ? ' tabs-small' : ''}`} role="tablist" aria-label={label} onKeyDown={onKeyDown}>
       {shown.map(option => (

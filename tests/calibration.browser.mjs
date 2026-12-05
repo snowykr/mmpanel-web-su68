@@ -9,20 +9,26 @@ import { createFakeSu68 } from './fixtures/fake-su68-hid.mjs';
 // streams `08 30 11` frames for the keys the test "presses" and restarts after
 // `08 30 02` (30 ms, back 300 ms later). No hardware.
 //
+// Every run that finishes: "Calibration sent; the keyboard restarted. Read the
+// keyboard to verify.", the session cleared, and Studio does not touch the
+// returning keyboard (no read for 600 ms) until the user clicks Read keyboard,
+// whose page 0x18 is then checked against the run:
 // applied:      Back Light off (an unsaved edit), Calibrate…: the confirmation
-//               lists it and names the restart and Fn + O; start, press all 68
-//               keys, finish: applied, "Calibrated", the unsaved list empty.
-// unconfirmed:  page 0x18 is not stored: three keys, finish: not confirmed.
+//               lists it and names the restart and Fn + O; 68 keys: "Calibration
+//               verified (68 of 68 keys match this run)", the unsaved list empty.
+// unconfirmed:  page 0x18 is not stored, 68 keys: "Does not match the last
+//               calibration run" (unchanged).
+// otherUnit:    a different SU68 comes back with a complete calibration of its
+//               own, 68 keys: "Does not match the last calibration run (0 of 68".
+// partial:      three keys: the Finish hint, then "3 of 68 keys pressed; not verifiable".
 // unplug:       a HID disconnect while keys are pressed: the end frame is never
 //               sent and the note says calibration may still be running.
 // disconnect:   the UI Disconnect while keys are pressed: the same.
-// otherUnit:    a different SU68 comes back with a complete calibration of its
-//               own: not confirmed ("may be a different keyboard"), not adopted.
-// finishing:    the keyboard leaves after the end frame and does not return; the
-//               UI Disconnect during that wait says the outcome is unknown.
+// finishing:    the UI Disconnect after the end frame, before the keyboard leaves
+//               (it leaves 2 s later): the outcome is unknown.
 export async function verifyCalibration(page, url) {
   const out = {};
-  for (const scenario of ['applied', 'unconfirmed', 'otherUnit', 'unplug', 'disconnect', 'finishing']) out[scenario] = await run(page, url, scenario);
+  for (const scenario of ['applied', 'unconfirmed', 'otherUnit', 'partial', 'unplug', 'disconnect', 'finishing']) out[scenario] = await run(page, url, scenario);
   return out;
 }
 
@@ -32,13 +38,14 @@ const START = '0830010000000000000000000000000000000000';
 const END = '0830020000000000000000000000000000000000';
 const interrupted = 'Calibration may still be running on the keyboard; reconnect and finish or calibrate again.';
 const endUnknown = 'Calibration: the end frame was sent, then Studio disconnected; the outcome is unknown. Read the keyboard again.';
+const sentNote = 'Calibration sent; the keyboard restarted. Read the keyboard to verify.';
 
 async function run(page, url, scenario) {
   const origin = new URL(url).origin;
   assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
   function installMock(origin, createFake, pages, scenario) {
     if (location.origin !== origin) return;
-    const fake = createFake({ pages }, { rebootDisconnectMs: 30, rebootReconnectMs: 300, calibrationNoStore: scenario === 'unconfirmed', rebootNoReconnect: scenario === 'finishing', calibrationOtherUnit: scenario === 'otherUnit' });
+    const fake = createFake({ pages }, { rebootDisconnectMs: scenario === 'finishing' ? 2000 : 30, rebootReconnectMs: 300, calibrationNoStore: scenario === 'unconfirmed',  calibrationOtherUnit: scenario === 'otherUnit' });
     Object.defineProperty(navigator, 'hid', { value: fake.hid });
     window.su68Fake = fake;
   }
@@ -58,7 +65,7 @@ async function run(page, url, scenario) {
     target.searchParams.set('debug', '0');
     await page.goto(target.href);
     assert.equal(new URL(await page.url()).origin, origin);
-    const result = await page.evaluate(async ({ scenario, interrupted, endUnknown }) => {
+    const result = await page.evaluate(async ({ scenario, interrupted, endUnknown, sentNote }) => {
       const fake = window.su68Fake;
       if (!fake) throw Error('Mock was not installed; stopping before UI interaction');
       const poll = async (label, read) => {
@@ -101,7 +108,7 @@ async function run(page, url, scenario) {
       const readButtons = buttons('Read keyboard').every(el => el.disabled);
       const finishBefore = buttons('Finish calibration').every(el => el.disabled);
       const requestsAtStart = fake.log.requests.length;
-      const pressed = scenario === 'applied' || scenario === 'otherUnit' ? 68 : scenario === 'unconfirmed' || scenario === 'finishing' ? 3 : 2;
+      const pressed = ['applied', 'otherUnit', 'unconfirmed'].includes(scenario) ? 68 : scenario === 'partial' || scenario === 'finishing' ? 3 : 2;
       for (let i = 0; i < pressed; i++) fake.pressCalibrationKey(i);
       const count = await note(`${pressed} of 68 done`);
       await poll('done keys', () => doneKeys() === pressed);
@@ -116,7 +123,7 @@ async function run(page, url, scenario) {
       }
       await click('Finish calibration');
       if (scenario === 'finishing') {
-        notes.push(await note('left the bus as expected'));
+        await note('Finishing: the keyboard saves the calibration and restarts');
         await click('Disconnect');
         notes.push(await note(endUnknown));
         await new Promise(resolve => setTimeout(resolve, 300));
@@ -124,19 +131,36 @@ async function run(page, url, scenario) {
         return { scenario, notes, before, confirmation, lost, exportOffered, readButtons, finishBefore, count, quiet, missingHint, stray,
           writes: fake.log.writes.slice(writesBefore), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
-      notes.push(await note(scenario === 'applied' ? 'Calibration · saved' : 'Calibration was not confirmed'));
+      notes.push(await note(sentNote));
       await idle();
-      if (scenario === 'otherUnit') {
-        const top = [...document.querySelectorAll('.status-item')].map(el => el.textContent).join(' | ');
-        return { scenario, notes, before, confirmation, lost, exportOffered, readButtons, finishBefore, count, quiet, missingHint, top,
-          state: document.querySelector('[aria-label="Calibration keys"]')?.closest('.section-body')?.querySelector('[role="status"]')?.textContent,
-          writes: fake.log.writes.slice(writesBefore), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
+      // Studio leaves the returning keyboard alone until the user reads it.
+      const requestsAfterEnd = fake.log.requests.length;
+      await new Promise(resolve => setTimeout(resolve, 600));
+      const untouched = fake.log.requests.length === requestsAfterEnd && !fake.device.opened;
+      const top = [...document.querySelectorAll('.status-item')].map(el => el.textContent).join(' | ');
+      const pending = await note('Last run:');
+      await click('Read keyboard');
+      await idle();
+      const checkText = scenario === 'applied' ? 'Calibration verified' : scenario === 'partial' ? 'not verifiable' : 'Does not match the last calibration run';
+      notes.push(await note(checkText));
+      const sectionCheck = [...document.querySelectorAll('.inspector [role="status"]')].map(el => el.textContent).find(text => text.includes(checkText)) ?? '';
+      const after = await note(scenario === 'applied' || scenario === 'otherUnit' ? 'Calibrated' : scenario === 'partial' ? 'Incomplete calibration' : 'Not calibrated');
+      const unsavedAfter = unsaved();
+      // The check belongs to the page it was computed on: after Disconnect and another read it is gone.
+      let checkAfterReread = null;
+      if (scenario === 'applied') {
+        await click('Disconnect');
+        await note('Not read');
+        await click('Read keyboard');
+        await idle();
+        await note('Calibrated');
+        checkAfterReread = [...document.querySelectorAll('.inspector [role="status"]')].map(el => el.textContent)
+          .filter(text => /Calibration verified|Does not match|not verifiable|Last run/.test(text));
       }
-      // An unconfirmed run adopts nothing of the returning keyboard: the section shows it as not read.
-      const after = await note(scenario === 'applied' ? 'Calibrated' : 'Not read');
       return { scenario, notes, before, after, confirmation, lost, exportOffered, readButtons, finishBefore, count, quiet, missingHint,
-        unsaved: unsaved(), writes: fake.log.writes.slice(writesBefore), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
-    }, { scenario, interrupted, endUnknown });
+        untouched, top, pending, sectionCheck, checkAfterReread, unsaved: unsavedAfter, writes: fake.log.writes.slice(writesBefore),
+        viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
+    }, { scenario, interrupted, endUnknown, sentNote });
 
     assert.deepEqual(result.viewport, [1280, 720]);
     assert.ok(result.width <= 1280, `no horizontal scroll (${result.width})`);
@@ -146,21 +170,28 @@ async function run(page, url, scenario) {
     assert.equal(result.readButtons, true, 'reads are blocked while calibrating');
     assert.equal(result.finishBefore, true, 'Finish needs at least one key');
     assert.equal(result.quiet, 0, 'no read while keys are pressed');
+    if (['applied', 'unconfirmed', 'otherUnit', 'partial'].includes(scenario)) {
+      assert.deepEqual(result.writes, [START, END], 'each frame once, never retried');
+      assert.equal(result.untouched, true, 'the returning keyboard is not read or opened before Read keyboard');
+      assert.match(result.top, /Not read/, 'the session is cleared');
+      assert.doesNotMatch(result.top, /1\.5\.7/);
+    }
     if (scenario === 'applied') {
       assert.match(result.lost, /Back Light off/);
       assert.equal(result.missingHint, '');
-      assert.deepEqual(result.writes, [START, END]);
+      assert.match(result.pending, /Last run: 68 of 68 keys\. Read the keyboard to verify it\./);
+      assert.equal(result.notes.at(-1), 'Calibration verified (68 of 68 keys match this run)');
+      assert.equal(result.sectionCheck, 'Calibration verified (68 of 68 keys match this run).');
+      assert.deepEqual(result.checkAfterReread, [], 'a later read of the page does not carry the check');
       assert.match(result.unsaved, /No unsaved changes recorded/, 'the restart discarded the unsaved edit');
     } else if (scenario === 'unconfirmed') {
-      assert.equal(result.missingHint, "65 keys not pressed yet. Finish now: Studio won't reconnect automatically.");
-      assert.deepEqual(result.writes, [START, END], 'never retried');
-      assert.match(result.notes[0], /Page 0x18 is unchanged/);
+      assert.match(result.notes.at(-1), /^Does not match the last calibration run \(\d+ of 68 keys match; page 0x18 is unchanged since before the run/);
     } else if (scenario === 'otherUnit') {
-      assert.deepEqual(result.writes, [START, END]);
-      assert.match(result.notes[0], /does not match this run; it may be a different keyboard\. Studio did not use it/);
-      assert.equal(result.state, 'Not read', 'nothing of the returning keyboard is shown');
-      assert.match(result.top, /Not read/);
-      assert.doesNotMatch(result.top, /1\.5\.7/, 'the firmware of the old session is cleared too');
+      assert.equal(result.notes.at(-1), "Does not match the last calibration run (0 of 68 keys match; 68 of 68 keys hold a min other than this run's)");
+    } else if (scenario === 'partial') {
+      assert.equal(result.missingHint, "65 keys not pressed yet. Finish now: the result can't be verified.");
+      assert.match(result.pending, /Last run: 3 of 68 keys pressed; not verifiable/);
+      assert.equal(result.notes.at(-1), '3 of 68 keys pressed; not verifiable');
     } else if (scenario === 'finishing') {
       assert.deepEqual(result.writes, [START, END], 'each frame once');
       assert.equal(result.stray, false, 'not the "still calibrating" note: the end frame was sent');

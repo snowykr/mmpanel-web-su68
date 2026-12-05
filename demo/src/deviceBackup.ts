@@ -16,9 +16,11 @@ import type { J2w68MacroStep } from '../../tools/j2w68_frames.ts';
 
 export const deviceBackupSchema = 'su68.backup.v1';
 // Every image a backup holds, in the order a full read takes them.
-export const deviceBackupKeys: readonly J2w68ImageKey[] = [
+export const deviceBackupKeys = [
   'dev', 'm1', 'm2', 'm3', 'p1', 'p2', 'p3', 'light', 'mb', 'mt', 'me', 'mc', 'combo', 'g24',
-];
+] as const satisfies readonly J2w68ImageKey[];
+// The restorable images; page 0x18 is not one of them (see `calibration`).
+export type DeviceBackupKey = typeof deviceBackupKeys[number];
 
 export type DeviceBackupFile = {
   schema: typeof deviceBackupSchema;
@@ -26,7 +28,7 @@ export type DeviceBackupFile = {
   firmware: string;
   device: { vendorId: number; productId: number; productName?: string };
   // Lower-case hex of each complete image.
-  images: Record<J2w68ImageKey, string>;
+  images: Record<DeviceBackupKey, string>;
   // LE32 crc_value of each bank as its *_CRC_INIT reply reported it.
   bankTokens: { m1: number; m2: number; m3: number };
   // Steps of macros written and verified in the page session that made the backup,
@@ -40,7 +42,7 @@ export type DeviceBackup = {
   createdAt: string;
   firmware: string;
   productName?: string;
-  images: Required<Pick<J2w68Images, typeof deviceBackupKeys[number]>>;
+  images: Required<Pick<J2w68Images, DeviceBackupKey>>;
   bankTokens: { m1: number; m2: number; m3: number };
   // By Programming layer index.
   macroSteps: readonly [J2w68KnownMacroSteps, J2w68KnownMacroSteps, J2w68KnownMacroSteps];
@@ -74,7 +76,7 @@ export function buildDeviceBackup(
   return {
     schema: deviceBackupSchema, createdAt: createdAt.toISOString(), firmware,
     device: { vendorId: 0x2233, productId: 0x0061, ...(productName ? { productName } : {}) },
-    images: Object.fromEntries(deviceBackupKeys.map(key => [key, toHex(images[key]!)])) as Record<J2w68ImageKey, string>,
+    images: Object.fromEntries(deviceBackupKeys.map(key => [key, toHex(images[key]!)])) as Record<DeviceBackupKey, string>,
     bankTokens: { m1: bankTokens.m1, m2: bankTokens.m2, m3: bankTokens.m3 },
     macroSteps: steps,
     ...(images.cal instanceof Uint8Array ? { calibration: toHex(images.cal) } : {}),

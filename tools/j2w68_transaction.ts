@@ -41,7 +41,7 @@
 // itself (so it also saves MixTop), but not ME CRC.
 import { decodeJ2w68Input } from './decode_j2w68.ts';
 import {
-  decodeJ2w68CalibrationInput, decodeJ2w68CalibrationPage, encodeJ2w68CalibrationEnd, encodeJ2w68CalibrationStart, isJ2w68CalibrationStream, j2w68CalibrationProblems, J2W68_CAL_KEYS,
+  decodeJ2w68CalibrationInput, encodeJ2w68CalibrationEnd, encodeJ2w68CalibrationStart, isJ2w68CalibrationStream, J2W68_CAL_KEYS,
   J2W68_CAL_PAGE_BYTES,
 } from './j2w68_calibration.ts';
 import {
@@ -1700,63 +1700,59 @@ export function runJ2w68FpsEnhanceOnOpenHidDevice(
 // and re-enumerates. Each frame is sent at most once; cancel and reset are never
 // sent. There is no deadline between start and end: only `finish` (the user),
 // an abort (UI Disconnect) or the caller's disconnect handling ends the press
-// phase. The outcome is applied only when the keyboard left the bus, the same
-// keyboard returned, passed the firmware gate, and its page 0x18 differs from
-// the page read before the start and is a complete calibration.
+// phase. After the end frame the runner only waits for the keyboard to leave
+// the bus: it never reconnects, re-opens or reads. No property of the returning
+// keyboard is a stable hardware identity (WebHID has no serial number), so the
+// next Read keyboard the user starts is the user's choice of device, and the
+// run's key minima (verifyJ2w68CalibrationRun in j2w68_calibration.ts) only
+// inform whether that keyboard holds this run's calibration.
 
 export const J2W68_CAL_DISCONNECT_TIMEOUT_MS = 3000;
-export const J2W68_CAL_RECONNECT_TIMEOUT_MS = 15_000;
 
 export type J2w68CalibrationKey = NonNullable<ReturnType<typeof decodeJ2w68CalibrationInput>>;
-export type J2w68CalibrationHooks = J2w68RebootHooks & {
+// What a later read is checked against: the page before the start and the streamed minima.
+export type J2w68CalibrationRun = { before: Uint8Array; minima: readonly (number | null)[]; keys: readonly number[] };
+export type J2w68CalibrationHooks = {
   // Right before the start frame.
   started?(): void;
   // Every stream frame of a labelled key (the caller dedupes by index).
   key?(key: J2w68CalibrationKey): void;
   // Resolves when the user finishes; the end frame follows.
   finish: Promise<void>;
+  // Right before the end frame, with the run (from then on a disconnect is expected).
+  sent?(run: J2w68CalibrationRun): void;
+  // True once the device has left the bus (tracking starts before the call), false after timeoutMs.
+  waitForDisconnect(signal: AbortSignal, timeoutMs: number): Promise<boolean>;
 };
 export type J2w68CalibrationResult = {
-  // applied: see above; unconfirmed: anything else after the start frame. Never retried.
-  outcome: 'applied' | 'unconfirmed';
+  // sent-restarted: both frames were sent once and the keyboard left the bus within the
+  // timeout, as measured; the calibration itself is verified only by a later read.
+  // unconfirmed: anything else after the start frame. Never retried.
+  outcome: 'sent-restarted' | 'unconfirmed';
   framesSent: number;
   frames: Uint8Array[];
   before: J2w68Scene; // DEV_INIT and page 0x18 before the start (with firmware)
-  // DEV_INIT and page 0x18 of the returning keyboard, for diagnosis; the caller
-  // binds and adopts it only when the outcome is applied.
-  after: J2w68Scene | null;
   keys: number[]; // distinct key indices seen in the stream, in first-seen order (at most 68)
   // Per key index 0–67: the lowest stream reading (bytes 6–7), or null if the key was not seen.
-  // The firmware stores exactly this as the record's min (claude-mmpanel-calcancel-…), so it
-  // identifies the keyboard that returns: see `identity`.
+  // The firmware stored exactly this as the record's min (claude-mmpanel-calcancel-…).
   minima: (number | null)[];
-  // matched: all 68 keys were pressed and every new min equals its streamed minimum;
-  // mismatch: a pressed key's does not (it may be a different keyboard); partial: fewer than
-  // 68 keys were pressed, so a match could be a coincidence and identity is not established;
-  // unchecked: no new page 0x18 was read.
-  identity: 'matched' | 'mismatch' | 'partial' | 'unchecked';
   streamFrames: number;
   ended: boolean; // the end frame was sent
   disconnected: boolean;
-  reconnected: J2w68HidDevice | null;
   // Reports other than the stream: counts and at most J2W68_CAL_SAMPLES samples (hex).
   foreign: { statuses: number; unrecognized: number; dropped: number; samples: string[] };
   problems: string[];
 };
 export const J2W68_CAL_SAMPLES = 32;
 export const J2W68_CAL_MAX_QUEUED = 1024;
-export const j2w68CalibrationMismatchProblem = "The reconnected keyboard's calibration does not match this run; it may be a different keyboard.";
-export const j2w68CalibrationPartialProblem = 'Fewer than 68 keys were pressed, so Studio cannot confirm the returning keyboard is this one. Read the keyboard to check.';
 export type J2w68CalibrationOptions = Omit<J2w68TransactionOptions, 'signal'> & {
-  signal: AbortSignal; disconnectTimeoutMs?: number; reconnectTimeoutMs?: number;
+  signal: AbortSignal; disconnectTimeoutMs?: number;
 };
 
 export async function runJ2w68CalibrationOnOpenHidDevice(
   device: J2w68HidDevice, base: J2w68Images, hooks: J2w68CalibrationHooks, options: J2w68CalibrationOptions,
 ): Promise<J2w68CalibrationResult> {
-  const {
-    signal, trace, disconnectTimeoutMs = J2W68_CAL_DISCONNECT_TIMEOUT_MS, reconnectTimeoutMs = J2W68_CAL_RECONNECT_TIMEOUT_MS,
-  } = options;
+  const { signal, trace, disconnectTimeoutMs = J2W68_CAL_DISCONNECT_TIMEOUT_MS } = options;
   const start = encodeJ2w68CalibrationStart();
   const end = encodeJ2w68CalibrationEnd();
   const result = await withJ2w68HidChannel(device, signal, async channel => {
@@ -1764,9 +1760,9 @@ export async function runJ2w68CalibrationOnOpenHidDevice(
     assertBase(before, base.dev!, 'dev');
     assertBase(before, base.cal!, 'cal');
     const outcome: J2w68CalibrationResult = {
-      outcome: 'unconfirmed', framesSent: 0, frames: [j2w68FrameLogical(start), j2w68FrameLogical(end)], before, after: null,
-      keys: [], minima: J2W68_CAL_KEYS.map(() => null), identity: 'unchecked', streamFrames: 0, ended: false, disconnected: false,
-      reconnected: null, foreign: { statuses: 0, unrecognized: 0, dropped: 0, samples: [] }, problems: [],
+      outcome: 'unconfirmed', framesSent: 0, frames: [j2w68FrameLogical(start), j2w68FrameLogical(end)], before,
+      keys: [], minima: J2W68_CAL_KEYS.map(() => null), streamFrames: 0, ended: false, disconnected: false,
+      foreign: { statuses: 0, unrecognized: 0, dropped: 0, samples: [] }, problems: [],
     };
     await flushPending(channel, signal, trace);
     // From here on the keyboard may be calibrating: never throw past the end frame, never retry.
@@ -1809,7 +1805,7 @@ export async function runJ2w68CalibrationOnOpenHidDevice(
     for (;;) { const input = await channel.next(signal, 0); if (!input) break; take(input); }
     try {
       signal.throwIfAborted();
-      hooks.sent?.();
+      hooks.sent?.({ before: Uint8Array.from(before.images.cal!), minima: [...outcome.minima], keys: [...outcome.keys] });
       trace?.('tx', end.data);
       outcome.framesSent = 2;
       outcome.ended = true;
@@ -1840,53 +1836,7 @@ export async function runJ2w68CalibrationOnOpenHidDevice(
     }
     return outcome;
   }, { maxQueued: J2W68_CAL_MAX_QUEUED });
-  if (!result.disconnected) return result;
-  let next: J2w68HidDevice | null = null;
-  try {
-    next = await hooks.reconnect(signal, reconnectTimeoutMs);
-  } catch (failure) {
-    result.problems.push(`Finding the keyboard again failed: ${reason(failure)}`);
-  }
-  if (!next) {
-    if (!result.problems.some(text => text.startsWith('Finding'))) {
-      result.problems.push(`The keyboard did not come back within ${reconnectTimeoutMs} ms.`);
-    }
-    return result;
-  }
-  result.reconnected = next;
-  try {
-    const after = await withJ2w68HidChannel(next, signal, async channel => {
-      await flushPending(channel, signal, trace);
-      return readJ2w68Scene(channel, ['dev', 'cal'], { signal, trace }, null, { firmware: true });
-    });
-    result.after = after;
-    if (after.firmware !== J2W68_VERIFIED_FIRMWARE) {
-      result.problems.push(`After the calibration the keyboard reports firmware ${after.firmware ?? 'none'}, not ${J2W68_VERIFIED_FIRMWARE}.`);
-    } else {
-      const cal = after.images.cal!;
-      if (sameBytes(cal, result.before.images.cal)) result.problems.push('Page 0x18 is unchanged: the keyboard did not store a new calibration.');
-      else {
-        // The fingerprint: every pressed key's stored min is the lowest reading this run streamed for it.
-        const records = decodeJ2w68CalibrationPage(cal);
-        const mismatched = result.minima.flatMap((low, index) => {
-          if (low === null) return [];
-          const { row, col } = J2W68_CAL_KEYS[index];
-          return records[row * 15 + col].min === low ? [] : [index];
-        });
-        // Identity needs all 68 keys: a few minima can match another keyboard by coincidence.
-        result.identity = mismatched.length ? 'mismatch' : result.keys.length < J2W68_CAL_KEYS.length ? 'partial' : 'matched';
-        if (mismatched.length) {
-          result.problems.push(`${j2w68CalibrationMismatchProblem} ${mismatched.length} of ${result.keys.length} pressed key(s) differ, the first at index ${mismatched[0]}.`);
-        } else if (result.identity === 'partial') {
-          result.problems.push(j2w68CalibrationPartialProblem);
-        }
-        result.problems.push(...j2w68CalibrationProblems(cal));
-      }
-    }
-  } catch (failure) {
-    result.problems.push(`Reading DEV_INIT and page 0x18 after the calibration failed: ${reason(failure)}`);
-  }
-  if (result.problems.length === 0) result.outcome = 'applied';
+  if (result.ended && result.disconnected && result.problems.length === 0) result.outcome = 'sent-restarted';
   return result;
 }
 

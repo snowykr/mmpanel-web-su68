@@ -114,7 +114,12 @@ export function createFakeSu68(init = {}, options = {}) {
     Object.assign(own, {
       vendorId: 0x2233, productId: 0x0061, productName: 'SU68', opened: false,
       collections: [{ usagePage: 0x0c, usage: 0, inputReports: reports, outputReports: reports }],
-      async open() { if (own !== device || !connected) throw gone(); own.opened = true; },
+      async open() {
+        // options.openDelayMs keeps the open pending, as a slow native open does.
+        if (options.openDelayMs) await new Promise(resolve => setTimeout(resolve, options.openDelayMs));
+        if (own !== device || !connected) throw gone();
+        own.opened = true;
+      },
       async close() { own.opened = false; },
       async sendReport(reportId, data) {
         if (own !== device || !connected) throw gone();

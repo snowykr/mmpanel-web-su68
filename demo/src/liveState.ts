@@ -9,7 +9,7 @@ import {
 } from './liveReadSession.ts';
 import {
   J2W68_DRIVER_SAVE_KEYS, J2w68FirmwareError, J2w68StaleError, isJ2w68RunStepConfirmed, j2w68BankKey, j2w68ProgrammingKey,
-  j2w68CalibrationMismatchProblem, j2w68CalibrationPartialProblem, j2w68WriteTarget, type J2w68KnownMacroSteps, type J2w68CalibrationResult, type J2w68DevRebootResult, type J2w68RunResult, type J2w68RunStep, type J2w68StepCheck,
+  j2w68WriteTarget, type J2w68KnownMacroSteps, type J2w68CalibrationResult, type J2w68DevRebootResult, type J2w68RunResult, type J2w68RunStep, type J2w68StepCheck,
 } from '../../tools/j2w68_transaction.ts';
 import {
   J2W68_DEV_CFG_FIELDS, J2W68_MB_LIGHTS, J2W68_MB_MODE, J2W68_MC_LIGHTS, decodeJ2w68MixButtom, decodeJ2w68MixCircle,
@@ -650,27 +650,22 @@ export function calibrationConfirmation(state: LiveState) {
   return { lost, unknown };
 }
 
+export const calibrationSentNote = 'Calibration sent; the keyboard restarted. Read the keyboard to verify.';
+
+// After the run Studio has no keyboard: the session is cleared as on a disconnect
+// (the restart discarded the RAM edits anyway), and the next Read keyboard, the
+// user's choice of device, is checked against the run (verifyJ2w68CalibrationRun).
 export function afterCalibration(state: LiveState, result: J2w68CalibrationResult): { state: LiveState; note: LiveNote } {
   const keys = `${result.keys.length} of 68 keys pressed`;
-  if (result.outcome === 'applied') {
-    return { state: adoptScene(rebootedState(state), result.after!), note: { tone: 'status',
-      text: 'Calibration · saved; keyboard restarted, unsaved edits discarded',
-      detail: `Calibration (${keys}): the keyboard saved page 0x18 and re-enumerated; after it reconnected (firmware ${result.after!.firmware}) every labelled key held a new calibration record and the unbound positions were zero. The restart discarded the unsaved RAM edits, unless the Fn press during calibration saved device settings and lighting first (an ordinary Fn release does; during calibration the captures show no SAVE_END, and whether it saves is not measured). Read the keyboard again to see what was kept.` } };
+  const partial = result.keys.length < 68 ? ` With ${keys}, the read can show the page but cannot verify it.` : '';
+  if (result.outcome === 'sent-restarted') {
+    return { state: rebootedState(state), note: { tone: 'status', text: calibrationSentNote,
+      detail: `Calibration (${keys}): both frames were sent once and the keyboard left the bus, as when it saves page 0x18 and restarts. Studio does not reconnect by itself: no property of the returning keyboard identifies it, so Read keyboard (your choice of device) reads it and checks page 0x18 against this run's key minima. The restart discarded the unsaved RAM edits, unless the Fn press during calibration saved device settings and lighting first (an ordinary Fn release does; during calibration the captures show no SAVE_END, and whether it saves is not measured).${partial}` } };
   }
   const problems = result.problems.join(' ');
   if (result.disconnected) {
-    // Nothing of the returning keyboard is adopted: as after a disconnect.
-    if (result.identity === 'mismatch') {
-      return { state: rebootedState(state), note: { tone: 'alert',
-        text: `Calibration was not confirmed: ${j2w68CalibrationMismatchProblem} Studio did not use it; check which keyboard is connected, then Read keyboard, or Request HID permission to choose it.`,
-        detail: `Calibration (${keys}) was not confirmed. ${problems} The keyboard that came back stores, for at least one pressed key, a min other than the lowest reading this run streamed for it, which on the same keyboard matched exactly (claude-mmpanel-calcancel-…). Studio cleared the session and did not bind that keyboard. Nothing was retried.` } };
-    }
-    if (result.identity === 'partial') {
-      return { state: rebootedState(state), note: { tone: 'alert', text: `Calibration was not confirmed: ${j2w68CalibrationPartialProblem}`,
-        detail: `Calibration (${keys}) was not confirmed. ${problems} Both frames were sent once and a keyboard came back, but only a run with all 68 keys identifies it (a few key minima can match another SU68 by coincidence). Studio cleared the session and did not bind that keyboard. Nothing was retried.` } };
-    }
     return { state: rebootedState(state), note: { tone: 'alert', text: `Calibration was not confirmed: ${problems} Read the keyboard again.`,
-      detail: `Calibration (${keys}) was not confirmed. ${problems} Both frames were sent once and the keyboard left the bus, so its unsaved RAM edits are gone. Studio did not use the returning keyboard. Nothing was retried; calibrate again if needed.` } };
+      detail: `Calibration (${keys}) was not confirmed. ${problems} Both frames were sent once and the keyboard left the bus, so its unsaved RAM edits are gone. Nothing was retried; Read keyboard checks page 0x18 against this run.${partial}` } };
   }
   return { state: forget(state, ['dev', 'cal']), note: { tone: 'alert', text: `Calibration was not confirmed: ${problems} ${calibrationInterruptedNote}`,
     detail: `Calibration (${keys}) was not confirmed. ${problems} The end frame was sent once; the keyboard may still be calibrating. Nothing was retried.` } };

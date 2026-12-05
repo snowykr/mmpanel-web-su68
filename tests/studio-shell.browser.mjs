@@ -21,7 +21,9 @@ import { createFakeSu68 } from './fixtures/fake-su68-hid.mjs';
 // tabs:    the shared Tabs control (WAI-ARIA tabs pattern): roving tabIndex,
 //          ArrowLeft/ArrowRight with wrap-around, Home and End, the hidden Raw
 //          fields tab skipped, every tab's aria-controls naming the tabpanel
-//          that is labelled by the selected tab; no frame is sent.
+//          that is labelled by the selected tab; before any read, every tablist
+//          has exactly one selected tab and its tabpanel (no Layer tablist
+//          until a layer is known); no frame is sent.
 // keepBank: M1 is active; the user reads M2, edits a key there, then presses
 //          Read keyboard: the M2 tab, its snapshot and "Restore previous" stay.
 export async function verifyMacLayer(page, url) {
@@ -100,6 +102,31 @@ async function run(page, url, scenario) {
       const unsaved = () => document.querySelector('section[aria-label="Unsaved changes"]')?.textContent ?? '';
       const notes = [];
       await click('Request HID permission');
+      // In the permission-only preview, before any read: every tablist on every section has exactly one selected tab and its tabpanel.
+      const preRead = [];
+      if (scenario === 'tabs') {
+        for (const section of ['Keymap', 'Lighting', 'Key travel', 'Profiles & backup']) {
+          await nav(section);
+          await new Promise(resolve => setTimeout(resolve, 100));
+          for (const tablist of document.querySelectorAll('[role="tablist"]')) {
+            const chosen = [...tablist.querySelectorAll('[role="tab"]')].filter(el => el.getAttribute('aria-selected') === 'true');
+            const panel = chosen.length === 1 && document.getElementById(chosen[0].getAttribute('aria-controls'));
+            preRead.push({ section, label: tablist.getAttribute('aria-label'), selected: chosen.length,
+              panel: !!panel && panel.getAttribute('role') === 'tabpanel' && panel.getAttribute('aria-labelledby') === chosen[0].id });
+          }
+        }
+        await nav('Keymap');
+        for (const tab of ['Assign', 'Macros', 'Counter-strafe']) {
+          [...document.querySelectorAll('[role="tab"]')].find(el => el.childNodes[0]?.textContent.trim() === tab)?.click();
+          await new Promise(resolve => setTimeout(resolve, 50));
+          for (const tablist of document.querySelectorAll('[role="tablist"]')) {
+            const chosen = [...tablist.querySelectorAll('[role="tab"]')].filter(el => el.getAttribute('aria-selected') === 'true');
+            preRead.push({ section: `Keymap ${tab}`, label: tablist.getAttribute('aria-label'), selected: chosen.length,
+              panel: chosen.length === 1 && document.getElementById(chosen[0].getAttribute('aria-controls'))?.getAttribute('aria-labelledby') === chosen[0].id });
+          }
+        }
+        [...document.querySelectorAll('[role="tab"]')].find(el => el.childNodes[0]?.textContent.trim() === 'Assign')?.click();
+      }
       await click('Read keyboard');
       await idle();
 
@@ -222,7 +249,7 @@ async function run(page, url, scenario) {
           await poll(`${label} tabs`, () => list(label));
           otherWiring.push(...wiring());
         }
-        return { scenario, keymapWiring, keymapSteps, lightingWiring, lightingSteps, rawHidden, panelText, otherWiring,
+        return { scenario, preRead, keymapWiring, keymapSteps, lightingWiring, lightingSteps, rawHidden, panelText, otherWiring,
           writes: [...fake.log.writes], opened: fake.device.opened, viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
 
@@ -321,6 +348,9 @@ async function run(page, url, scenario) {
         'Use layer 2 then Use Mac layer: two one-field DEV writes of key_layer');
     } else if (scenario === 'tabs') {
       assert.deepEqual(result.otherWiring.map(entry => entry.label), ['Magnetic bank', 'Selection', 'Profiles and backup']);
+      assert.ok(result.preRead.length > 0);
+      for (const entry of result.preRead) assert.deepEqual(entry, { ...entry, selected: 1, panel: true }, `${entry.section} ${entry.label} before a read`);
+      assert.ok(!result.preRead.some(entry => entry.label === 'Layer'), 'no Layer tablist before a layer is known');
       for (const entry of [...result.keymapWiring, ...result.lightingWiring, ...result.otherWiring]) {
         assert.ok(entry.label, 'every tablist has an aria-label');
         assert.deepEqual(entry, { label: entry.label, ids: true, roving: true, panel: true }, entry.label);

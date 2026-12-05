@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { decodeJ2w68CalibrationPage, j2w68CalibrationState, J2W68_CAL_KEYS } from '../../../tools/j2w68_calibration';
+import { decodeJ2w68CalibrationPage, j2w68CalibrationCheckText, j2w68CalibrationState, J2W68_CAL_KEYS, type J2w68CalibrationCheck } from '../../../tools/j2w68_calibration';
+import type { J2w68CalibrationRun } from '../../../tools/j2w68_transaction';
 import { Su68Board } from '../Su68Board';
 import { missingBackupImages, type DeviceBackupFile } from '../deviceBackup';
 import type { LiveScene } from '../liveReadSession';
@@ -11,9 +12,11 @@ const stateText = { calibrated: 'Calibrated', uncalibrated: 'Not calibrated', ot
 
 // Manual calibration: `08 30 01`, press every key once, `08 30 02`; the keyboard
 // saves page 0x18 and restarts. Nothing else is sent while it runs.
-export function Calibration({ busy, debug, scene, firmware, calibration, confirmation, backupFile, onStart, onFinish, onReadScene }: {
+export function Calibration({ busy, debug, scene, firmware, calibration, run, check, confirmation, backupFile, onStart, onFinish, onReadScene }: {
   busy: boolean; debug: boolean; scene: LiveScene | null; firmware: string | null;
   calibration: { phase: 'running' | 'finishing'; done: readonly number[] } | null;
+  // The last run not yet checked against a read, and the check of the first read after it.
+  run: J2w68CalibrationRun | null; check: J2w68CalibrationCheck | null;
   confirmation: () => { lost: readonly string[]; unknown: readonly string[] };
   backupFile: () => DeviceBackupFile; onStart: () => void; onFinish: () => void;
   onReadScene: (keys: readonly ('dev' | 'cal')[]) => void;
@@ -61,7 +64,11 @@ export function Calibration({ busy, debug, scene, firmware, calibration, confirm
                 <div className="button-row">
                   <button className="primary" type="button" disabled={!canStart} onClick={() => setConfirming(true)}>Calibrate…</button>
                 </div>
-                {!cal && <Hint>Read the keyboard first.</Hint>}
+                {!cal && !run && <Hint>Read the keyboard first.</Hint>}
+                {run && <p className="status" role="status">{run.keys.length < J2W68_CAL_KEYS.length
+                  ? `Last run: ${run.keys.length} of ${J2W68_CAL_KEYS.length} keys pressed; not verifiable. Read the keyboard to see its calibration.`
+                  : 'Last run: 68 of 68 keys. Read the keyboard to verify it.'}</p>}
+                {check && <p className={check.kind === 'mismatch' ? 'status alert' : 'status'} role="status">{j2w68CalibrationCheckText(check)}.</p>}
               </>}
               {!running && confirming && listed && <div className="confirm" role="group" aria-label="Confirm calibration">
                 <p className="status" role="alert">Calibrate the keys? At the end the keyboard saves the calibration and restarts: unsaved changes on the keyboard are lost (pressing Fn during calibration may save device settings and lighting first; not measured). Calibration can only be undone by calibrating again, or by Fn + O, which resets every setting.</p>
@@ -83,11 +90,11 @@ export function Calibration({ busy, debug, scene, firmware, calibration, confirm
                 <div className="button-row">
                   <button className="primary" type="button" disabled={done.size === 0} onClick={onFinish}>Finish calibration</button>
                 </div>
-                {done.size > 0 && missing > 0 && <Hint>{missing} key{missing === 1 ? '' : 's'} not pressed yet. Finish now: Studio won't reconnect automatically.</Hint>}
+                {done.size > 0 && missing > 0 && <Hint>{missing} key{missing === 1 ? '' : 's'} not pressed yet. Finish now: the result can't be verified.</Hint>}
                 <Hint>Nothing else is sent while calibrating. Disconnect leaves the keyboard calibrating.</Hint>
               </>}
               {running && calibration.phase === 'finishing' && <p className="status" role="status">Finishing: the keyboard saves the calibration and restarts…</p>}
-              {debug && <p className="hint debug-line">Frames: start 08 30 01, end 08 30 02 (each once); reads DEV_INIT and page 0x18 before and after. Never cancel (08 30 03) or reset (08 30 04).</p>}
+              {debug && <p className="hint debug-line">Frames: start 08 30 01, end 08 30 02 (each once); reads DEV_INIT and page 0x18 before; afterwards only waits for the restart (no reconnect). Never cancel (08 30 03) or reset (08 30 04).</p>}
             </div>
           </section>
         </div>
