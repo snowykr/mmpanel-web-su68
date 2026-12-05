@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 export async function verifySnapshotProfiles(page) {
   const result = await page.evaluate(async () => {
     // Use the same pre-bundled React module URLs as the app, so there is one React.
-    const dep = async (source, name) => (await (await fetch(source)).text()).match(new RegExp(`"(/node_modules/\\.vite/deps/${name}\\.js[^"]*)"`))[1];
+    const dep = async (source, name) => (await (await fetch(source)).text()).match(new RegExp(`"([^"]*/\\.vite/deps/${name}\\.js[^"]*)"`))[1];
     const { default: React } = await import(await dep('/src/sections/Profiles.tsx', 'react'));
     const { default: { createRoot } } = await import(await dep('/src/main.tsx', 'react-dom_client'));
     const { LiveProfiles } = await import('/src/sections/Profiles.tsx');
