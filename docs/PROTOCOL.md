@@ -241,6 +241,29 @@ The stock Fn legends on the SU68 are Fn + RAlt + V / B / N / M for "Layer 1 / 2 
   How to read back or save the Mac layer, and whether its edits persist, is unknown. Studio's layer selection accepts 0–2 only, and a KEY write is refused when the `DEV_INIT` it checks reports another layer ("Programming layer N is not active (the keyboard reports layer 4)"). The check uses the `DEV_INIT` read before the frame (in a multi-step run, possibly the previous step's readback); it is not atomic with the frame, so a physical Fn + RAlt + M between that read and the frame would still send the KEY frame to the Mac layer, where no readback detects it.
 - **Unsolicited `SAVE_END` after Fn use.** Every Fn release produced the unsolicited `00 fe …` frame [described below](#a-fn-release-saves-dev-and-lighting); byte 5 was `00` until the first KEY frame of the power session and `c1` afterwards, which is the [sticky last KEY id](#device-status-frames), not a flag for unsaved tables. The Fn release itself is not a Programming save (as in `claude-fn-save-stage-…`, where layer 1 reverted on restart). Such a frame can arrive while a later page read is in progress; `claude-phys9-macmode-20261205t123736z` (`b94bcaa609badc15`) stopped there with "Unexpected reply to page 0x2", and the later rounds drained input before each read.
 
+### Host-selected Mac layer and the per-layer swap
+
+- **`08 02` with `DEV_INIT[2]` = 3 selects the Mac layer from the host,** as MMPanel's Mac button does statically (it sends this frame and then `08 11`, and never reads or saves a fourth layer). In `claude-phys13-mac-select-20261205t134513z` (`c42370f5b997e023`, approved) the frame changed only `DEV_INIT[2]` 0 → 3 and had no reply; physical LWin then reported LALT and LAlt reported LWIN. The same frame with byte 4 = 0 returned to layer 1, the keys reported their own codes, and the final state equalled the start.
+- **A layer-1 mutual remap reproduces the Mac swap on that layer.** In `claude-phys18-swap-20261205t140622z` (`bbc3cc3a05ad8029`, RAM only) LWin `(4,1)` remapped to target `(5,2)` and LAlt `(4,2)` to `(5,1)`: LWin reported LALT and LAlt reported LWIN. Two single resets restored the page. (In `claude-phys17b-…` the same saved swap produced only LALT, because the batch had also turned Win lock on.)
+
+### Calibration and Fn + O
+
+**Stock calibration is two host frames.** Two operator calibrations in stock MMPanel were captured (`claude-mmpanel-cal-20261205t1355z`, `afd2df148e91cb4d`; `claude-mmpanel-calcancel-20261205t1408z`, `6f965bb9540aec86`). Both show the same sequence:
+
+1. At startup MMPanel read every table. When the bank and page tokens were the factory values (after Fn + O), it then sent all seven table saves (`08 c9`/`ca`/`cb`, `08 c1`/`c2`/`c8`, `08 c5`) with its own tokens; no content changed.
+2. Start: `08 30 01` (`MANUAL_CAL_START`). While the operator pressed every key once, the keyboard streamed `08 30 11 …` frames (about 1,600–2,400 per run): byte 5 is the key index 0–67 in press order, bytes 6–7 a little-endian reading that falls while the key is pressed, and bytes 8–9 a little-endian value of 2,300–3,000 (probably the recorded extreme); bytes 3–4 and 10–19 are not interpreted.
+3. End: `08 30 02` (`MANUAL_CAL_END`). The keyboard saved page `0x18` and re-enumerated (about 7 s later MMPanel reconnected).
+
+MMPanel shows no cancel button; `08 30 03` (`MANUAL_CAL_CANCEL`) and `08 30 04` (`MANUAL_CAL_RESET`) were not observed. After each run page `0x18` held per-key values for the 68 labelled positions (min 1,312–1,849, max 2,533–2,912) and zeros at the seven unbound positions (`claude-phys15-calread-20261205t135323z`, `5809b6620734d671`; `claude-phys15-calread-20261205t141004z`, `1a01a4cca50cb30b`). The first field of every record was 0, whereas the [2026-11-23 calibration](#magnetic-thresholds-and-physical-coordinates) left 1; no `08 33` (`MAG_MODEL`) frame was sent in either run, and the meaning of the field is open.
+
+**Fn + O is a factory reset, calibration included.** Pressing Fn + O makes the keyboard pause, re-enumerate and come back with the backlight starting on Space and Fn.
+
+- `claude-phys17a-batch-20261205t140158z` (`91169d40cc14913f`, approved) saved one edit per save group: `LIGHT_CFG` `sw_bright` 0x41 and `is_win_lock` 1 (`08 f2`), M1 Space `fix_down` 190 (`08 c9`), the layer-1 LWin/LAlt swap (`08 c1`), MixEnter R mode 3 (`08 c5`) and Combo slot 0 trigger (self-saving). After a host-side restart every edit was still present (`claude-phys17b-swap-fno-20261205t140227z`, `831e7ebcc06c2875`).
+- One Fn + O then reverted every one of them, rewrote the three bank tokens to `ee ee ee ee`, the Programming page tokens to `4d bd d3 b6` and the MixEnter token to `4f ae 12 12`, and reset all 75 records of page `0x18` to the uncalibrated `00 00 fc 08 c4 09` (`claude-phys17c-after-20261205t140553z`, `79d3835f804db158`). Apart from the tokens the result equalled the factory state read before the batch.
+- From an already factory state Fn + O changed only the tokens (`claude-phys14-fno-20261205t134824z`, `f2e5a235a37fd67b`; `claude-phys14b-after-…`, `37697bb9459767ba`).
+
+So a calibration can be undone only by recalibrating or by Fn + O, which also discards every other saved setting.
+
 ## Persistence and save commands
 
 Edit reports change the working configuration, and readback shows the change at once. A separate command stores a page in nonvolatile memory; without it the edit is lost when the firmware restarts. The one exception found is the keyboard itself: [every Fn release](#a-fn-release-saves-dev-and-lighting) performs the `08 f2` save of DEV and lighting without any host frame. The commands below were each answered by a `SAVE_END` status frame (`00 fe …`) after a delay that depends on the page, while the edit reports themselves return a receipt within about 1 ms.
