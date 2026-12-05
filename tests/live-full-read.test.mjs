@@ -30,13 +30,46 @@ test('a full read adopts the active bank snapshot when none is shown, bound to t
   assert.equal(fake.log.writes.length, 0);
 });
 
-test('a full read replaces a snapshot of another bank with the active bank', async () => {
+test('a full read without a viewed bank replaces a snapshot of another bank with the active bank', async () => {
   const { hid } = rig(0);
   let state = adoptSnapshot(emptyLiveState, await readOwnedSu68Session(hid, signal(), undefined, { bank: 3 }));
   assert.equal(state.snapshot.bank, 3);
   state = adoptFullRead(state, await readOwnedSu68Scene(hid, signal(), fullKeys, state.snapshot));
   assert.equal(state.snapshot.bank, 1);
   assert.equal(state.previous, null);
+});
+
+test('a full read keeps the viewed non-active bank snapshot and its restore handle', async () => {
+  const { fake, hid } = rig(0);
+  let state = adoptSnapshot(emptyLiveState, await readOwnedSu68Session(hid, signal(), undefined, { bank: 2 }));
+  const record = state.snapshot.records.find(r => r.row === 2 && r.column === 1);
+  const edit = await applyOwnedSu68Edit(hid, state.snapshot, { ...record, fixedPress: 150 }, signal());
+  ({ state } = afterMagneticEdit(state, edit, 2, 'M2 row 2, column 1', false));
+  const previous = state.previous;
+  assert.ok(previous);
+  const writes = fake.log.writes.length;
+  state = adoptFullRead(state, await readOwnedSu68Scene(hid, signal(), fullKeys, state.snapshot), 2);
+  assert.equal(state.snapshot.bank, 2, 'M1 is active, but M2 is viewed and stays');
+  assert.equal(state.previous, previous);
+  assert.equal(state.snapshot.records.find(r => r.row === 2 && r.column === 1).fixedPress, 150);
+  assert.deepEqual(state.unsaved.map(entry => entry.family), ['m2']);
+  assert.equal(fake.log.writes.length, writes, 'the read sends no settings frame');
+});
+
+test('a full read fills the viewed bank when the shown snapshot is of another bank', async () => {
+  const { hid } = rig(0);
+  let state = adoptSnapshot(emptyLiveState, await readOwnedSu68Session(hid, signal(), undefined, { bank: 1 }));
+  const scene = await readOwnedSu68Scene(hid, signal(), fullKeys, state.snapshot);
+  state = adoptFullRead(state, scene, 3);
+  assert.equal(state.snapshot.bank, 3);
+  assert.equal(state.snapshot.rawBank, scene.images.m3);
+  assert.equal(state.previous, null);
+});
+
+test('the first full read adopts the active bank whatever tab is shown', async () => {
+  const { hid } = rig(2);
+  const state = adoptFullRead(emptyLiveState, await readOwnedSu68Scene(hid, signal(), fullKeys, undefined), 1);
+  assert.equal(state.snapshot.bank, 3);
 });
 
 test('a full read keeps a same-bank snapshot and its restore handle', async () => {

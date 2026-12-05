@@ -142,3 +142,13 @@ test('labels', () => {
   assert.equal(rebootSettingLabel('fpsEnhance', 0), 'FPS Enhance 0');
   assert.equal(rebootSettingLabel('pfmMode', 1), 'Performance mode Eye (1)');
 });
+
+test('Mac layer (key_layer 3): the performance-mode reboot frame keeps key_layer 3', () => {
+  const dev = unhex(bases.devInit);
+  dev[2] = 3;
+  const { frame, expected, changes } = planJ2w68DevReboot(dev, 'pfmMode', 0);
+  assert.equal(changes, true);
+  assert.equal(hex(j2w68FrameLogical(frame)), '0802050003000100010a013700000100000000'.padEnd(40, '0'));
+  assert.equal(expected[2], 3, 'the Mac layer stays selected after the reboot');
+  assert.deepEqual([...expected].map((byte, i) => byte === dev[i] ? null : [i, byte]).filter(Boolean), [[3, 0]]);
+});

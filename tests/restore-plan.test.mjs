@@ -394,3 +394,36 @@ test('restore a remap over a macro record: remap, reset (clears the count and fl
   assert.deepEqual(plan.notRestored.filter(entry => !/token/.test(entry.item)), []);
   assert.equal(plan.steps[0].request.desRow, 3);
 });
+
+test('restore and the Mac layer (key_layer 3): its selection is restored last with DEV_INIT; its keys are not in the backup', () => {
+  const label = step => step.label.replace(/ \((KEY frames|08 f2).*$/, '');
+  // A backup taken on the Mac layer, restored onto a keyboard on layer 1.
+  const macShown = shownFrom(pages());
+  macShown.images.dev[2] = 3;
+  macShown.images.p2[record(1, 1)] = 3; macShown.images.p2[record(1, 1) + 4] = 3;
+  const fromMac = planDeviceRestore(backupOf(macShown), shownFrom(pages()), { saves: ['p2', 'driver'] });
+  assert.equal(fromMac.refused, null);
+  assert.deepEqual(fromMac.steps.map(label), [
+    'Select Programming layer 2',
+    'Layer 2 Q (row 1, column 1): FN layer 3',
+    'Save Programming layer 2',
+    'DEV_INIT keyLayer: 1 → 3',
+    'Save device settings and lighting',
+  ], 'the Programming layers first, then the Mac layer selected as in the backup');
+  assert.deepEqual(fromMac.steps.at(-2).request, { kind: 'dev', field: 'keyLayer', value: 3 });
+  // A layer-1 backup planned for a keyboard on the Mac layer: the planner leaves the Mac layer
+  // first, but Studio refuses every plan with KEY steps or a layer selection while the Mac layer
+  // is active (DeviceStudio, tests/studio-shell.browser.mjs), so this plan is never sent.
+  const backupShown = shownFrom(pages());
+  backupShown.images.p2[record(1, 1)] = 3; backupShown.images.p2[record(1, 1) + 4] = 3;
+  const onMac = shownFrom(pages());
+  onMac.images.dev[2] = 3;
+  const toMac = planDeviceRestore(backupOf(backupShown), onMac, { saves: ['p2', 'driver'] });
+  assert.deepEqual(toMac.steps.map(label), [
+    'Select Programming layer 2',
+    'Layer 2 Q (row 1, column 1): FN layer 3',
+    'Save Programming layer 2',
+    'Select Programming layer 1',
+    'Save device settings and lighting',
+  ]);
+});

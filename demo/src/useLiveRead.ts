@@ -61,6 +61,9 @@ export function useLiveRead() {
   const [error, setError] = useState<string | null>(null);
   const [live, setLiveState] = useState<LiveState>(emptyLiveState);
   const [bank, setBank] = useState<J2w68Bank>(1);
+  // The Key travel bank tab, read when a full read finishes.
+  const bankRef = useRef(bank);
+  bankRef.current = bank;
   const [firmware, setFirmware] = useState<string | null>(null);
   const [pageCrcs, setPageCrcs] = useState<readonly { opcode: number; crc: number }[] | null>(null);
   const [page, setPage] = useState<LivePageSummary | null>(null);
@@ -196,8 +199,9 @@ export function useLiveRead() {
   function readAll() {
     return task((hid, signal) => readOwnedSu68Scene(hid, signal, deviceBackupKeys, bound(), { trace: record, firmware: true }),
       scene => {
-        // Every section's images, plus the Key travel snapshot of the active bank.
-        setLive(state => adoptFullRead(state, scene));
+        // Every section's images, plus the Key travel snapshot of the viewed bank
+        // (the active bank on the first read; the tab only moves then).
+        setLive(state => adoptFullRead(state, scene, bankRef.current));
         if (liveRef.current.snapshot) setBank(liveRef.current.snapshot.bank);
         clearDisconnectedNote();
         if (scene.firmware) { setFirmware(scene.firmware); setFullRead({ firmware: scene.firmware, scene }); }

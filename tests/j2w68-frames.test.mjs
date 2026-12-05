@@ -172,7 +172,8 @@ test('DEV refuses dev_mode, trans_mode and the untransmitted byte, and validates
   const preimage = unhex(devOriginal);
   const variant = (offset, value) => { const image = Uint8Array.from(preimage); image[offset] = value; return image; };
   for (const offset of [0, 1, 13]) assert.throws(() => encodeJ2w68DevConfig(variant(offset, preimage[offset] ^ 1), preimage), RangeError);
-  assert.throws(() => encodeJ2w68DevConfig(variant(2, 3), preimage), RangeError, 'key_layer 3');
+  assert.equal(encodeJ2w68DevConfig(variant(2, 3), preimage).changed.join(), 'keyLayer', 'key_layer 3 is the Mac layer');
+  assert.throws(() => encodeJ2w68DevConfig(variant(2, 4), preimage), RangeError, 'key_layer 4');
   assert.throws(() => encodeJ2w68DevConfig(variant(11, 3), preimage), RangeError, 'mag_cfg_layer 3');
   assert.throws(() => encodeJ2w68DevConfig(variant(5, 2), preimage), RangeError, 'is_win_lock is a flag');
   assert.throws(() => encodeJ2w68DevConfig(preimage.subarray(0, 13), preimage), RangeError);

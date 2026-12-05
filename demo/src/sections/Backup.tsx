@@ -48,7 +48,7 @@ export function Backup({ busy, debug, scene, firmware, backupFile, onRunPlan, se
       <section className="card" aria-label="Backup">
         <div className="card-head"><h3>Backup</h3></div>
         <div className="card-body">
-          <Hint>A backup holds every setting Studio can read, except the Mac layer (it cannot be read). Use Read keyboard first.</Hint>
+          <Hint>A backup holds every setting Studio can read, except the Mac layer's keys (they cannot be read). Use Read keyboard first.</Hint>
           <p className="hint" role="status">{missing.length === 0 && firmware
             ? `All ${deviceBackupKeys.length} images are shown (firmware ${firmware}).`
             : `Read: ${deviceBackupKeys.length - missing.length} of ${deviceBackupKeys.length} parts${debug && missing.length ? ` (missing ${missing.join(', ')})` : ''}${firmware ? '' : '; firmware not read'}. Use Read keyboard to read them all.`}</p>
@@ -80,7 +80,7 @@ export function Backup({ busy, debug, scene, firmware, backupFile, onRunPlan, se
           {error && <p className="status" role="alert">{error}</p>}
           {backup && <section aria-label="Restore from backup">
             <p className="hint" role="status">Backup {backup.name}: made {backup.data.createdAt} on firmware {backup.data.firmware}; macro steps known for {macroCount} macro record(s).</p>
-            <Hint>The restore plan is built from what was last read: use Read keyboard first. It stops at the first change that is not confirmed. The Mac layer is not restored.</Hint>
+            <Hint>The restore plan is built from what was last read: use Read keyboard first. It stops at the first change that is not confirmed. The Mac layer's keys are not restored; which layer is selected is, with the device settings.</Hint>
             <fieldset>
               <legend>Restore these parts</legend>
               <div className="check-grid">{restoreFamilies.map(family => <label key={family} className="check">

@@ -41,14 +41,13 @@ export function DeviceStudio() {
   const shownSection = section === 'debug' && !debug ? 'travel' : section;
   const refused = keyEditsRefused(live.scene);
   // While the Mac layer (or any layer byte outside 0–2) is active, every KEY
-  // write, Programming save, counter-strafe write, layer selection and plan with
-  // KEY steps is refused here, whichever control asks for it.
+  // write, Programming save, counter-strafe write and plan with KEY steps is
+  // refused here, whichever control asks for it. Selecting a layer is allowed.
   const refuse = (what: string) => pushAlert({}, `${what} refused. ${macLayerReason}`);
   const writes: WriteProps = {
     busy, debug, scene: live.scene, unsaved: live.unsaved, macroSteps: live.macroSteps, selfSavedUnknown: live.selfSavedUnknown,
     onReadScene: live.onReadScene,
-    onWrite: (request, label) => refused && (isKeyWrite(request) || (request.kind === 'dev' && request.field === 'keyLayer'))
-      ? refuse(label) : live.onWrite(request, label),
+    onWrite: (request, label) => refused && isKeyWrite(request) ? refuse(label) : live.onWrite(request, label),
     onSave: (request, label) => refused && isKeySave(request) ? refuse(label) : live.onSave(request, label),
     onWriteCounterStrafe: mode => refused ? refuse('Counter-strafe') : live.onWriteCounterStrafe(mode),
     onWriteBatch: (steps, label) => refused && steps.some(step => isKeyWrite(step.request)) ? refuse(label) : live.onWriteBatch(steps, label),

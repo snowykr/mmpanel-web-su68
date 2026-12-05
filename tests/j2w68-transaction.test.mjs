@@ -277,6 +277,18 @@ test('DEV: one field from the fresh DEV_INIT; forbidden fields are refused befor
   assert.equal(fake.log.requests.length, 2, 'refused requests read nothing');
 });
 
+test('DEV: key_layer 3 (the Mac layer, Fn + RAlt + M) is one verified DEV write; 4 is refused before any I/O', async () => {
+  const fake = await device();
+  const result = await write(fake, { kind: 'dev', field: 'keyLayer', value: 3 }, unhex(bases.devInit));
+  assert.equal(result.outcome, 'applied');
+  assert.equal(hex(result.frame), '0802050003010100010a01370000010000000000');
+  assert.deepEqual(result.after.images.dev, devWith(2, 3));
+  await assert.rejects(write(fake, { kind: 'dev', field: 'keyLayer', value: 4 }, result.after.images.dev), RangeError);
+  // KEY writes are refused while the Mac layer is active: no Programming page belongs to it.
+  await assert.rejects(write(fake, { kind: 'key-reset', layer: 0, row: 2, col: 1 }, fake.pages[0x02].slice()), J2w68StaleError);
+  assert.equal(fake.log.writes.length, 1);
+});
+
 test('DEV: magnetic bank activation checks all three banks and only DEV_INIT[11] may change', async () => {
   const fake = await device();
   const result = await write(fake, { kind: 'dev', field: 'magCfgLayer', value: 2 }, unhex(bases.devInit));

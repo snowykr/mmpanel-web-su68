@@ -38,18 +38,22 @@ export function Keymap(props: WriteProps & { macroDraft: MacroDraft; setMacroDra
           options={[{ id: 'assign', label: 'Assign' }, { id: 'macros', label: 'Macros' }, { id: 'combos', label: 'Combos' }, { id: 'strafe', label: 'Counter-strafe' }]} />
         {perLayer && <Tabs label="Layer" size="small" value={shownLayer} onChange={setViewLayer} options={layerTabs} />}
         {perLayer && typeof shownLayer === 'number' && dev && shownLayer !== active && (
-          <button className="quiet" type="button" disabled={busy || !dev || refused}
-            title={refused ? macLayerReason : undefined}
+          <button className="quiet" type="button" disabled={busy || !dev}
             onClick={() => onWrite({ kind: 'dev', field: 'keyLayer', value: shownLayer }, `Select Programming layer ${shownLayer + 1}`)}>
             Use layer {shownLayer + 1}</button>
+        )}
+        {perLayer && shownLayer === 'mac' && dev && !mac && (
+          <button className="quiet" type="button" disabled={busy || !dev}
+            onClick={() => onWrite({ kind: 'dev', field: 'keyLayer', value: 3 }, 'Select the Mac layer')}>
+            Use Mac layer</button>
         )}
         <span className="toolbar-spacer" />
         {dev ? <RefreshButton label="Read layers" disabled={busy} onClick={() => onReadScene(['dev', 'p1', 'p2', 'p3'])} />
           : <button className="primary" type="button" disabled={busy} onClick={() => onReadScene(['dev', 'p1', 'p2', 'p3'])}>Read layers</button>}
       </div>
-      {refused && <p className="notice-inline alert" role="status">{macLayerReason} {mac ? 'Switch the layer on the keyboard to edit keys.' : ''}</p>}
+      {refused && <p className="notice-inline alert" role="status">{macLayerReason} {mac ? 'Use layer 1, 2 or 3 to edit keys.' : ''}</p>}
       {perLayer && shownLayer === 'mac'
-        ? <p className="hint" role="status">Mac layer can't be read yet.</p>
+        ? <p className="hint" role="status">Mac layer can't be read yet. It swaps Win and Alt.</p>
         : perLayer && typeof shownLayer === 'number' && shownLayer !== active
           ? <p className="hint" role="status">Layer {shownLayer + 1} is not active. Studio edits the active layer; use layer {shownLayer + 1} to edit it.</p>
           : perLayer && <>

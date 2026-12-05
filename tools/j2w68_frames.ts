@@ -420,7 +420,8 @@ export function encodeJ2w68DevConfig(
     if (refusal) throw new RangeError(refusal);
   }
   J2W68_DEV_CFG_FIELDS.forEach((name, i) => { if (devFlagFields.includes(name)) flag(name, image[i]); });
-  layerIndex('key_layer', image[2]);
+  // key_layer 3 is the firmware's Mac layer (Fn + RAlt + M), measured 2026-12-05.
+  int('key_layer', image[2], 0, 3);
   layerIndex('mag_cfg_layer', image[11]);
   const reboots = changed.some(name => (J2W68_REBOOT_DEV_FIELDS as readonly string[]).includes(name));
   if (reboots && !acknowledgeReboot) throw new J2w68RebootRequiredError();

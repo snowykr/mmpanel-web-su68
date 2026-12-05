@@ -914,7 +914,8 @@ function planJ2w68Write(request: J2w68WriteRequest): Plan {
       }
       const index = J2W68_DEV_CFG_FIELDS.indexOf(field);
       const max = field === 'sleepDelay' || field === 'fastSleepDelay' ? 0xff
-        : field === 'keyLayer' || field === 'magCfgLayer' ? 2 : 1;
+        // keyLayer 3 is the firmware's Mac layer (Fn + RAlt + M): LWin and LAlt swapped.
+        : field === 'keyLayer' ? 3 : field === 'magCfgLayer' ? 2 : 1;
       intIn(field, value, 0, max);
       const reads: J2w68ImageKey[] = field === 'magCfgLayer' ? ['dev', 'm1', 'm2', 'm3'] : ['dev'];
       return {

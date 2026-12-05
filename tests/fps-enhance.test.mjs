@@ -168,3 +168,15 @@ test('the reboot discards unsaved state as a restart does, and keeps what was sa
   const state = { ...emptyLiveState, generation: 4, unsaved: [{ family: 'm1', changes: ['x'] }], unsavedDevice: {} };
   assert.deepEqual(rebootedState(state), { ...emptyLiveState, generation: 4 });
 });
+
+test('Mac layer (key_layer 3): the reboot frame saves DEV_INIT with key_layer 3 kept, as a Fn release would', async () => {
+  const macDev = bases.devInit.slice(0, 4) + '03' + bases.devInit.slice(6);
+  const fake = rig({}, { pages: { 0x01: macDev, 0x11: bases.lightCfg, 0x06: bases.mb, 0x07: auxLighting.mixTop, 0x08: auxLighting.mixEnter } });
+  const state = await shown(fake);
+  assert.match(fpsEnhanceConfirmation(state, 0).text, /keyLayer 3,.*fpsEnhance 1 → 0/);
+  const result = await fps(fake, state, 0);
+  assert.equal(result.outcome, 'applied', result.problems.join(' '));
+  assert.deepEqual(fake.log.writes, ['0802050003010100010a013700000000000000'.padEnd(40, '0')]);
+  assert.equal(result.after.images.dev[2], 3, 'the Mac layer stays selected after the reboot');
+  assert.equal(result.after.images.dev[12], 0);
+});

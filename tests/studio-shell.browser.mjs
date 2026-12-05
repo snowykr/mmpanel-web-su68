@@ -16,8 +16,13 @@ import { createFakeSu68 } from './fixtures/fake-su68-hid.mjs';
 //          Save M1 and the 08 f2 save in order and empties the unsaved list.
 // saveStop: the same, but Save M1 is not confirmed (a bank byte changes during
 //          the save): the queue stops there and the 08 f2 save is never sent.
+// keepBank: M1 is active; the user reads M2, edits a key there, then presses
+//          Read keyboard: the M2 tab, its snapshot and "Restore previous" stay.
 export async function verifyMacLayer(page, url) {
   return run(page, url, 'mac');
+}
+export async function verifyReadKeepsBank(page, url) {
+  return run(page, url, 'keepBank');
 }
 export async function verifySaveAll(page, url) {
   return { saveAll: await run(page, url, 'saveAll'), saveStop: await run(page, url, 'saveStop') };
@@ -93,11 +98,6 @@ async function run(page, url, scenario) {
         notes.push(await note("Mac layer active: edits can't be verified."));
         notes.push(await note("Mac layer can't be read yet"));
         const macActive = !!document.querySelector('[role="tab"][data-tab="mac"] .tab-marker');
-        // Every layer tab only shows that the layer is not active; selecting a layer is refused.
-        await tab('Layer 2');
-        const useLayer = buttons('Use layer 2');
-        const useLayerDisabled = useLayer.length === 1 && useLayer[0].disabled;
-        useLayer.forEach(el => el.click());
         await tab('Macros');
         const macroOffered = buttons('Set macro').some(el => !el.disabled);
         await tab('Counter-strafe');
@@ -111,7 +111,7 @@ async function run(page, url, scenario) {
         layerSaves.forEach(el => el.click());
         await new Promise(resolve => setTimeout(resolve, 300));
         const backupNote = (await nav('Profiles & backup'), await tab('Backup & restore'),
-          await poll('backup note', () => document.body.textContent.includes('except the Mac layer')));
+          await poll('backup note', () => document.body.textContent.includes('except the Mac layer\'s keys')));
         // A backup that differs from the keyboard in one layer-1 key (record 7 remapped on the keyboard).
         let exported = null;
         const originalClick = HTMLAnchorElement.prototype.click;
@@ -136,18 +136,65 @@ async function run(page, url, scenario) {
           restoreRefusal = await note('Restore from backup refused.');
         }
         await new Promise(resolve => setTimeout(resolve, 300));
-        return { scenario, layer, notes, macActive, useLayerDisabled, macroOffered, strafeDisabled, layerSaveDisabled, backupNote, restoreRefusal,
+        // The reboot settings stay offered; their confirmation says the Mac layer stays selected.
+        await nav('Device');
+        await click('Turn FPS Enhance off');
+        const fpsConfirm = await note('Reboot the keyboard to turn FPS Enhance off?');
+        await click('Cancel');
+        await click('Switch to Beast');
+        const pfmConfirm = await note('Reboot the keyboard to switch the performance mode to Beast?');
+        await click('Cancel');
+        const refusedWrites = [...fake.log.writes];
+        // Selecting a layer is a verified DEV write and stays allowed: leave the Mac layer, then return to it.
+        await nav('Keymap');
+        await tab('Assign');
+        await tab('Layer 2');
+        await click('Use layer 2');
+        await idle();
+        await poll('layer 2 active', () => [...document.querySelectorAll('.status-item')]
+          .find(el => el.textContent.startsWith('Layer') && el.textContent.includes('2')));
+        await tab('Mac');
+        await click('Use Mac layer');
+        await idle();
+        const layerAfter = await poll('Mac again', () => [...document.querySelectorAll('.status-item')]
+          .find(el => el.textContent.startsWith('Layer') && el.textContent.includes('Mac'))?.textContent);
+        return { scenario, layer, layerAfter, refusedWrites, fpsConfirm, pfmConfirm, notes, macActive, macroOffered, strafeDisabled, layerSaveDisabled, backupNote, restoreRefusal,
+          writes: [...fake.log.writes], opened: fake.device.opened, viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
+      }
+
+      const editor = () => document.querySelector('section[aria-label="Key editor"]');
+      const setField = async (label, value) => {
+        const field = await poll(label, () => [...editor().querySelectorAll('label')]
+          .find(el => el.firstElementChild?.textContent === label)?.querySelector('input'));
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, value);
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      if (scenario === 'keepBank') {
+        await poll('M1 editor', () => editor()?.querySelector('h3')?.textContent.includes('M1'));
+        await tab('M2');
+        await click('Read M2');
+        await idle();
+        await poll('M2 editor', () => editor()?.querySelector('h3')?.textContent.includes('M2'));
+        (await poll('Q key', () => document.querySelector('button[aria-label^="Q, row 1, column 1"]'))).click();
+        await setField('Actuation point', '170');
+        await click('Apply');
+        notes.push(await note('M2 row 1, column 1'));
+        const restoreBefore = buttons('Restore previous').some(el => !el.disabled);
+        const writesBefore = fake.log.writes.length;
+        await click('Read keyboard');
+        await idle();
+        await new Promise(resolve => setTimeout(resolve, 300));
+        const selected = document.querySelector('[role="tab"][aria-selected="true"][data-tab="2"]') !== null;
+        return { scenario, notes, restoreBefore, selected, heading: editor()?.querySelector('h3')?.textContent,
+          restoreAfter: buttons('Restore previous').some(el => !el.disabled), readWrites: fake.log.writes.length - writesBefore,
+          bankItem: [...document.querySelectorAll('.status-item')].find(el => el.textContent.startsWith('Bank'))?.textContent,
           writes: [...fake.log.writes], opened: fake.device.opened, viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
 
       // saveAll
-      const editor = () => document.querySelector('section[aria-label="Key editor"]');
       await poll('M1 editor', () => editor()?.querySelector('h3')?.textContent.includes('M1'));
       (await poll('Q key', () => document.querySelector('button[aria-label^="Q, row 1, column 1"]'))).click();
-      const field = await poll('Actuation point', () => [...editor().querySelectorAll('label')]
-        .find(el => el.firstElementChild?.textContent === 'Actuation point')?.querySelector('input'));
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, '170');
-      field.dispatchEvent(new Event('input', { bubbles: true }));
+      await setField('Actuation point', '170');
       await click('Apply');
       notes.push(await note('M1 row 1, column 1'));
       await nav('Lighting');
@@ -178,13 +225,25 @@ async function run(page, url, scenario) {
     if (scenario === 'mac') {
       assert.match(result.layer, /Mac/);
       assert.equal(result.macActive, true, 'the Mac tab is marked active');
-      assert.equal(result.useLayerDisabled, true, 'layer selection is refused');
       assert.equal(result.macroOffered, false, 'no macro write is offered');
       assert.equal(result.strafeDisabled, true, 'counter-strafe is refused');
       assert.equal(result.layerSaveDisabled, true, 'no Programming save is offered');
       assert.equal(result.backupNote, true);
       assert.ok(/refused/.test(result.restoreRefusal) || result.restoreRefusal === 'plan not offered', result.restoreRefusal);
-      assert.deepEqual(result.writes, [], 'no settings frame (KEY or any other) was sent');
+      assert.deepEqual(result.refusedWrites, [], 'no settings frame was sent for the refused edits or the cancelled reboots');
+      assert.match(result.fpsConfirm, /The Mac layer stays selected after the reboot\./);
+      assert.match(result.pfmConfirm, /The Mac layer stays selected after the reboot\./);
+      assert.match(result.layerAfter, /Mac/);
+      assert.deepEqual(result.writes.map(frame => [frame.slice(0, 4), frame.slice(8, 10)]), [['0802', '01'], ['0802', '03']],
+        'Use layer 2 then Use Mac layer: two one-field DEV writes of key_layer');
+    } else if (scenario === 'keepBank') {
+      assert.equal(result.restoreBefore, true);
+      assert.equal(result.selected, true, 'the M2 tab stays selected');
+      assert.match(result.heading, /M2/);
+      assert.equal(result.restoreAfter, true, 'Restore previous survives Read keyboard');
+      assert.match(result.bankItem, /M1/, 'M1 stays the active bank');
+      assert.equal(result.readWrites, 0);
+      assert.deepEqual(result.writes.map(frame => frame.slice(0, 6)), ['083101'], 'one type-1 M2 edit');
     } else if (scenario === 'saveStop') {
       assert.match(result.notes[2], /Save M1 was not confirmed/);
       assert.match(result.notes[3], /Stopped at M1/);

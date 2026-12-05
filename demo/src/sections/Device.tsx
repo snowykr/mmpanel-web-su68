@@ -4,7 +4,7 @@ import { decodeJ2w68DevConfig, decodeJ2w68G24Config } from '../../../tools/j2w68
 import type { J2w68DevWritableField } from '../../../tools/j2w68_transaction';
 import type { J2w68RebootDevField } from '../../../tools/j2w68_frames';
 import { Hint, NumberField, RefreshButton, SelectField, Toggle, valid } from '../ui';
-import type { WriteProps } from './types';
+import { layerByte, type WriteProps } from './types';
 
 // Device settings: one DEV_INIT field per write; FPS Enhance and the performance
 // mode are separate confirmed actions because they reboot the keyboard.
@@ -44,6 +44,8 @@ export function Device({ busy, debug, scene, onReadScene, onWrite, onSetRebootSe
   // Only the one reboot field may differ in the reboot frame: an unapplied device-setting value must be applied or cleared first.
   const isPending = (field: DevField, pick: DevicePick | undefined) => { const shown = shownOf(field, pick); return !Number.isNaN(shown) && shown !== current(field); };
   const pendingDraft = delayFields.some(field => isPending(field, picks[field])) || isPending(debugField, debugPick);
+  // DEV_INIT is saved whole, key_layer included: the Mac layer (3) stays selected.
+  const macSelected = layerByte(scene) === 3;
   const confirmation = rebootConfirm === null ? null : rebootConfirmation(rebootConfirm.field, rebootConfirm.value);
   const debugShown = shownOf(debugField, debugPick);
   const [debugLabel, debugMax] = devLabels[debugField];
@@ -113,7 +115,8 @@ export function Device({ busy, debug, scene, onReadScene, onWrite, onSetRebootSe
           {pendingDraft && <Hint>Apply or clear the changed sleep delay{debug ? ' or raw device setting' : ''} first.</Hint>}
           {config && pfm !== 0 && pfm !== 1 && <Hint>Studio does not change the performance mode from {pfmModeNames[pfm ?? -1] ?? `mode ${pfm}`}.</Hint>}
           {confirmation && rebootConfirm !== null && <div className="confirm" role="group" aria-label={rebootConfirm.field === 'pfmMode' ? 'Confirm performance mode' : 'Confirm FPS Enhance'}>
-            <p className="status" role="alert">Reboot the keyboard to {rebootName}? Device settings are saved; every other unsaved change on the keyboard is lost.</p>
+            <p className="status" role="alert">Reboot the keyboard to {rebootName}? Device settings are saved; every other unsaved change on the keyboard is lost.{macSelected
+              ? ' The Mac layer stays selected after the reboot.' : ''}</p>
             {confirmation.lost.length > 0 && <ul aria-label="Unsaved edits the reboot discards">{confirmation.lost.map((entry, i) => <li key={i}>{entry}</li>)}</ul>}
             {confirmation.unknown.length > 0 && <ul aria-label="Self-saving writes with an unknown outcome">{confirmation.unknown.map((entry, i) => <li key={i}>{entry}</li>)}</ul>}
             {confirmation.lost.length === 0 && <Hint>No unsaved change is listed in this session.</Hint>}
