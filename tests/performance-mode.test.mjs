@@ -9,6 +9,8 @@ import { readOwnedSu68Scene, setOwnedSu68DevReboot, writeOwnedSu68 } from '../de
 import {
   adoptScene, afterDevReboot, afterWrite, emptyLiveState, pfmModeLabel, rebootConfirmation, rebootSettingLabel,
 } from '../demo/src/liveState.ts';
+// A note's one-line text and its details, as the Studio notice shows both.
+const full = note => `${note.text} ${note.detail ?? ''}`;
 
 // Performance mode (pfm_mode, DEV_INIT[3]; claude-y-pfm-20261123t171153z): a DEV
 // frame that changes it to 0 (Beast) saves DEV and reboots exactly like FPS
@@ -82,7 +84,7 @@ test('applied: Beast and back to Eye, one frame each, DEV_INIT read back after t
   assert.deepEqual(fake.pages[0x07], unhex(auxLighting.mixTop), 'the unsaved MixTop edit was discarded');
   const after = afterDevReboot(state, result, 0);
   assert.equal(after.note.tone, 'status');
-  assert.match(after.note.text, /^Performance mode Beast \(0\): the keyboard saved DEV_INIT and rebooted.*read back exactly as sent/);
+  assert.match(after.note.detail, /^Performance mode Beast \(0\): the keyboard saved DEV_INIT and rebooted.*read back exactly as sent/);
   assert.deepEqual(after.state.unsaved, []);
   assert.deepEqual(Object.keys(after.state.scene.images), ['dev']);
 
@@ -100,7 +102,7 @@ test('unchanged: Eye already; no frame, no reboot', async () => {
   const result = await pfm(fake, state, 1);
   assert.equal(result.outcome, 'unchanged');
   assert.deepEqual(fake.log.writes, []);
-  assert.match(afterDevReboot(state, result, 1).note.text, /^Performance mode is already Eye \(1\); no settings frame was sent/);
+  assert.match(afterDevReboot(state, result, 1).note.detail, /^Performance mode is already Eye \(1\); no settings frame was sent/);
 });
 
 test('refusals before any I/O or frame: Balance, Energy, a stale shown DEV_INIT and other firmware', async () => {
@@ -127,7 +129,7 @@ test('unconfirmed: the keyboard does not come back, or DEV_INIT differs after th
   assert.equal(result.outcome, 'unconfirmed');
   assert.match(result.problems.join(' '), /did not come back within 120 ms/);
   assert.equal(lost.log.writes.length, 1);
-  assert.match(afterDevReboot(emptyLiveState, result, 0).note.text, /^Performance mode Beast \(0\) was not confirmed/);
+  assert.match(full(afterDevReboot(emptyLiveState, result, 0).note), /^Performance mode Beast \(0\) was not confirmed/);
   const odd = rig({ onReboot: api => { api.pages[0x01][3] = 1; } });
   const differs = await pfm(odd, await shown(odd, ['dev']), 0);
   assert.equal(differs.outcome, 'unconfirmed');

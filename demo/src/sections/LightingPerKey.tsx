@@ -1,11 +1,11 @@
-import { useState, type ReactNode } from 'react';
+import { useState, type CSSProperties, type ReactNode } from 'react';
 import { su68Matrix } from '../su68Matrix';
 import { Su68Board } from '../Su68Board';
 import type { J2w68WriteRequest } from '../liveReadSession';
 import {
   J2W68_ME_MODE, J2W68_MT_MODE, decodeJ2w68MixEnterHeader, decodeJ2w68MixEnterRecord, decodeJ2w68MixTopRecord,
 } from '../../../tools/j2w68_protocol';
-import { ColourInput, Hint, NumberField, SelectField, Tabs, hex, rgbHex, valid } from '../ui';
+import { ColourInput, Hint, NumberField, SelectField, Tabs, Workbench, hex, rgbHex, valid } from '../ui';
 import type { WriteProps } from './types';
 import { LightNumber, LightSwitch } from './lightingShared';
 
@@ -83,20 +83,22 @@ function usePerKey({ scene, onWrite, onWriteBatch }: WriteProps, state: PerKeySt
   return { row, col, mt, me, top, enter, topMeasured, enterMeasured, argbValid, breathValid, effectValid, target, single, actionReady, checkedKeys, toggle, runBatch };
 }
 
-function PerKeyBoard({ busy, state, toggle, label, colourOf }: {
+function PerKeyBoard({ busy, state, toggle, label, colourOf, textOf }: {
   busy: boolean; state: PerKeyState; toggle: (i: number) => void; label: string; colourOf: (row: number, col: number) => string | null;
+  textOf?: (row: number, col: number) => string;
 }) {
   const { several, position, setPosition, checked } = state;
   return (
     <Su68Board label={label} className="matrix-grid" renderKey={({ row: r, column: c, label: name }, style) => {
       const i = su68Matrix.findIndex(entry => entry.row === r && entry.column === c);
       const colour = colourOf(r, c);
-      return <button key={i} type="button" className="key-cell" style={style}
+      const text = textOf?.(r, c) ?? '';
+      return <button key={i} type="button" className={`key-cell${colour ? ' tinted' : ''}`} style={colour ? { ...style, '--tint': colour } as CSSProperties : style}
         aria-pressed={several ? checked.includes(i) : i === position} disabled={several && busy}
         aria-label={several ? `${name}, row ${r}, column ${c}, per-key lighting batch` : `${name}, row ${r}, column ${c}`}
         onClick={() => several ? toggle(i) : setPosition(i)}>
         <span className="key-label">{name}</span>
-        {colour && <span className="key-swatch" style={{ background: colour }} aria-hidden="true" />}
+        {text ? <span className="key-value">{text}</span> : colour && <span className="key-swatch" style={{ background: colour }} aria-hidden="true" />}
       </button>;
     }} />
   );
@@ -132,19 +134,24 @@ export function PerKeyColours(props: WriteProps & { state: PerKeyState }) {
     if (record.active !== 1) return null;
     return record.mode === J2W68_MT_MODE.BREATH ? rgbHex(record.breath.r, record.breath.g, record.breath.b) : rgbHex(record.normally.r, record.normally.g, record.normally.b);
   };
+  const offText = (r: number, c: number) => {
+    if (!k.mt) return '';
+    const record = decodeJ2w68MixTopRecord(k.mt, r, c);
+    return record.active === 0 ? 'off' : record.mode === J2W68_MT_MODE.BREATH ? 'breath' : record.mode === 3 ? 'gradient' : '';
+  };
   return (
     <>
       <section className="card" aria-label="Single Light">
-        <div className="card-body row-wrap">
+        <div className="card-body row-wrap zone-row">
           {light ? <LightSwitch field="topActived" busy={busy} light={light} onWrite={onWrite} hint="Shows the per-key colours." />
             : <p className="hint" role="status">Read the per-key lighting to show its switch.</p>}
           {light && <LightNumber field="mtBreathSpeed" busy={busy} light={light} onWrite={onWrite} />}
           {light && <LightNumber field="mtGradientSpeed" busy={busy} light={light} onWrite={onWrite} />}
         </div>
       </section>
-      <Tabs label="Selection" size="small" value={several ? 'multi' : 'single'} onChange={value => setSeveral(value === 'multi')}
-        options={[{ id: 'single', label: 'One key' }, { id: 'multi', label: 'Several keys' }]} />
-      <PerKeyBoard busy={busy} state={state} toggle={k.toggle} label="Per-key colour keys" colourOf={colourOf} />
+      <Workbench above={<Tabs label="Selection" size="small" value={several ? 'multi' : 'single'} onChange={value => setSeveral(value === 'multi')}
+        options={[{ id: 'single', label: 'One key' }, { id: 'multi', label: 'Several keys' }]} />}
+        board={<PerKeyBoard busy={busy} state={state} toggle={k.toggle} label="Per-key colour keys" colourOf={colourOf} textOf={offText} />}>
       <section className="card inspector" aria-label="Per-key colour">
         <div className="card-head"><h3>{several ? `${checked.length} checked key(s)` : target}</h3>
           {!several && top && <span className="pill" role="status">{top.active === 1 ? 'On' : top.active === 0 ? 'Off' : `active ${top.active}`}, {mtModeText(top.mode)}</span>}</div>
@@ -178,6 +185,7 @@ export function PerKeyColours(props: WriteProps & { state: PerKeyState }) {
           </BatchBar>}
         </div>
       </section>
+      </Workbench>
     </>
   );
 }
@@ -194,10 +202,16 @@ export function PressEffects(props: WriteProps & { state: PerKeyState }) {
     const record = decodeJ2w68MixEnterRecord(me, r, c);
     return record.custom === 1 ? rgbHex(record.r, record.g, record.b) : null;
   };
+  const effectText = (r: number, c: number) => {
+    if (!me) return '';
+    const record = decodeJ2w68MixEnterRecord(me, r, c);
+    const name = meModes.find(([value]) => value === record.mode)?.[1].split(' ')[0] ?? `mode ${record.mode}`;
+    return `${name}${record.locked ? ' · lock' : ''}`;
+  };
   return (
     <>
       <section className="card" aria-label="Enter Light">
-        <div className="card-body row-wrap">
+        <div className="card-body row-wrap zone-row">
           {light ? <LightSwitch field="enterActived" busy={busy} light={light} onWrite={onWrite} hint="Enables the press effects on every key." />
             : <p className="hint" role="status">Read the per-key lighting to show its switch.</p>}
           {light && <LightSwitch field="enterUnify" busy={busy} light={light} onWrite={onWrite} />}
@@ -205,9 +219,9 @@ export function PressEffects(props: WriteProps & { state: PerKeyState }) {
           {light && <LightNumber field="meSpreadSpeed" busy={busy} light={light} onWrite={onWrite} />}
         </div>
       </section>
-      <Tabs label="Selection" size="small" value={several ? 'multi' : 'single'} onChange={value => setSeveral(value === 'multi')}
-        options={[{ id: 'single', label: 'One key' }, { id: 'multi', label: 'Several keys' }]} />
-      <PerKeyBoard busy={busy} state={state} toggle={k.toggle} label="Press effect keys" colourOf={colourOf} />
+      <Workbench above={<Tabs label="Selection" size="small" value={several ? 'multi' : 'single'} onChange={value => setSeveral(value === 'multi')}
+        options={[{ id: 'single', label: 'One key' }, { id: 'multi', label: 'Several keys' }]} />}
+        board={<PerKeyBoard busy={busy} state={state} toggle={k.toggle} label="Press effect keys" colourOf={colourOf} textOf={effectText} />}>
       <section className="card inspector" aria-label="Press effect">
         <div className="card-head"><h3>{several ? `${checked.length} checked key(s)` : target}</h3>
           {!several && enter && <span className="pill" role="status">{meModeText(enter.mode)}{enter.locked ? ', locked' : ''}</span>}</div>
@@ -233,6 +247,7 @@ export function PressEffects(props: WriteProps & { state: PerKeyState }) {
           </BatchBar>}
         </div>
       </section>
+      </Workbench>
       <section className="card" aria-label="All keys effect">
         <div className="card-head"><h3>All keys effect</h3>
           {header && <span className="pill" role="status">{meModeText(header.unifyMode)}{header.unifyCustomRgb ? `, ${rgbHex(header.unifyR, header.unifyG, header.unifyB)}` : ', rainbow'}</span>}</div>

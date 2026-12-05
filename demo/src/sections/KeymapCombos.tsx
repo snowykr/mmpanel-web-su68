@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { J2W68_COMBO_PAIRS, J2W68_COMBO_SLOTS, decodeJ2w68ComboPage } from '../../../tools/j2w68_protocol';
 import type { LiveScene } from '../liveReadSession';
-import { Hint, SelectField, keyLabel } from '../ui';
+import { Hint, SelectField, keyLabel, RefreshButton } from '../ui';
 import type { WriteProps } from './types';
 import { keyIndexOf, macroKeyOptions, macroKeys } from './keymapShared';
 
@@ -37,7 +37,8 @@ export function KeymapCombos({ busy, debug, scene, onReadScene, onWrite }: Write
       <div className="card-head">
         <h3>Combo slots</h3>
         <div className="card-actions">
-          <button className={page ? 'quiet' : 'primary'} type="button" disabled={busy} onClick={() => onReadScene(['combo', 'dev'])}>Read Combo slots</button>
+          {page ? <RefreshButton label="Read Combo slots" disabled={busy} onClick={() => onReadScene(['combo', 'dev'])} />
+            : <button className="primary" type="button" disabled={busy} onClick={() => onReadScene(['combo', 'dev'])}>Read Combo slots</button>}
         </div>
       </div>
       <div className="card-body">

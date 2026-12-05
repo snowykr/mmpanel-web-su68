@@ -97,7 +97,7 @@ async function run(page, url, scenario) {
       await click('Request HID permission');
       await tab('M3');
       await click('Read M3');
-      await note('M3 snapshot available');
+      await poll('M3 editor', () => document.querySelector('section[aria-label="Key editor"] h3')?.textContent.includes('M3'));
       await note('Active bank: M1.');
       (await poll('Space key', () => document.querySelector('button[aria-label="SPACE, row 4, column 5"]'))).click();
       if (scenario === 'additions') {
@@ -139,7 +139,7 @@ async function run(page, url, scenario) {
       if (scenario === 'collateral') {
         notes.push(await note('was not confirmed'));
         await poll('snapshot dropped', () => [...document.querySelectorAll('[role="status"]')]
-          .find(el => el.textContent.includes('No magnetic snapshot')));
+          .find(el => el.textContent.includes('M3 is not loaded')));
         return { scenario, notes, writes: [...fake.log.writes], opened: fake.device.opened,
           viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }

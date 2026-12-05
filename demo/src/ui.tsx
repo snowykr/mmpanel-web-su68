@@ -105,3 +105,23 @@ export function ColourInput({ label, r, g, b, disabled, onChange }: {
     </label>
   );
 }
+
+// A small refresh-icon button. The label stays the button's text (visually
+// hidden) so it reads the same to screen readers and tests.
+export function RefreshButton({ label, disabled, onClick }: { label: string; disabled?: boolean; onClick: () => void }) {
+  return (
+    <button className="icon-button refresh" type="button" title={label} disabled={disabled} onClick={onClick}>
+      <span className="sr-only">{label}</span>
+    </button>
+  );
+}
+
+// Board on the left, the inspector for the selected key on the right.
+export function Workbench({ board, children, above }: { board: ReactNode; children: ReactNode; above?: ReactNode }) {
+  return (
+    <div className="workbench">
+      <div className="workbench-board">{above}{board}</div>
+      <div className="workbench-side">{children}</div>
+    </div>
+  );
+}

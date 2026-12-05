@@ -87,7 +87,7 @@ async function run(page, url, scenario) {
       if (scenario === 'profile') {
         await tab('M2');
         await click('Read M2');
-        await note('M2 snapshot available');
+        await poll('M2 editor', () => document.querySelector('section[aria-label="Key editor"] h3')?.textContent.includes('M2'));
         await nav('Profiles & backup');
         setValue(await field('Profile name'), 'M2 before');
         await click('Save current snapshot');

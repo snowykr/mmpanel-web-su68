@@ -11,6 +11,8 @@ import {
   knownMacroSteps, stepCheckNote, unconfirmedMacroRecords, unsavedFamilyOf, writeBase,
 } from '../demo/src/liveState.ts';
 import { J2w68StaleError } from '../tools/j2w68_transaction.ts';
+// A note's one-line text and its details, as the Studio notice shows both.
+const full = note => `${note.text} ${note.detail ?? ''}`;
 
 const unhex = text => Uint8Array.from(Buffer.from(text, 'hex'));
 const signal = () => AbortSignal.timeout(30_000);
@@ -65,7 +67,7 @@ test('a verified edit stays saveable after another bank is read and after activa
   const saved = afterSave(state, { kind: 'mag', bank: 0 }, result, 'Save M1', ['dev', 'm1', 'm2', 'm3']);
   assert.equal(result.outcome, 'saved');
   assert.deepEqual(saved.state.unsaved, []);
-  assert.match(saved.note.text, /Save M1: saved to keyboard/);
+  assert.match(full(saved.note), /Save M1: saved to keyboard/);
   assert.equal(fake.log.writes.length, 2);
 });
 
@@ -78,7 +80,7 @@ test('an unconfirmed write forgets the images it read and the snapshot of an aff
   const next = afterWrite(state, request, result, 'Space', ['dev', 'm1', 'm2', 'm3']);
   assert.equal(result.outcome, 'unconfirmed');
   assert.equal(next.note.tone, 'alert');
-  assert.match(next.note.text, /not confirmed.*Nothing was retried or restored/);
+  assert.match(full(next.note), /not confirmed.*Nothing was retried or restored/);
   assert.equal(next.state.snapshot, null);
   assert.deepEqual(Object.keys(next.state.scene.images), ['light']);
   assert.deepEqual(next.state.unsaved, []);
@@ -88,20 +90,20 @@ test('outcome wording: unverifiable EQ is never "verified"; AirRate is self-savi
   const scene = { images: {}, bankTokens: {} };
   const base = { framesSent: 1, frame: null, target: 'mb', before: scene, expected: new Uint8Array(), statuses: [], receipt: 'not-expected', problems: [] };
   const eq = afterWrite(emptyLiveState, { kind: 'mb-eq' }, { ...base, outcome: 'sent-unverifiable', persistence: 'ram', after: null }, 'EQ', ['mb']);
-  assert.doesNotMatch(eq.note.text, /verified/);
-  assert.match(eq.note.text, /no readable field can confirm it.*cannot be read back or restored/);
+  assert.doesNotMatch(full(eq.note), /verified/);
+  assert.match(full(eq.note), /no readable field can confirm it.*cannot be read back or restored/);
   assert.deepEqual(eq.state.unsaved.map(e => e.family), ['driver']);
   const g24 = afterWrite(emptyLiveState, { kind: 'g24', speed: 4 }, { ...base, outcome: 'applied', persistence: 'self-saved', after: null }, 'AirRate 4', ['g24']);
-  assert.match(g24.note.text, /self-saving/);
+  assert.match(full(g24.note), /self-saving/);
   assert.deepEqual(g24.state.unsaved, []);
   const saveResult = { outcome: 'saved', framesSent: 1, frame: new Uint8Array(), saveEnd: true, before: scene, after: null, statuses: [], problems: [] };
   const sameToken = afterSave(emptyLiveState, { kind: 'mag', bank: 0 }, { ...saveResult, token: 5, previousToken: 5, restsOnSaveEnd: true }, 'Save M1', []);
-  assert.match(sameToken.note.text, /content and token are unchanged, so the result rests on SAVE_END alone/);
+  assert.match(full(sameToken.note), /content and token are unchanged, so the result rests on SAVE_END alone/);
   const driver = afterSave(emptyLiveState, { kind: 'driver' }, { ...saveResult, token: null, previousToken: null, restsOnSaveEnd: true }, 'Save device settings and lighting', []);
-  assert.match(driver.note.text, /08 f2 carries no token/);
+  assert.match(full(driver.note), /08 f2 carries no token/);
   const unknown = afterSave({ ...emptyLiveState, unsaved: [{ family: 'm1', changes: ['x'] }] }, { kind: 'mag', bank: 0 },
     { ...saveResult, outcome: 'persistence-unknown', saveEnd: false, token: 6, previousToken: 5, restsOnSaveEnd: false }, 'Save M1', []);
-  assert.match(unknown.note.text, /persistence is unknown/);
+  assert.match(full(unknown.note), /persistence is unknown/);
   assert.deepEqual(unknown.state.unsaved.map(e => e.family), ['m1'], 'only a confirmed save clears the entry');
 });
 
@@ -111,14 +113,14 @@ test('outcome wording: DEV and lighting notes say a Fn release saves them; magne
   const applied = { ...base, outcome: 'applied', persistence: 'ram', receipt: 'not-expected' };
   for (const request of [{ kind: 'dev', field: 'isWinLock', value: 1 }, { kind: 'light', field: 'swBright', value: 65 }, { kind: 'mc', mode: 3 }]) {
     const { note } = afterWrite(emptyLiveState, request, { ...applied, target: request.kind }, 'x', [request.kind]);
-    assert.match(note.text, /any Fn release on the keyboard also saves device settings and lighting/, request.kind);
+    assert.match(full(note), /any Fn release on the keyboard also saves device settings and lighting/, request.kind);
   }
   const eq = afterWrite(emptyLiveState, { kind: 'mb-eq' }, { ...applied, outcome: 'sent-unverifiable', target: 'mb' }, 'EQ', ['mb']);
-  assert.match(eq.note.text, /Fn release/);
+  assert.match(full(eq.note), /Fn release/);
   for (const request of [{ kind: 'mag', bank: 0, row: 4, col: 5, patch: {} }, { kind: 'key-reset', layer: 0, row: 0, col: 7 }]) {
     const { note } = afterWrite(emptyLiveState, request, { ...applied, target: 'm1' }, 'x', ['m1']);
-    assert.doesNotMatch(note.text, /Fn/, request.kind);
-    assert.match(note.text, /lost on reconnect or power cycle until it is saved/);
+    assert.doesNotMatch(full(note), /Fn/, request.kind);
+    assert.match(full(note), /lost on reconnect or power cycle until it is saved/);
   }
 });
 
@@ -267,8 +269,8 @@ test('macros: the page-verified write lists the layer as unsaved and keeps its s
   const result = await writeOwnedSu68(hid, signal(), request, writeBase(state, request, 'p1'), state.scene);
   assert.equal(result.outcome, 'applied-steps-unverified');
   const written = afterWrite(state, request, result, 'Macro on T', ['dev', 'p1']);
-  assert.match(written.note.text, /page was verified.*cannot report unsaved macro steps/);
-  assert.doesNotMatch(written.note.text, /steps (were )?verified/);
+  assert.match(full(written.note), /page was verified.*cannot report unsaved macro steps/);
+  assert.doesNotMatch(full(written.note), /steps (were )?verified/);
   state = written.state;
   assert.deepEqual(state.unsaved.map(e => e.family), ['p1']);
   assert.deepEqual(knownMacroSteps(state, 0, state.scene), { 20: steps });
@@ -285,14 +287,14 @@ test('macros: the page-verified write lists the layer as unsaved and keeps its s
   const lostNote = afterSave(flight, { kind: 'key', layer: 0 }, { outcome: 'saved', framesSent: 1, frame: new Uint8Array(), token: 1,
     previousToken: 2, restsOnSaveEnd: false, saveEnd: true, before: state.scene, after: null, statuses: [], problems: [],
     steps: { check: 'not-verified', reason: 'unknown-steps', records: 1, known: 0, reads: 0, interleaves: 0 } }, 'Save Programming layer 1', ['dev', 'p1']);
-  assert.match(lostNote.note.text, /A macro write on row 1, column 5 was not confirmed in this page session/);
-  assert.doesNotMatch(lostNote.note.text, /did not write/);
+  assert.match(full(lostNote.note), /A macro write on row 1, column 5 was not confirmed in this page session/);
+  assert.doesNotMatch(full(lostNote.note), /did not write/);
 
   const save = { kind: 'key', layer: 0, macroSteps: knownMacroSteps(state, 0, state.scene) };
   const saved = await saveOwnedSu68(hid, signal(), save, saveBase(state, save).base, state.scene);
   const after = afterSave(state, save, saved, 'Save Programming layer 1', ['dev', 'p1']);
   assert.equal(saved.outcome, 'saved');
-  assert.match(after.note.text, /Macro steps verified on the sequence page for all 1 macro/);
+  assert.match(full(after.note), /Macro steps verified on the sequence page for all 1 macro/);
   assert.deepEqual(after.state.unsaved, []);
   assert.deepEqual(knownMacroSteps(after.state, 0, after.state.scene), { 20: steps }, 'the saved steps stay known');
 
@@ -312,7 +314,7 @@ test('Combo writes never enter the unsaved list and say they saved themselves', 
     assert.equal(unsavedFamilyOf(request), null);
     const { state, note } = afterWrite(emptyLiveState, request, applied, 'Combo', ['combo', 'dev']);
     assert.deepEqual(state.unsaved, []);
-    assert.match(note.text, /Combo writes save themselves/);
+    assert.match(full(note), /Combo writes save themselves/);
   }
 });
 

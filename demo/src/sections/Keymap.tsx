@@ -1,13 +1,14 @@
 import { useState } from 'react';
 import { readJ2w68CounterStrafe } from '../../../tools/j2w68_expect';
-import { Hint, Tabs } from '../ui';
-import { activeLayerOf, programmingKeys, type WriteProps } from './types';
-import { KeymapBoard, matrixIndexOf } from './keymapShared';
+import { Hint, RefreshButton, Tabs } from '../ui';
+import { activeLayerOf, keyEditsRefused, layerByte, macLayerReason, programmingKeys, type WriteProps } from './types';
+import { matrixIndexOf } from './keymapShared';
 import { KeymapAssign } from './KeymapAssign';
 import { KeymapMacros, type MacroDraft } from './KeymapMacros';
 import { KeymapCombos } from './KeymapCombos';
 
 type KeymapTab = 'assign' | 'macros' | 'combos' | 'strafe';
+type LayerTab = 0 | 1 | 2 | 'mac';
 const indexT = Math.max(0, matrixIndexOf(1, 5));
 
 export function Keymap(props: WriteProps & { macroDraft: MacroDraft; setMacroDraft: (update: (draft: MacroDraft) => MacroDraft) => void }) {
@@ -16,12 +17,18 @@ export function Keymap(props: WriteProps & { macroDraft: MacroDraft; setMacroDra
   // The source key (an index into the stock-labelled positions); T by default.
   const [position, setPosition] = useState(indexT);
   // The layer shown; null follows the active layer. Viewing never selects a layer.
-  const [viewLayer, setViewLayer] = useState<0 | 1 | 2 | null>(null);
+  const [viewLayer, setViewLayer] = useState<LayerTab | null>(null);
   const dev = scene?.images.dev;
   const active = activeLayerOf(scene);
-  const shownLayer = viewLayer ?? active;
+  const mac = layerByte(scene) === 3;
+  const refused = keyEditsRefused(scene);
+  const activeTab: LayerTab | null = active ?? (mac ? 'mac' : null);
+  const shownLayer = viewLayer ?? activeTab;
   const page = active === null ? undefined : scene?.images[programmingKeys[active]];
   const perLayer = tab === 'assign' || tab === 'macros';
+  const layerTabs = ([0, 1, 2, 'mac'] as const).map(layer => ({
+    id: layer, label: layer === 'mac' ? 'Mac' : `Layer ${layer + 1}`, marker: layer === activeTab ? 'Active' : undefined,
+  }));
   return (
     <div className="section-body">
       {/* Reserved for a future Windows / Mac layout toggle (no behaviour yet). */}
@@ -29,25 +36,27 @@ export function Keymap(props: WriteProps & { macroDraft: MacroDraft; setMacroDra
       <div className="section-toolbar">
         <Tabs label="Keymap" value={tab} onChange={setTab}
           options={[{ id: 'assign', label: 'Assign' }, { id: 'macros', label: 'Macros' }, { id: 'combos', label: 'Combos' }, { id: 'strafe', label: 'Counter-strafe' }]} />
-        <button className={dev ? 'quiet' : 'primary'} type="button" disabled={busy} onClick={() => onReadScene(['dev', 'p1', 'p2', 'p3'])}>Read layers</button>
+        {perLayer && <Tabs label="Layer" size="small" value={shownLayer} onChange={setViewLayer} options={layerTabs} />}
+        {perLayer && typeof shownLayer === 'number' && dev && shownLayer !== active && (
+          <button className="quiet" type="button" disabled={busy || !dev || refused}
+            title={refused ? macLayerReason : undefined}
+            onClick={() => onWrite({ kind: 'dev', field: 'keyLayer', value: shownLayer }, `Select Programming layer ${shownLayer + 1}`)}>
+            Use layer {shownLayer + 1}</button>
+        )}
+        <span className="toolbar-spacer" />
+        {dev ? <RefreshButton label="Read layers" disabled={busy} onClick={() => onReadScene(['dev', 'p1', 'p2', 'p3'])} />
+          : <button className="primary" type="button" disabled={busy} onClick={() => onReadScene(['dev', 'p1', 'p2', 'p3'])}>Read layers</button>}
       </div>
-      {perLayer && <div className="section-toolbar">
-        <Tabs label="Layer" size="small" value={shownLayer} onChange={setViewLayer}
-          options={([0, 1, 2] as const).map(layer => ({ id: layer, label: `Layer ${layer + 1}`, marker: layer === active ? 'Active' : undefined }))} />
-        {[0, 1, 2].filter(layer => dev && layer !== active && layer === shownLayer).map(layer => (
-          <button key={layer} className="quiet" type="button" disabled={busy || !dev}
-            onClick={() => onWrite({ kind: 'dev', field: 'keyLayer', value: layer }, `Select Programming layer ${layer + 1}`)}>
-            Use layer {layer + 1}</button>
-        ))}
-        {!dev && <Hint>Read the layers to see which one is active.</Hint>}
-      </div>}
-      {perLayer && shownLayer !== null && shownLayer !== active
-        ? <p className="hint" role="status">Layer {shownLayer + 1} is not active. Studio edits the active layer; use layer {shownLayer + 1} to edit it.</p>
-        : perLayer && <>
-          <KeymapBoard page={page} selected={position} onSelect={setPosition} />
-          {tab === 'assign' && <KeymapAssign {...props} position={position} onOpenMacros={() => setTab('macros')} />}
-          {tab === 'macros' && <KeymapMacros {...props} position={position} draft={props.macroDraft} setDraft={props.setMacroDraft} />}
-        </>}
+      {refused && <p className="notice-inline alert" role="status">{macLayerReason} {mac ? 'Switch the layer on the keyboard to edit keys.' : ''}</p>}
+      {perLayer && shownLayer === 'mac'
+        ? <p className="hint" role="status">Mac layer can't be read yet.</p>
+        : perLayer && typeof shownLayer === 'number' && shownLayer !== active
+          ? <p className="hint" role="status">Layer {shownLayer + 1} is not active. Studio edits the active layer; use layer {shownLayer + 1} to edit it.</p>
+          : perLayer && <>
+            {tab === 'assign' && <KeymapAssign {...props} page={page} position={position} setPosition={setPosition} onOpenMacros={() => setTab('macros')} />}
+            {tab === 'macros' && <KeymapMacros {...props} page={page} position={position} setPosition={setPosition} draft={props.macroDraft} setDraft={props.setMacroDraft} />}
+          </>}
+      {perLayer && !dev && <Hint>Read the keyboard to see the layers.</Hint>}
       {tab === 'combos' && <KeymapCombos {...props} />}
       {tab === 'strafe' && <CounterStrafe {...props} />}
     </div>
@@ -60,12 +69,13 @@ function CounterStrafe({ busy, scene, onWriteCounterStrafe }: WriteProps) {
   const dev = scene?.images.dev;
   const layer3 = scene?.images.p3;
   const strafe = layer3 ? readJ2w68CounterStrafe(layer3) : null;
-  const strafeBlocked = busy || !dev || !layer3 || strafe === null;
+  const refused = keyEditsRefused(scene);
+  const strafeBlocked = busy || !dev || !layer3 || strafe === null || refused;
   return (
     <section className="card inspector" aria-label="Counter-strafe">
       <div className="card-head"><h3>Counter-strafe</h3></div>
       <div className="card-body">
-        <p className="hint" role="status">{!layer3 || !dev ? 'Read the layers first.'
+        <p className="hint" role="status">{refused ? macLayerReason : !layer3 || !dev ? 'Read the keyboard first.'
           : strafe === null ? 'The current counter-strafe state is not recognised; no change is offered.'
             : `Counter-strafe: ${strafeNames[strafe]}.`}</p>
         <div className="button-row">

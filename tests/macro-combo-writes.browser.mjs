@@ -100,13 +100,11 @@ async function run(page, url, scenario) {
         await click('Assign mouse action');
         notes.push(await note('Remap T to mouse left button: verified by complete readback'));
         await note('Mouse left button');
-        await tab('Disable');
         await click('Disable key');
         notes.push(await note('Lock T: verified by complete readback'));
         await note('This key is disabled (locked)');
         await click('Unlock key');
         notes.push(await note('Unlock T: verified by complete readback'));
-        await tab('Default');
         await click('Reset key to default');
         notes.push(await note('Reset T: verified by complete readback'));
         await tab('Combos');

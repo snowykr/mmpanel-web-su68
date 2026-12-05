@@ -4,7 +4,7 @@ import { Su68Board } from '../Su68Board';
 import type { Su68BatchChange } from '../liveReadSession';
 import { su68BatchValueMax, type LiveBatchSummary } from '../useLiveRead';
 import type { BankSnapshot } from '../snapshotProfile';
-import { Hint, Tabs } from '../ui';
+import { Hint, RefreshButton, Tabs, Workbench } from '../ui';
 
 // Key travel (AP/RT): the magnetic records of one bank (M1, M2 or M3).
 
@@ -75,28 +75,25 @@ export function KeyTravel(props: KeyTravelProps) {
   const magneticTargets = ([1, 2, 3] as const).filter(target => activeBank !== undefined && activeBank <= 2 && target !== activeBank + 1);
   // Edits always target the snapshot's own bank: show them only under that bank's tab.
   const shown = snapshot && snapshot.bank === bank ? snapshot : null;
-  const statusText = {
-    idle: snapshot ? 'Ready to read again.' : 'No magnetic snapshot has been read.',
-    reading: 'Working with the keyboard…',
-    ready: snapshot ? `M${snapshot.bank} snapshot available: ${snapshot.records.length} records.` : 'No magnetic snapshot is available.',
-    error: '',
-  }[status];
 
   return (
     <div className="section-body">
       <div className="section-toolbar">
         <Tabs label="Magnetic bank" value={bank} disabled={status === 'reading'} onChange={setBank}
           options={([1, 2, 3] as const).map(value => ({ id: value, label: `M${value}`, marker: activeBank === value - 1 ? 'Active' : undefined }))} />
-        <button className={shown ? 'quiet' : 'primary'} type="button" disabled={status === 'reading'} onClick={onRead}>Read M{bank}</button>
+        <Tabs label="Selection" size="small" value={mode} onChange={setMode}
+          options={[{ id: 'single', label: 'One key' }, { id: 'multi', label: 'Several keys' }]} />
         {canActivate && magneticTargets.includes(bank) && <button className="quiet" type="button" disabled={writingBlocked}
           onClick={() => onActivateMagneticBank(bank)}>Activate M{bank}</button>}
+        <span className="toolbar-spacer" />
         <span className="toolbar-status" role="status">{activeBank === 0 || activeBank === 1 || activeBank === 2
-          ? `Active bank: M${activeBank + 1}.` : 'Read a bank to see which one is active.'}</span>
+          ? `Active bank: M${activeBank + 1}.` : ''}</span>
+        {shown && <RefreshButton label={`Read M${bank}`} disabled={status === 'reading'} onClick={onRead} />}
       </div>
-      <p className="hint" role="status">{statusText}</p>
-      {snapshot && !shown && <p className="hint">Last read: M{snapshot.bank}. Read M{bank} to edit it.</p>}
-      <Tabs label="Selection" size="small" value={mode} onChange={setMode}
-        options={[{ id: 'single', label: 'One key' }, { id: 'multi', label: 'Several keys' }]} />
+      {!shown && <div className="empty-state" role="status">
+        <span>M{bank} is not loaded.{snapshot ? ` Last read: M${snapshot.bank}.` : ''}</span>
+        <button className="primary" type="button" disabled={status === 'reading'} onClick={onRead}>Read M{bank}</button>
+      </div>}
       {mode === 'single'
         ? <SingleKey {...props} snapshot={shown} selected={selected} setSelected={setSelected} />
         : <MultiKey status={status} snapshot={shown} batch={batch} onApplyMagneticBatch={props.onApplyMagneticBatch} />}
@@ -155,8 +152,7 @@ function SingleKey({ status, debug, snapshot, restorePosition, onApply, onRestor
   const rtOn = value('rtFlag') === '1';
 
   return (
-    <>
-      <LiveKeyMap snapshot={snapshot} selected={selected} onSelect={setSelected} />
+    <Workbench board={<LiveKeyMap snapshot={snapshot} selected={selected} onSelect={setSelected} />}>
       <section className="card inspector" aria-label="Key editor">
         <div className="card-head">
           <h3>{keyName}{snapshot ? ` · M${snapshot.bank}` : ''}</h3>
@@ -169,10 +165,9 @@ function SingleKey({ status, debug, snapshot, restorePosition, onApply, onRestor
           </label>}
         </div>
         <div className="card-body">
-          {!snapshot && <p className="hint" role="status">Read the bank to edit this key.</p>}
           {snapshot && !record && <p className="status" role="status">The selected matrix record is not in this snapshot.</p>}
           {unsupportedFlag && <p className="status" role="status">Editing is disabled: this key's rapid trigger flag is neither on nor off.</p>}
-          <div className="field-grid">
+          <div className="field-grid three">
             {field('fixedPress')}
             {field('fixedRelease')}
             {field('fixedDead')}
@@ -183,7 +178,7 @@ function SingleKey({ status, debug, snapshot, restorePosition, onApply, onRestor
               <span>Rapid trigger</span><span className="switch-state">{rtOn ? 'On' : 'Off'}</span><span className="switch-track" aria-hidden="true" />
             </button>
           </div>
-          <div className="field-grid">
+          <div className="field-grid three">
             {field('rtPress')}
             {field('rtRelease')}
             {field('rtHead')}
@@ -203,10 +198,10 @@ function SingleKey({ status, debug, snapshot, restorePosition, onApply, onRestor
           {restorePosition && <Hint>Restore previous writes {su68Labels[restorePosition.row]?.[restorePosition.column] ?? 'the last edited key'}{debug ? ` (row ${restorePosition.row}, column ${restorePosition.column})` : ''}.</Hint>}
           {onResetMagnetic && record && (isResetDefault ? <Hint>This key already holds the firmware default.</Hint>
             : reserved !== undefined && reserved !== 0 ? <Hint>Reset is not available for this key.</Hint>
-              : <Hint>Reset sets RT on, head 50, press 30, release 30, actuation 180, release 30, deadzone 0.</Hint>)}
+              : debug ? <Hint>Reset sets RT on, head 50, press 30, release 30, actuation 180, release 30, deadzone 0.</Hint> : null)}
         </div>
       </section>
-    </>
+    </Workbench>
   );
 }
 
@@ -295,9 +290,7 @@ function MultiKey({ status, snapshot, batch, onApplyMagneticBatch }: Pick<KeyTra
       return next;
     });
   }
-  return (
-    <>
-      {!snapshot && <p className="hint" role="status">Read the bank before selecting keys.</p>}
+  const board = <>
       {hasBank && eligible.length === 0 && <p className="status" role="status">No key can be edited in this bank.</p>}
       <Su68Board label="Keys to edit together" className="matrix-grid" renderKey={({ row, column, label }, style) => {
         const position = eligibleByPosition.get(`${row}:${column}`);
@@ -312,6 +305,9 @@ function MultiKey({ status, snapshot, batch, onApplyMagneticBatch }: Pick<KeyTra
           </button>
         );
       }} />
+    </>;
+  return (
+    <Workbench board={board}>
       <section className="card inspector" aria-label="Several keys">
         <div className="card-body">
           {eligible.length > 0 && <label className="check"><input type="checkbox" checked={allSelected} disabled={interactionBlocked}
@@ -346,6 +342,6 @@ function MultiKey({ status, snapshot, batch, onApplyMagneticBatch }: Pick<KeyTra
           </p>}
         </div>
       </section>
-    </>
+    </Workbench>
   );
 }

@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useLiveRead } from './useLiveRead';
 import { useDebugMode } from './debugMode';
 import { decodeJ2w68DevConfig } from '../../tools/j2w68_protocol';
@@ -6,7 +6,8 @@ import { su68Matrix } from './su68Matrix';
 import { ProgressLine } from './plan';
 import { SaveBar } from './SaveBar';
 import { Shell, StatusItem, sectionList, type SectionId } from './Shell';
-import { activeLayerOf, type WriteProps } from './sections/types';
+import { isKeySave, isKeyWrite, keyEditsRefused, layerByte, layerName, macLayerReason, planHasKeySteps, type WriteProps } from './sections/types';
+import type { LiveNote } from './liveState';
 import { KeyTravel, positionId } from './sections/KeyTravel';
 import { Keymap } from './sections/Keymap';
 import { initialMacroDraft, type MacroDraft } from './sections/KeymapMacros';
@@ -32,21 +33,41 @@ export function DeviceStudio() {
   const setMacroDraft = useCallback((update: (draft: MacroDraft) => MacroDraft) => setMacroDraftState(update), []);
   const [backup, setBackup] = useState<ImportedBackup | null>(null);
   const [dismissed, setDismissed] = useState<object | null>(null);
+  // Failures stay until they are dismissed, even when a later action succeeds.
+  const [alerts, setAlerts] = useState<readonly { key: object; text: string; detail?: string }[]>([]);
+  const pushAlert = useCallback((key: object, text: string, detail?: string) =>
+    setAlerts(list => list.some(entry => entry.key === key) ? list : [...list, { key, text, detail }].slice(-4)), []);
   const busy = live.status === 'reading';
   const shownSection = section === 'debug' && !debug ? 'travel' : section;
+  const refused = keyEditsRefused(live.scene);
+  // While the Mac layer (or any layer byte outside 0–2) is active, every KEY
+  // write, Programming save, counter-strafe write, layer selection and plan with
+  // KEY steps is refused here, whichever control asks for it.
+  const refuse = (what: string) => pushAlert({}, `${what} refused. ${macLayerReason}`);
   const writes: WriteProps = {
     busy, debug, scene: live.scene, unsaved: live.unsaved, macroSteps: live.macroSteps, selfSavedUnknown: live.selfSavedUnknown,
-    onReadScene: live.onReadScene, onWrite: live.onWrite, onSave: live.onSave, onWriteCounterStrafe: live.onWriteCounterStrafe,
-    onWriteBatch: live.onWriteBatch, onSetRebootSetting: live.onSetRebootSetting, rebootConfirmation: live.rebootConfirmation,
-    onRunPlan: live.onRunPlan, progress: live.progress,
+    onReadScene: live.onReadScene,
+    onWrite: (request, label) => refused && (isKeyWrite(request) || (request.kind === 'dev' && request.field === 'keyLayer'))
+      ? refuse(label) : live.onWrite(request, label),
+    onSave: (request, label) => refused && isKeySave(request) ? refuse(label) : live.onSave(request, label),
+    onWriteCounterStrafe: mode => refused ? refuse('Counter-strafe') : live.onWriteCounterStrafe(mode),
+    onWriteBatch: (steps, label) => refused && steps.some(step => isKeyWrite(step.request)) ? refuse(label) : live.onWriteBatch(steps, label),
+    onSetRebootSetting: live.onSetRebootSetting, rebootConfirmation: live.rebootConfirmation,
+    onRunPlan: (plan, label) => refused && planHasKeySteps(plan) ? refuse(label) : live.onRunPlan(plan, label), progress: live.progress,
   };
   const dev = live.scene?.images.dev;
   const activeBank = dev ? decodeJ2w68DevConfig(dev).magCfgLayer : live.snapshot?.activeMagneticLayer;
-  const activeLayer = activeLayerOf(live.scene);
   const firmware = live.firmware ?? live.fullFirmware;
   const connected = live.scene !== null || live.snapshot !== null;
   const errorText = live.error || (live.status === 'error' ? 'The device operation failed.' : '');
-  const note = live.writeNote && live.writeNote !== dismissed ? live.writeNote : null;
+  const writeNote = live.writeNote as (LiveNote & { detail?: string }) | null;
+  useEffect(() => { if (writeNote?.tone === 'alert') pushAlert(writeNote, writeNote.text, writeNote.detail); }, [writeNote, pushAlert]);
+  // The current error is shown while it is set; a dismissed one returns when a later task fails again.
+  const [dismissedError, setDismissedError] = useState('');
+  useEffect(() => { if (!errorText) setDismissedError(''); }, [errorText]);
+  const shownError = errorText && errorText !== dismissedError ? errorText : '';
+  const failed = writeNote?.tone === 'alert' || errorText !== '';
+  const note = writeNote && writeNote.tone !== 'alert' && writeNote !== dismissed ? writeNote : null;
   const title = sectionList.find(item => item.id === shownSection)?.label ?? '';
 
   return (
@@ -56,7 +77,7 @@ export function DeviceStudio() {
         <StatusItem label="SU68" value={busy ? 'Working…' : connected ? 'Connected' : 'Not read'} tone={busy ? 'busy' : connected ? 'ok' : 'off'} />
         <StatusItem label="Firmware" value={firmware ?? '—'} />
         <StatusItem label="Bank" value={activeBank !== undefined && activeBank <= 2 ? `M${activeBank + 1}` : '—'} />
-        <StatusItem label="Layer" value={activeLayer !== null ? activeLayer + 1 : '—'} />
+        <StatusItem label="Layer" value={layerName(layerByte(live.scene))} tone={refused ? 'busy' : undefined} />
       </>}
       actions={<>
         <button className="primary" type="button" disabled={busy} onClick={live.onReadAll}>Read keyboard</button>
@@ -64,13 +85,25 @@ export function DeviceStudio() {
         <button className="quiet debug-toggle" type="button" aria-pressed={debug} title="Show raw protocol data and raw-value controls"
           onClick={() => setDebug(value => !value)}>Debug {debug ? 'on' : 'off'}</button>
       </>}
-      savebar={<SaveBar {...writes} />}
-      notices={<>
-        <ProgressLine progress={live.progress} />
-        {errorText && <p className="notice alert" role="alert">{errorText}</p>}
-        {note && <div className={`notice${note.tone === 'alert' ? ' alert' : ''}`}><p role={note.tone}>{note.text}</p>
-          <button type="button" className="notice-close" aria-label="Dismiss" onClick={() => setDismissed(live.writeNote)}>×</button></div>}
-      </>}>
+      savebar={<SaveBar {...writes}
+        failed={failed} notices={<>
+          <ProgressLine progress={live.progress} />
+          {note && <div className="toast" key={note.text}>
+            <div role={note.tone} className="toast-text"><span className="toast-main" title={note.text}>{note.text}</span>
+              {note.detail && <details><summary>Details</summary><p>{note.detail}</p></details>}</div>
+            <button type="button" className="notice-close" aria-label="Dismiss" onClick={() => setDismissed(live.writeNote)}>×</button>
+          </div>}
+        </>} alerts={(alerts.length > 0 || shownError) && <div className="alerts">
+        {shownError && <div className="alert-strip">
+          <div role="alert" className="toast-text"><span className="toast-main">{shownError}</span></div>
+          <button type="button" className="notice-close" aria-label="Dismiss" onClick={() => setDismissedError(errorText)}>×</button>
+        </div>}
+        {alerts.map(entry => <div className="alert-strip" key={alerts.indexOf(entry)}>
+          <div role="alert" className="toast-text"><span className="toast-main">{entry.text}</span>
+            {entry.detail && <details><summary>Details</summary><p>{entry.detail}</p></details>}</div>
+          <button type="button" className="notice-close" aria-label="Dismiss" onClick={() => setAlerts(list => list.filter(item => item !== entry))}>×</button>
+        </div>)}
+      </div>} />}>
       {shownSection === 'travel' && <KeyTravel status={live.status} debug={debug} snapshot={live.snapshot} batch={live.batch}
         restorePosition={live.restorePosition} bank={live.bank} setBank={live.setBank} onRead={live.onRead}
         onActivateMagneticBank={live.onActivateMagneticBank} onApply={live.onApply} onApplyMagneticBatch={live.onApplyMagneticBatch}
@@ -84,9 +117,9 @@ export function DeviceStudio() {
             options={[{ id: 'profiles', label: 'Profiles' }, { id: 'backup', label: 'Backup & restore' }]} />
         </div>
         {profilesTab === 'profiles'
-          ? <LiveProfiles snapshot={live.snapshot} reading={busy} debug={debug} scene={live.scene} onReadScene={live.onReadScene} onRunPlan={live.onRunPlan} progress={live.progress} />
+          ? <LiveProfiles snapshot={live.snapshot} reading={busy} debug={debug} scene={live.scene} onReadScene={live.onReadScene} onRunPlan={writes.onRunPlan} progress={live.progress} />
           : <Backup busy={busy} debug={debug} scene={live.scene} firmware={live.fullFirmware} backupFile={live.backupFile}
-            onRunPlan={live.onRunPlan} sessionMacroSteps={live.sessionMacroSteps} backup={backup} setBackup={setBackup} />}
+            onRunPlan={writes.onRunPlan} sessionMacroSteps={live.sessionMacroSteps} backup={backup} setBackup={setBackup} />}
       </div>}
       {shownSection === 'calibration' && <Calibration />}
       {shownSection === 'debug' && <Debug status={live.status} snapshot={live.snapshot} scene={live.scene} firmware={live.firmware}

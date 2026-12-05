@@ -7,9 +7,9 @@ import {
 import { hasJ2w68MacroLeftovers, isJ2w68KeyRecordDefault, isJ2w68KeyRecordMacro, isJ2w68KeyRecordResettable } from '../../../tools/j2w68_expect';
 import { planStaleWordClean, staleWordRecords, type RestorePlan } from '../restorePlan';
 import { PlanView } from '../plan';
-import { Hint, NumberField, SelectField, Tabs, hex, keyLabel, range, valid } from '../ui';
-import { activeLayerOf, programmingKeys, programmingSelectors, type WriteProps } from './types';
-import { assignmentText, matrixIndexOf, modeNames } from './keymapShared';
+import { Hint, NumberField, SelectField, Tabs, Workbench, hex, keyLabel, range, valid } from '../ui';
+import { activeLayerOf, keyEditsRefused, macLayerReason, programmingKeys, programmingSelectors, type WriteProps } from './types';
+import { KeymapBoard, assignmentText, matrixIndexOf, modeNames } from './keymapShared';
 
 // Assign: one KEY write on the active Programming layer for the selected key.
 
@@ -23,27 +23,31 @@ const rapidFireOptions: readonly (readonly [number, string, number | undefined])
   ...range(1, 30).map(clicks => [clicks + 1, `${clicks} clicks/s`, j2w68RapidFireInterval(clicks)] as const),
 ];
 
-type AssignType = 'key' | 'mouse' | 'dks' | 'fn' | 'media' | 'macro' | 'lock' | 'reset';
+type AssignType = 'key' | 'mouse' | 'dks' | 'fn' | 'media' | 'macro';
 const assignTypes: readonly { id: AssignType; label: string }[] = [
   { id: 'key', label: 'Key' }, { id: 'mouse', label: 'Mouse' }, { id: 'dks', label: 'DKS' }, { id: 'fn', label: 'Fn layer' },
-  { id: 'media', label: 'Media' }, { id: 'macro', label: 'Macro' }, { id: 'lock', label: 'Disable' }, { id: 'reset', label: 'Default' },
+  { id: 'media', label: 'Media' }, { id: 'macro', label: 'Macro' },
 ];
 
-// A key list for a remap or DKS target (one-based row, zero-based column), with
-// the current target kept as "other position" when it is not a labelled key.
-function TargetKey({ label, row, col, onChange }: { label: string; row: number; col: number; onChange: (row: number, col: number) => void }) {
+// The remap or DKS target (one-based row, zero-based column): a button that
+// turns the board into a target picker. A target that is not a labelled key is
+// shown by position.
+function TargetKey({ label, row, col, picking, onPick }: { label: string; row: number; col: number; picking: boolean; onPick: () => void }) {
   const index = matrixIndexOf(row - 1, col);
   return (
-    <label className="field"><span>{label}</span>
-      <select value={index} onChange={event => { const entry = su68Matrix[Number(event.currentTarget.value)]; if (entry) onChange(entry.row + 1, entry.column); }}>
-        {index < 0 && <option value={-1}>Other position (row {row}, column {col})</option>}
-        {su68Matrix.map((entry, i) => <option key={i} value={i}>{entry.label}</option>)}
-      </select>
-    </label>
+    <div className="field"><span>{label}</span>
+      <button type="button" className={`target-button${picking ? ' picking' : ''}`} aria-pressed={picking} aria-label={`${label}: ${index < 0 ? `row ${row}, column ${col}` : su68Matrix[index].label}. ${picking ? 'Click a key on the board' : 'Change'}`}
+        onClick={onPick}>
+        <b>{index < 0 ? `Row ${row}, column ${col}` : su68Matrix[index].label}</b>
+        <span>{picking ? 'Click a key on the board…' : 'Change'}</span>
+      </button>
+    </div>
   );
 }
 
-export function KeymapAssign({ busy, debug, scene, onWrite, onRunPlan, position, onOpenMacros }: WriteProps & { position: number; onOpenMacros: () => void }) {
+export function KeymapAssign({ busy, debug, scene, onWrite, onRunPlan, position, setPosition, onOpenMacros }: WriteProps & {
+  page: Uint8Array | undefined; position: number; setPosition: (index: number) => void; onOpenMacros: () => void;
+}) {
   const { row, column: col } = su68Matrix[position];
   const [type, setType] = useState<AssignType>('key');
   const [desRow, setDesRow] = useState(1);
@@ -61,6 +65,8 @@ export function KeymapAssign({ busy, debug, scene, onWrite, onRunPlan, position,
   const [dksKind, setDksKind] = useState<'key' | 'mouse'>('key');
   const [dksButton, setDksButton] = useState<1 | 2 | 4>(1);
   const [dksToAll, setDksToAll] = useState(false);
+  // Which target the board picks instead of the source key.
+  const [picking, setPicking] = useState<'remap' | 'dks' | null>(null);
   const dev = scene?.images.dev;
   const active = activeLayerOf(scene);
   const page = active === null ? undefined : scene?.images[programmingKeys[active]];
@@ -69,7 +75,7 @@ export function KeymapAssign({ busy, debug, scene, onWrite, onRunPlan, position,
   const isDefault = page ? isJ2w68KeyRecordDefault(page, row, col) : false;
   const resettable = page ? isJ2w68KeyRecordResettable(page, row, col) && !isDefault : false;
   const holdsMacro = page ? isJ2w68KeyRecordMacro(page, row, col) && (record?.prog.step ?? 0) > 0 : false;
-  const blocked = busy || !page || active === null;
+  const blocked = busy || !page || active === null || keyEditsRefused(scene);
   // A set replaces any other assignment, and a set over a macro ends the macro;
   // only a record with an unmeasured field is refused.
   const leftovers = page ? hasJ2w68MacroLeftovers(page, row, col) : false;
@@ -97,14 +103,31 @@ export function KeymapAssign({ busy, debug, scene, onWrite, onRunPlan, position,
     options={rapidFireOptions.map(([value, text, interval]) => [value, debug && interval !== undefined ? `${text} (interval ${interval})` : text] as const)} onChange={setRapidFire} />;
   const setHint = setBlocked && !blocked ? <Hint>{locked ? 'Unlock the key first.' : leftovers ? 'Reset the key first.' : 'This key cannot be changed here.'}</Hint> : null;
 
+  const pick = (index: number) => {
+    const entry = su68Matrix[index];
+    if (picking === 'remap') { setDesRow(entry.row + 1); setDesCol(entry.column); }
+    else if (picking === 'dks') { setDksRow(entry.row + 1); setDksCol(entry.column); }
+    else setPosition(index);
+    setPicking(null);
+  };
+  const board = <KeymapBoard page={page} selected={position} onSelect={pick} mode={picking ? 'target' : 'source'}
+    label={picking ? 'Target key' : 'Keymap keys'}
+    target={picking === 'remap' ? matrixIndexOf(desRow - 1, desCol) : picking === 'dks' ? matrixIndexOf(dksRow - 1, dksCol) : undefined} />;
+  const boardHead = picking
+    ? <div className="board-head picking"><span>Click the {picking === 'dks' ? 'DKS' : 'target'} key for {target}.</span>
+      <button className="quiet" type="button" onClick={() => setPicking(null)}>Cancel</button></div>
+    : null;
+
   return (
+    <Workbench board={board} above={boardHead}>
     <section className="card inspector" aria-label="Assign">
       <div className="card-head">
         <h3>{target}{layerName ? ` · ${layerName[0].toUpperCase()}${layerName.slice(1)}` : ''}</h3>
         {record && <span className="pill" role="status">{assignmentText(record, isDefault)}</span>}
       </div>
       <div className="card-body">
-        {!page && <p className="hint" role="status">{!dev ? 'Read the layers to edit keys.'
+        {keyEditsRefused(scene) && <p className="hint" role="status">{macLayerReason}</p>}
+        {!page && !keyEditsRefused(scene) && <p className="hint" role="status">{!dev ? 'Read the keyboard to edit keys.'
           : active === null ? `The keyboard reports an unknown layer (${dev[2]}).` : `Read layer ${active + 1} to edit keys.`}</p>}
         {record && !isDefault && <p className="hint" role="status">{locked && !blocked
           ? 'This key is disabled (locked). Only Unlock is offered.'
@@ -119,11 +142,11 @@ export function KeymapAssign({ busy, debug, scene, onWrite, onRunPlan, position,
           {' '}DKS type {record.dks.type} row {record.dks.keyRow} column {record.dks.keyCol} interval {record.dks.interval}; FN {record.layer.layerNum};
           {' '}media {record.media.index}/{record.media.data}{j2w68MediaLabel(record.media.index, record.media.data) ? ` (${j2w68MediaLabel(record.media.index, record.media.data)})` : ''}; macro steps {record.prog.step}; locked {record.locked}.
         </p>}
-        <Tabs label="Assignment type" size="small" value={type} onChange={setType} options={assignTypes} />
+        <Tabs label="Assignment type" size="small" value={type} onChange={value => { setType(value); setPicking(null); }} options={assignTypes} />
 
         {type === 'key' && <>
           <div className="field-grid">
-            <TargetKey label="Target key" row={desRow} col={desCol} onChange={(r, c) => { setDesRow(r); setDesCol(c); }} />
+            <TargetKey label="Target key" row={desRow} col={desCol} picking={picking === 'remap'} onPick={() => setPicking(value => value === 'remap' ? null : 'remap')} />
             {rapidSelect}
             {debug && <>
               <SelectField label="Remap destination row" value={desRow} options={desRows} onChange={setDesRow} />
@@ -153,7 +176,7 @@ export function KeymapAssign({ busy, debug, scene, onWrite, onRunPlan, position,
             options={[{ id: 'key', label: 'Key' }, { id: 'mouse', label: 'Mouse button' }]} />
           <div className="field-grid">
             {dksKind === 'key'
-              ? <TargetKey label="DKS key" row={dksRow} col={dksCol} onChange={(r, c) => { setDksRow(r); setDksCol(c); }} />
+              ? <TargetKey label="DKS key" row={dksRow} col={dksCol} picking={picking === 'dks'} onPick={() => setPicking(value => value === 'dks' ? null : 'dks')} />
               : <SelectField label="DKS mouse button" value={dksButton} options={[[1, 'Left button'], [2, 'Right button'], [4, 'Middle button']]} onChange={value => setDksButton(value as 1 | 2 | 4)} />}
             <NumberField label="DKS interval (1–255)" value={dksInterval} min={1} max={255} onChange={setDksInterval} />
             {debug && dksKind === 'key' && <>
@@ -206,23 +229,16 @@ export function KeymapAssign({ busy, debug, scene, onWrite, onRunPlan, position,
           <button className="primary" type="button" onClick={onOpenMacros}>Edit macro for {target}</button>
         </div>}
 
-        {type === 'lock' && <>
-          <div className="button-row">
-            <button className="quiet" type="button" disabled={lockBlocked || locked}
-              onClick={() => key && onWrite({ kind: 'key-lock', ...key, locked: 1 }, `Lock ${target}`)}>Disable key</button>
-            <button className="quiet" type="button" disabled={lockBlocked || !locked}
+        <div className="key-actions" role="group" aria-label="Key actions">
+          {locked
+            ? <button className="quiet" type="button" disabled={lockBlocked || !locked}
               onClick={() => key && onWrite({ kind: 'key-lock', ...key, locked: 0 }, `Unlock ${target}`)}>Unlock key</button>
-          </div>
-          <Hint>Disabling keeps the key's assignment. A disabled key takes no other change until it is unlocked.</Hint>
-        </>}
-
-        {type === 'reset' && <>
-          <div className="button-row">
-            <button className="quiet" type="button" disabled={blocked || locked || !resettable}
-              onClick={() => key && onWrite({ kind: 'key-reset', ...key }, `Reset ${target}`)}>Reset key to default</button>
-            {record && (locked ? <Hint>Unlock the key first.</Hint> : isDefault ? <Hint>Already at its default.</Hint> : null)}
-          </div>
-        </>}
+            : <button className="quiet" type="button" disabled={lockBlocked || locked}
+              title="Disabling keeps the key's assignment; a disabled key takes no other change until it is unlocked."
+              onClick={() => key && onWrite({ kind: 'key-lock', ...key, locked: 1 }, `Lock ${target}`)}>Disable key</button>}
+          <button className="quiet" type="button" disabled={blocked || locked || !resettable}
+            onClick={() => key && onWrite({ kind: 'key-reset', ...key }, `Reset ${target}`)}>Reset key to default</button>
+        </div>
 
         {debug && <div className="debug-block">
           <p className="hint" role="status">{!page ? '' : stale.length === 0 ? `No record on ${layerName} holds stale macro RAM-address words.`
@@ -244,5 +260,6 @@ export function KeymapAssign({ busy, debug, scene, onWrite, onRunPlan, position,
         </div>}
       </div>
     </section>
+    </Workbench>
   );
 }

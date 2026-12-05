@@ -17,7 +17,7 @@ export type WriteProps = {
   selfSavedUnknown: readonly { image: J2w68ImageKey; text: string }[];
   onReadScene: (keys: readonly J2w68ImageKey[]) => void;
   onWrite: (request: J2w68WriteRequest, label: string) => void;
-  onSave: (request: J2w68SaveRequest, label: string) => void;
+  onSave: (request: J2w68SaveRequest, label: string) => Promise<void> | void;
   onWriteCounterStrafe: (mode: J2w68CounterStrafeMode) => void;
   // One-record writes of one table on several keys, each its own verified transaction.
   onWriteBatch: (steps: readonly WriteBatchStep[], label: string) => void;
@@ -37,4 +37,25 @@ export const programmingSelectors = [0x02, 0x04, 0x13] as const;
 export function activeLayerOf(scene: LiveScene | null) {
   const dev = scene?.images.dev;
   return dev && dev[2] <= 2 ? dev[2] as 0 | 1 | 2 : null;
+}
+
+// DEV_INIT byte 2 = 3 is the firmware's Mac layer (Fn+RAlt+M; LWin and LAlt
+// swapped). It cannot be read back, so no KEY write is offered while it, or any
+// other value outside layers 1–3, is active.
+export const macLayerReason = "Mac layer active: edits can't be verified.";
+export function layerByte(scene: LiveScene | null) {
+  return scene?.images.dev?.[2];
+}
+export function keyEditsRefused(scene: LiveScene | null) {
+  const value = layerByte(scene);
+  return value !== undefined && value > 2;
+}
+export function layerName(value: number | undefined) {
+  return value === undefined ? '—' : value <= 2 ? String(value + 1) : value === 3 ? 'Mac' : `Unknown (${value})`;
+}
+export const isKeyWrite = (request: J2w68WriteRequest) => request.kind.startsWith('key');
+export const isKeySave = (request: J2w68SaveRequest) => request.kind === 'key';
+export function planHasKeySteps(plan: RestorePlan) {
+  return plan.steps.some(step => step.kind === 'write'
+    ? isKeyWrite(step.request) || (step.request.kind === 'dev' && step.request.field === 'keyLayer') : isKeySave(step.request));
 }

@@ -1,0 +1,62 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { bases } from './fixtures/j2w68-hardware.mjs';
+import { createFakeSu68 } from './fixtures/fake-su68-hid.mjs';
+import { readOwnedSu68Scene, readOwnedSu68Session, applyOwnedSu68Edit, isSameLiveDevice } from '../demo/src/liveReadSession.ts';
+import { adoptFullRead, adoptSnapshot, afterMagneticEdit, emptyLiveState } from '../demo/src/liveState.ts';
+
+const signal = () => AbortSignal.timeout(30_000);
+const fullKeys = ['dev', 'm1', 'm2', 'm3'];
+
+function rig(activeBank = null) {
+  const devInit = activeBank === null ? bases.devInit
+    : bases.devInit.slice(0, 22) + activeBank.toString(16).padStart(2, '0') + bases.devInit.slice(24);
+  const fake = createFakeSu68({ pages: { 0x01: devInit, 0x19: bases.magBank, 0x1a: bases.magBank, 0x1b: bases.magBank } });
+  const hid = Object.assign(new EventTarget(), {
+    getDevices: async () => [fake.device], requestDevice: async () => { throw new Error('No chooser in tests'); },
+  });
+  return { fake, hid };
+}
+
+test('a full read adopts the active bank snapshot when none is shown, bound to the device', async () => {
+  const { fake, hid } = rig(1);
+  const scene = await readOwnedSu68Scene(hid, signal(), fullKeys, undefined);
+  const state = adoptFullRead(emptyLiveState, scene);
+  assert.equal(state.snapshot.bank, 2);
+  assert.equal(state.snapshot.activeMagneticLayer, 1);
+  assert.equal(state.snapshot.rawBank, scene.images.m2);
+  assert.ok(isSameLiveDevice(state.snapshot, scene));
+  assert.equal(state.scene.images.m1, scene.images.m1);
+  assert.equal(fake.log.writes.length, 0);
+});
+
+test('a full read replaces a snapshot of another bank with the active bank', async () => {
+  const { hid } = rig(0);
+  let state = adoptSnapshot(emptyLiveState, await readOwnedSu68Session(hid, signal(), undefined, { bank: 3 }));
+  assert.equal(state.snapshot.bank, 3);
+  state = adoptFullRead(state, await readOwnedSu68Scene(hid, signal(), fullKeys, state.snapshot));
+  assert.equal(state.snapshot.bank, 1);
+  assert.equal(state.previous, null);
+});
+
+test('a full read keeps a same-bank snapshot and its restore handle', async () => {
+  const { hid } = rig(0);
+  let state = adoptSnapshot(emptyLiveState, await readOwnedSu68Session(hid, signal(), undefined, { bank: 1 }));
+  const record = state.snapshot.records.find(r => r.row === 2 && r.column === 1);
+  const edit = await applyOwnedSu68Edit(hid, state.snapshot, { ...record, fixedPress: 150 }, signal());
+  ({ state } = afterMagneticEdit(state, edit, 1, 'M1 row 2, column 1', false));
+  const previous = state.previous;
+  assert.ok(previous);
+  state = adoptFullRead(state, await readOwnedSu68Scene(hid, signal(), fullKeys, state.snapshot));
+  assert.equal(state.snapshot.bank, 1);
+  assert.equal(state.previous, previous);
+  assert.equal(state.snapshot.records.find(r => r.row === 2 && r.column === 1).fixedPress, 150);
+  assert.deepEqual(state.unsaved.map(entry => entry.family), ['m1']);
+});
+
+test('a full read adopts no snapshot when the active bank byte is outside M1-M3', async () => {
+  const { hid } = rig(3);
+  const state = adoptFullRead(emptyLiveState, await readOwnedSu68Scene(hid, signal(), fullKeys, undefined));
+  assert.equal(state.snapshot, null);
+  assert.ok(state.scene.images.dev);
+});

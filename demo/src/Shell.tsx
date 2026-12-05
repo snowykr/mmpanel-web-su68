@@ -36,10 +36,10 @@ export function Shell({ status, actions, savebar, sections, section, onSection, 
         </nav>
         <main>
           <h1 className="section-title">{title}</h1>
+          {notices && <div className="notices">{notices}</div>}
           {children}
         </main>
       </div>
-      {notices && <div className="notices">{notices}</div>}
     </div>
   );
 }

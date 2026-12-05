@@ -3,7 +3,7 @@ import { pfmModeNames, pickedOrDevice, type DevicePick } from '../liveState';
 import { decodeJ2w68DevConfig, decodeJ2w68G24Config } from '../../../tools/j2w68_protocol';
 import type { J2w68DevWritableField } from '../../../tools/j2w68_transaction';
 import type { J2w68RebootDevField } from '../../../tools/j2w68_frames';
-import { Hint, NumberField, SelectField, Toggle, valid } from '../ui';
+import { Hint, NumberField, RefreshButton, SelectField, Toggle, valid } from '../ui';
 import type { WriteProps } from './types';
 
 // Device settings: one DEV_INIT field per write; FPS Enhance and the performance
@@ -21,6 +21,8 @@ const rawNames: Record<DevField, string> = {
   fastSleepDelay: 'fast_sleep_delay', isFnAltSwap: 'is_fn_alt_swap', cbkActived: 'cbk_actived',
 };
 const devFields = Object.keys(devLabels) as DevField[];
+// Sleep settings are for the wireless models: debug mode only on the wired SU68.
+const wirelessFields: readonly DevField[] = ['wirelessSleep', 'fastSleep'];
 const switchFields: readonly DevField[] = ['isWinLock', 'isFnAltSwap', 'cbkActived', 'wirelessSleep', 'fastSleep'];
 const delayFields: readonly DevField[] = ['sleepDelay', 'fastSleepDelay'];
 
@@ -51,13 +53,15 @@ export function Device({ busy, debug, scene, onReadScene, onWrite, onSetRebootSe
     <div className="section-body">
       <div className="section-toolbar">
         <h2 className="section-subtitle">Keyboard settings</h2>
-        <button className={dev ? 'quiet' : 'primary'} type="button" disabled={busy} onClick={() => onReadScene(['dev', 'g24'])}>Read device settings</button>
+        <span className="toolbar-spacer" />
+        {dev ? <RefreshButton label="Read device settings" disabled={busy} onClick={() => onReadScene(['dev', 'g24'])} />
+          : <button className="primary" type="button" disabled={busy} onClick={() => onReadScene(['dev', 'g24'])}>Read device settings</button>}
       </div>
-      {!config && <p className="hint" role="status">Read the device settings to change them.</p>}
+      {!config && <p className="hint" role="status">Read the keyboard to change its settings.</p>}
       <section className="card" aria-label="Device settings">
         <div className="card-body">
           <div className="toggle-grid">
-            {switchFields.map(field => {
+            {switchFields.filter(field => debug || !wirelessFields.includes(field)).map(field => {
               const value = current(field);
               const [label] = devLabels[field];
               return <Toggle key={field} label={label} on={value === 1} disabled={busy || !dev || !(value === 0 || value === 1)}
@@ -65,7 +69,7 @@ export function Device({ busy, debug, scene, onReadScene, onWrite, onSetRebootSe
                 onClick={() => onWrite({ kind: 'dev', field, value: value === 1 ? 0 : 1 }, label)} />;
             })}
           </div>
-          <div className="row-wrap">
+          {debug && <div className="row-wrap">
             {delayFields.map(field => {
               const [label, max] = devLabels[field];
               const shown = shownOf(field, picks[field]);
@@ -76,7 +80,7 @@ export function Device({ busy, debug, scene, onReadScene, onWrite, onSetRebootSe
                   onClick={() => { onWrite({ kind: 'dev', field, value: shown }, label); setPicks(old => ({ ...old, [field]: null })); }}>Apply</button>
               </div>;
             })}
-          </div>
+          </div>}
           {debug && config && <p className="hint debug-line">DEV_INIT (raw): {devFields.map(name => `${rawNames[name]} ${config[name]}`).join(' · ')} · key_layer {config.keyLayer} · mag_cfg_layer {config.magCfgLayer} · trans_mode {config.transMode} · pfm_mode {config.pfmMode} · fps_enhance {config.fpsEnhance}.</p>}
           {debug && <div className="field-grid">
             <SelectField label="Device setting" value={devFields.indexOf(debugField)} disabled={!dev}
@@ -108,7 +112,6 @@ export function Device({ busy, debug, scene, onReadScene, onWrite, onSetRebootSe
           </div>
           {pendingDraft && <Hint>Apply or clear the changed sleep delay{debug ? ' or raw device setting' : ''} first.</Hint>}
           {config && pfm !== 0 && pfm !== 1 && <Hint>Studio does not change the performance mode from {pfmModeNames[pfm ?? -1] ?? `mode ${pfm}`}.</Hint>}
-          <Hint>Only Beast and Eye are offered; Balance made the SU68 drop off USB.</Hint>
           {confirmation && rebootConfirm !== null && <div className="confirm" role="group" aria-label={rebootConfirm.field === 'pfmMode' ? 'Confirm performance mode' : 'Confirm FPS Enhance'}>
             <p className="status" role="alert">Reboot the keyboard to {rebootName}? Device settings are saved; every other unsaved change on the keyboard is lost.</p>
             {confirmation.lost.length > 0 && <ul aria-label="Unsaved edits the reboot discards">{confirmation.lost.map((entry, i) => <li key={i}>{entry}</li>)}</ul>}
@@ -124,7 +127,7 @@ export function Device({ busy, debug, scene, onReadScene, onWrite, onSetRebootSe
         </div>
       </section>
 
-      <section className="card" aria-label="2.4 GHz AirRate">
+      {debug && <section className="card" aria-label="2.4 GHz AirRate">
         <div className="card-head"><h3>2.4 GHz AirRate</h3><Hint>The SU68 is wired, so AirRate has no effect. It saves itself.</Hint></div>
         <div className="card-body">
           <p className="hint" role="status">{airRate === null ? 'Read device settings to show the AirRate.' : `AirRate: ${airRate}.`}</p>
@@ -135,7 +138,7 @@ export function Device({ busy, debug, scene, onReadScene, onWrite, onSetRebootSe
             ))}
           </div>
         </div>
-      </section>
+      </section>}
     </div>
   );
 }

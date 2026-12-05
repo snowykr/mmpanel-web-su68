@@ -9,6 +9,8 @@ import { planDeviceRestore, planProfileApply, planStaleWordClean, staleWordRecor
 import { exportSnapshot } from '../demo/src/snapshotProfile.ts';
 import { decodeJ2w68BankBytes } from '../tools/decode_j2w68.ts';
 import { adoptScene, afterRun, emptyLiveState } from '../demo/src/liveState.ts';
+// A note's one-line text and its details, as the Studio notice shows both.
+const full = note => `${note.text} ${note.detail ?? ''}`;
 
 const unhex = text => Uint8Array.from(Buffer.from(text, 'hex'));
 const signal = () => AbortSignal.timeout(60_000);
@@ -281,7 +283,7 @@ test('simulated keyboard: backup, changes, restore with saves; the readback equa
   assert.equal(outcome.results.length, plan.steps.length);
   assert.deepEqual(progress, plan.steps.map((_, i) => i));
   const after = afterRun(state, plan, outcome, 'Restore');
-  assert.match(after.note.text, new RegExp(`${plan.steps.length} of ${plan.steps.length} step`));
+  assert.match(full(after.note), new RegExp(`${plan.steps.length} of ${plan.steps.length} step`));
   state = after.state;
   assert.deepEqual(state.unsaved, [], 'every changed table was saved in the run');
   const final = await readOwnedSu68Scene(hid, signal(), deviceBackupKeys, first, { firmware: true });
@@ -313,8 +315,8 @@ test('simulated keyboard: a run stops at the first unconfirmed step and reports 
   assert.equal(fake.log.writes.length, 2, 'nothing after the unconfirmed write, no save');
   const { state, note } = afterRun(adoptScene(emptyLiveState, scene), plan, outcome, 'Apply profile');
   assert.equal(note.tone, 'alert');
-  assert.match(note.text, /1 of 4 step\(s\) confirmed/);
-  assert.match(note.text, /2 step\(s\) were not attempted/);
+  assert.match(full(note), /1 of 4 step\(s\) confirmed/);
+  assert.match(full(note), /2 step\(s\) were not attempted/);
   assert.equal(state.scene.images.m2, undefined, 'the unconfirmed write forgets the images it read');
   assert.equal(state.unsaved[0].family, 'm2');
 });

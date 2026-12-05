@@ -9,6 +9,8 @@ import { readOwnedSu68Scene, setOwnedSu68FpsEnhance, writeOwnedSu68 } from '../d
 import {
   adoptScene, afterFpsEnhance, afterWrite, emptyLiveState, fpsEnhanceConfirmation, rebootedState,
 } from '../demo/src/liveState.ts';
+// A note's one-line text and its details, as the Studio notice shows both.
+const full = note => `${note.text} ${note.detail ?? ''}`;
 
 // FPS Enhance (claude-y-fps-20261123t074257z): a DEV frame whose fps_enhance
 // differs gets no reply, the keyboard leaves the bus (~181 ms), saves the frame's
@@ -83,7 +85,7 @@ test('applied: one frame, the expected disconnect, the same keyboard back with D
 
   const after = afterFpsEnhance(state, result, 0);
   assert.equal(after.note.tone, 'status');
-  assert.match(after.note.text, /saved DEV_INIT and rebooted.*read back exactly as sent/);
+  assert.match(full(after.note), /saved DEV_INIT and rebooted.*read back exactly as sent/);
   assert.deepEqual(after.state.unsaved, []);
   assert.equal(after.state.snapshot, null);
   assert.deepEqual(Object.keys(after.state.scene.images), ['dev']);
@@ -99,7 +101,7 @@ test('unchanged: the keyboard already holds the value; no frame, no reboot', asy
   assert.equal(result.outcome, 'unchanged');
   assert.deepEqual(fake.log.writes, []);
   assert.equal(fake.log.reboots, 0);
-  assert.match(afterFpsEnhance(state, result, 1).note.text, /already 1; no settings frame was sent/);
+  assert.match(full(afterFpsEnhance(state, result, 1).note), /already 1; no settings frame was sent/);
 });
 
 test('refusals before any frame: a stale shown DEV_INIT and other firmware', async () => {
@@ -143,7 +145,7 @@ test('unconfirmed: the keyboard does not come back in time; state is cleared as 
   assert.equal(fake.log.writes.length, 1);
   const after = afterFpsEnhance(state, result, 0);
   assert.equal(after.note.tone, 'alert');
-  assert.match(after.note.text, /left the bus, so its unsaved RAM edits are gone/);
+  assert.match(full(after.note), /left the bus, so its unsaved RAM edits are gone/);
   assert.equal(after.state.scene, null);
   assert.deepEqual(after.state.unsaved, []);
   assert.equal(after.state.generation, state.generation);

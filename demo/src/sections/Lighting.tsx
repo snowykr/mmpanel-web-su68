@@ -8,7 +8,7 @@ import {
 } from '../../../tools/j2w68_protocol';
 import { J2W68_MB_STORED_FIELDS, J2W68_MC_STORED_FIELDS } from '../../../tools/j2w68_expect';
 import { J2W68_LIGHT_SWITCH_FIELDS } from '../../../tools/j2w68_transaction';
-import { ColourInput, Hint, NumberField, SelectField, Tabs, valid } from '../ui';
+import { ColourInput, Hint, NumberField, RefreshButton, SelectField, Tabs, valid } from '../ui';
 import type { WriteProps } from './types';
 import { PerKeyColours, PressEffects, usePerKeyState } from './LightingPerKey';
 import { LightNumber, LightSwitch, lightLabels } from './lightingShared';
@@ -47,12 +47,18 @@ export function Lighting(props: WriteProps) {
       <div className="section-toolbar">
         <Tabs label="Lighting zone" value={shownTab} onChange={setTab} options={[
           { id: 'backlight', label: 'Backlight' }, { id: 'underglow', label: 'Underglow' },
-          { id: 'perKey', label: 'Per-key colours' }, { id: 'press', label: 'Press effects' },
+          { id: 'perKey', label: <>Per-key colours <span className="tab-sub">(Single Light)</span></> },
+          { id: 'press', label: <>Press effects <span className="tab-sub">(Enter Light)</span></> },
           { id: 'raw', label: 'Raw fields', hidden: !debug },
         ]} />
+        <span className="toolbar-spacer" />
         {perKeyTab
-          ? <button className={scene?.images.mt && scene?.images.me ? 'quiet' : 'primary'} type="button" disabled={busy} onClick={() => onReadScene(['mt', 'me', 'light'])}>Read per-key lighting</button>
-          : <button className={scene?.images.light && scene?.images.mb && scene?.images.mc ? 'quiet' : 'primary'} type="button" disabled={busy} onClick={() => onReadScene(['light', 'mb', 'mc'])}>Read lighting</button>}
+          ? scene?.images.mt && scene?.images.me
+            ? <RefreshButton label="Read per-key lighting" disabled={busy} onClick={() => onReadScene(['mt', 'me', 'light'])} />
+            : <button className="primary" type="button" disabled={busy} onClick={() => onReadScene(['mt', 'me', 'light'])}>Read per-key lighting</button>
+          : scene?.images.light && scene?.images.mb && scene?.images.mc
+            ? <RefreshButton label="Read lighting" disabled={busy} onClick={() => onReadScene(['light', 'mb', 'mc'])} />
+            : <button className="primary" type="button" disabled={busy} onClick={() => onReadScene(['light', 'mb', 'mc'])}>Read lighting</button>}
       </div>
       {shownTab === 'backlight' && <Backlight {...props} />}
       {shownTab === 'underglow' && <Underglow {...props} />}
@@ -96,7 +102,7 @@ function Backlight({ busy, debug, scene, onWrite }: WriteProps) {
   return (
     <>
       <section className="card" aria-label="Backlight switch">
-        <div className="card-body row-wrap">
+        <div className="card-body row-wrap zone-row">
           {light ? <LightSwitch field="buttomActived" busy={busy} light={light} onWrite={onWrite} /> : <p className="hint" role="status">Read the lighting to show the backlight.</p>}
           {light && <LightNumber field="swBright" busy={busy} light={light} onWrite={onWrite} />}
         </div>
@@ -106,7 +112,7 @@ function Backlight({ busy, debug, scene, onWrite }: WriteProps) {
           <h3>Preset</h3>
           {mbDecoded && <span className="pill" role="status">Active: {presetLabel(mbDecoded.mode)}</span>}
         </div>
-        <div className="card-body">
+        <div className="card-body preset-split">
           <div className="preset-grid" role="group" aria-label="Backlight preset">
             {presetModes.map(mode => (
               <button key={mode} type="button" className="preset-card" aria-label={presetLabel(mode)} aria-pressed={mode === preset} disabled={!mb}
@@ -183,7 +189,7 @@ function Underglow({ busy, debug, scene, onWrite }: WriteProps) {
   return (
     <>
       <section className="card" aria-label="Underglow switch">
-        <div className="card-body row-wrap">
+        <div className="card-body row-wrap zone-row">
           {light ? <LightSwitch field="circleActived" busy={busy} light={light} onWrite={onWrite} hint="Turning Back Light off also darkens the underglow." />
             : <p className="hint" role="status">Read the lighting to show the underglow.</p>}
           {light && <LightNumber field="circleBright" busy={busy} light={light} onWrite={onWrite} />}
@@ -195,9 +201,9 @@ function Underglow({ busy, debug, scene, onWrite }: WriteProps) {
           <h3>Mode</h3>
           {mcDecoded && <span className="pill" role="status">Active: {mixCircleLabel(mcDecoded.mode)}</span>}
         </div>
-        <div className="card-body">
+        <div className="card-body preset-split">
           <div className="preset-grid" role="group" aria-label="Underglow mode">
-            {offeredMixCircleModes.map(mode => (
+            {offeredMixCircleModes.filter(mode => debug || !mixCircleModeOnlyModes.includes(mode) || mode === mcDecoded?.mode).map(mode => (
               <button key={mode} type="button" className="preset-card" aria-label={mixCircleLabel(mode)} aria-pressed={mode === mcMode} disabled={!mc}
                 onClick={() => setMcPick({ page: mc, value: mode })}>
                 <span>{mixCircleLabel(mode)}</span>
