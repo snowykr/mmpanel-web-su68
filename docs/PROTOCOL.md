@@ -221,6 +221,26 @@ The keyboard had never been calibrated before these sessions: page `0x18` held t
 
 `claude-phys-stale-…` wrote a two-step macro onto layer-1 key `(0,6)`, whose record still held [stale RAM-address words](#macro-write-save-readback-and-clear-life-cycle). The keyboard did not hang. The firmware replaced the record's six words with new addresses (`0x20003568` … `0x200035b8`), and `08 c1 00 af 12 a4 3c` was answered by `SAVE_END` after 614 ms. In the sequence read `0x03` the first reply was stale buffer content (the token bytes); the second and third carried the real steps `14001e00 00000101 02020000 0100`. Physical key `(0,6)` typed `q` (Q↓, then Q↑ 31 ms later). The macro and its steps survived a DEV reboot. A reset, a save and another reboot left only five words different from `claude-baseline3-…`: page `0x02` `[424]` `58 → 50`, `[428]` `68 → 60`, `[432]` `78 → 70`, `[436]` `88 → 80`, `[440]` `98 → 90` (snapshot `claude-after-stale`). The words stay inert; this is now the device's reference state, with all tokens original.
 
+## Operator physical sessions 2026-12-05
+
+### Unbound positions emit nothing
+
+Through Studio on macOS (browser key events only, no USB capture), key 2 on layer 1 was remapped in turn to each of the seven positions that have no stock legend: `(2,12)`, `(3,11)`, `(4,3)`, `(4,4)`, `(4,6)`, `(4,7)` and `(4,8)` (zero-based row, column). Pressing the key produced no `keydown` for any of them; remapping to a labelled position produced that position's key. A remap target is a position, and the firmware emits the position's default code, so no known remap can produce a usage that no physical position has, such as Right GUI. This is a negative result for the known record types, not a proof that the firmware has no such path: the application MCU image is encrypted ([firmware analysis](FIRMWARE_STATIC_ANALYSIS.md)).
+
+### Fn layer keys and the Mac layer
+
+The stock Fn legends on the SU68 are Fn + RAlt + V / B / N / M for "Layer 1 / 2 / 3 / MAC" (RAlt is the key right of Space, left of Fn). The keyboard lights V, B, N or M to show the selected layer while Fn is held. Fn + M and Fn + LAlt + M do nothing (`claude-phys10-fnaltm-20261205t124013z`, `eae16b0a028329db`).
+
+- **Fn + RAlt + V / B / N / M set `DEV_INIT[2]` (`key_layer`) to 0 / 1 / 2 / 3.** No other readable byte changes. Fn + RAlt + M again does not return to Windows; Fn + RAlt + V does.
+- **`key_layer` 3 swaps LWin and LAlt.** With it active, the physical LWin key reported LALT and the physical LAlt key reported LWIN; RAlt stayed RALT and RCtrl stayed RCTRL (`claude-phys11-macmode-20261205t124829z`, `ede8f8cde3f8793d`). After Fn + RAlt + V the keys reported their own codes again.
+- **`key_layer` 3 is a fourth RAM layer that no known read returns.** In `claude-phys12-maclayer-20261205t125953z` (`0c20797f3a5918c3`), operator-approved frames, RAM only:
+  - On layer 1, `08 03 01 … 01 0a … 04 07 …` (P at `(1,10)` to M) changed `0x02[1617,1618,1625]`; P typed M on layer 1 and P in the Mac layer, so the Mac layer does not follow layer 1.
+  - After the single reset, with Fn + RAlt + M active, the same frame was answered `00 c1 …` as on layer 1 but changed none of pages `0x02`, `0x04` and `0x13`. P then typed M in the Mac layer and P on layer 1, also after switching away and back. A single reset in the Mac layer restored P there, again without a page change.
+  - The final native state equalled the starting state; after a host-side restart it was still equal (`claude-phys12b-check-20261205t130503z`, `e30edf35eec59eec`), and P typed P in both layers (`claude-phys12c-press-20261205t130525z`, `7b296571919d6f9d`).
+
+  How to read back or save the Mac layer, and whether its edits persist, is unknown. Studio's layer selection accepts 0–2 only, and every KEY write re-reads `DEV_INIT` and is refused unless the layer it was planned for is active ("Programming layer N is not active (the keyboard reports layer 4)"), so no KEY frame is sent while `key_layer` is 3.
+- **Unsolicited `SAVE_END` after Fn use.** Every Fn release produced the unsolicited `00 fe …` frame [described below](#a-fn-release-saves-dev-and-lighting); byte 5 was `c1` while layer 1 had an unsaved edit or reset and `00` otherwise, as in `claude-fn-save-stage-…`, where layer 1 then reverted on restart. It marks pending tables, not a Programming save. Such a frame can arrive while a later page read is in progress; `claude-phys9-macmode-20261205t123736z` (`b94bcaa609badc15`) stopped there with "Unexpected reply to page 0x2", and the later rounds drained input before each read.
+
 ## Persistence and save commands
 
 Edit reports change the working configuration, and readback shows the change at once. A separate command stores a page in nonvolatile memory; without it the edit is lost when the firmware restarts. The one exception found is the keyboard itself: [every Fn release](#a-fn-release-saves-dev-and-lighting) performs the `08 f2` save of DEV and lighting without any host frame. The commands below were each answered by a `SAVE_END` status frame (`00 fe …`) after a delay that depends on the page, while the edit reports themselves return a receipt within about 1 ms.
