@@ -18,8 +18,11 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+# A pull request run tests GitHub's merge candidate (github.sha is the
+# refs/pull/N/merge commit), so a base that moved on is tested together with
+# the branch; a push run tests the pushed commit.
 env:
-  CI_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+  CI_SOURCE_SHA: ${{ github.sha }}
 
 jobs:
   check:
@@ -31,7 +34,7 @@ jobs:
         with:
           ref: ${{ env.CI_SOURCE_SHA }}
           persist-credentials: false
-      - name: Verify checked-out source head
+      - name: Verify the checked-out commit
         run: |
           head="$(git rev-parse HEAD)"
           test "$head" = "$CI_SOURCE_SHA" || {
@@ -67,7 +70,7 @@ jobs:
         with:
           ref: ${{ env.CI_SOURCE_SHA }}
           persist-credentials: false
-      - name: Verify checked-out source head
+      - name: Verify the checked-out commit
         run: |
           head="$(git rev-parse HEAD)"
           test "$head" = "$CI_SOURCE_SHA" || {
