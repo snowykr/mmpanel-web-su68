@@ -41,6 +41,22 @@ test('magnetic single set reproduces every hardware frame from the decoded after
   }
 });
 
+// Distinct values for every field: the hardware frames above leave press and release equal.
+test('magnetic single set places all six distinct fields and rejects out-of-range input rather than wrapping', () => {
+  const record = {
+    row: 2, column: 1, rtFlag: 1,
+    rtHead: 0x1234, rtPress: 0x5678, rtRelease: 0x9abc,
+    fixedPress: 0xdef0, fixedRelease: 0x1357, fixedDead: 0x2468,
+  };
+  assert.equal(logical(encodeJ2w68MagSingleSet(2, record)), '0831010202010134127856bc9af0de5713682400');
+  for (const patch of [
+    { row: 5 }, { row: -1 }, { column: 15 }, { column: 1.5 }, { rtFlag: 256 },
+    { rtHead: -1 }, { rtPress: 65536 }, { rtRelease: NaN }, { fixedPress: 0.5 },
+    { fixedRelease: Infinity }, { fixedDead: undefined },
+  ]) assert.throws(() => encodeJ2w68MagSingleSet(0, { ...record, ...patch }), RangeError, JSON.stringify(patch));
+  assert.throws(() => encodeJ2w68MagSingleSet(3, record), RangeError);
+});
+
 test('KEY single set and reset address keys by zero-based KEY_ROW/KEY_COL', () => {
   assert.equal(logical(encodeJ2w68KeyRemap({ row: 0, col: 5, desRow: 3, desCol: 5, keyMem: 1 })),
     byName('key remap KEY_MEM=1 ignored').frames[0]);

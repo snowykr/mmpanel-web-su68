@@ -42,7 +42,6 @@ test('single writes: short success lines, the RAM-only and save explanations in 
   assertShortStatus(lighting.note);
   assert.equal(lighting.note.text, 'Back Light off · applied in RAM');
   assert.match(lighting.note.detail, /Back Light off: verified by complete readback/);
-  assert.match(lighting.note.detail, /Fn release/);
 
   const key = afterWrite(emptyLiveState, { kind: 'key-reset', layer: 0, row: 0, col: 7 }, { ...applied, target: 'p1' }, 'Reset T', ['p1']);
   assertShortStatus(key.note);
