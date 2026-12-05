@@ -95,7 +95,9 @@ jobs:
   # disconnected (see docs/DEPLOYMENT.md).
   deploy:
     name: Deploy
-    if: github.event_name == 'push'
+    # Runs once the repository variable VERCEL_DEPLOY is "true" (set after the
+    # one-time setup in docs/DEPLOYMENT.md); until then it is skipped.
+    if: github.event_name == 'push' && vars.VERCEL_DEPLOY == 'true'
     needs: [check, test]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -105,39 +107,37 @@ jobs:
     env:
       VERCEL_CLI: vercel@68.6.0
       VERCEL_ENV: ${{ github.ref_name == 'main' && 'production' || 'preview' }}
-      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
       VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
       VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
     steps:
-      - name: Check that Vercel is configured
-        id: configured
-        run: |
-          if [ -n "$VERCEL_TOKEN" ] && [ -n "$VERCEL_ORG_ID" ] && [ -n "$VERCEL_PROJECT_ID" ]; then
-            echo "ready=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::Vercel secrets are not set for the $VERCEL_ENV environment; nothing is deployed (docs/DEPLOYMENT.md)."
-          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: steps.configured.outputs.ready == 'true'
         with:
           ref: ${{ env.CI_SOURCE_SHA }}
           persist-credentials: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: steps.configured.outputs.ready == 'true'
         with:
           node-version: 22
           cache: npm
-      - name: Build with the Vercel project settings
-        if: steps.configured.outputs.ready == 'true'
+      # The token is given only to the two steps that talk to Vercel; the
+      # install and build run without it.
+      - name: Pull the Vercel project settings
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+        run: |
+          test -n "$VERCEL_TOKEN" && test -n "$VERCEL_ORG_ID" && test -n "$VERCEL_PROJECT_ID" || {
+            echo "VERCEL_DEPLOY is true but the $VERCEL_ENV environment lacks VERCEL_TOKEN, VERCEL_ORG_ID or VERCEL_PROJECT_ID"
+            exit 1
+          }
+          npx --yes "$VERCEL_CLI" pull --yes --environment="$VERCEL_ENV" --token="$VERCEL_TOKEN"
+      - name: Build
         run: |
           prod=()
           if [ "$VERCEL_ENV" = production ]; then prod=(--prod); fi
-          npx --yes "$VERCEL_CLI" pull --yes --environment="$VERCEL_ENV" --token="$VERCEL_TOKEN"
-          npx --yes "$VERCEL_CLI" build "${prod[@]}" --token="$VERCEL_TOKEN"
+          npx --yes "$VERCEL_CLI" build "${prod[@]}"
       - name: Deploy
         id: deploy
-        if: steps.configured.outputs.ready == 'true'
         env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
           PREVIEW_ALIAS: ${{ vars.VERCEL_PREVIEW_ALIAS }}
         run: |
           prod=()
