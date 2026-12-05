@@ -48,9 +48,9 @@ export function Backup({ busy, debug, scene, firmware, backupFile, onRunPlan, se
       <section className="card" aria-label="Backup">
         <div className="card-head"><h3>Backup</h3></div>
         <div className="card-body">
-          <Hint>A backup holds every setting Studio can read, except the Mac layer's keys (they cannot be read). Use Read keyboard first.</Hint>
+          <Hint>A backup holds every setting Studio can read, except the Mac layer's keys (they cannot be read). The key calibration is kept as read-only data and never restored: only calibrating writes it. Use Read keyboard first.</Hint>
           <p className="hint" role="status">{missing.length === 0 && firmware
-            ? `All ${deviceBackupKeys.length} images are shown (firmware ${firmware}).`
+            ? `All ${deviceBackupKeys.length} images are shown (firmware ${firmware})${scene?.images.cal ? ', and the calibration to archive' : '; the calibration is not read and will not be archived'}.`
             : `Read: ${deviceBackupKeys.length - missing.length} of ${deviceBackupKeys.length} parts${debug && missing.length ? ` (missing ${missing.join(', ')})` : ''}${firmware ? '' : '; firmware not read'}. Use Read keyboard to read them all.`}</p>
           <div className="button-row">
             <button className="primary" type="button" disabled={busy || missing.length > 0 || !firmware} onClick={() => {

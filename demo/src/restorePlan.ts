@@ -49,7 +49,8 @@ export const restoreSaveLabels: Record<RestoreSave, string> = {
 };
 
 export type PlannedStep = J2w68RunStep & { family: RestoreFamily; label: string };
-export type NotRestored = { family: RestoreFamily; item: string; reason: string };
+// `cal`: the key calibration a backup archives; it is never restored.
+export type NotRestored = { family: RestoreFamily | 'cal'; item: string; reason: string };
 export type RestorePlan = {
   // Set when nothing can be planned (missing images, another firmware).
   refused: string | null;
@@ -825,6 +826,12 @@ export function planDeviceRestore(
   if (sim.steps.some(step => step.kind === 'write' && driverKinds.includes(step.request.kind))) {
     saveOptions.push('driver');
     if (saves.includes('driver')) sim.save('dev', { kind: 'driver' }, 'Save device settings and lighting (08 f2: DEV_INIT, 0x11, 0x06, 0x09, 0x07)');
+  }
+  if (backup.calibration) {
+    const now = shown.images.cal;
+    const compared = !now ? 'the keyboard\'s calibration was not read' : sameBytes(now, backup.calibration)
+      ? 'the keyboard holds the same calibration' : 'the keyboard\'s calibration differs from the backup';
+    out.push({ family: 'cal', item: 'Key calibration (page 0x18)', reason: `calibration is written only by calibrating; the backup keeps it as read-only data (${compared})` });
   }
   return finish(sim, shown.images, out, saveOptions);
 }

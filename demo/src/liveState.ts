@@ -9,7 +9,7 @@ import {
 } from './liveReadSession.ts';
 import {
   J2W68_DRIVER_SAVE_KEYS, J2w68FirmwareError, J2w68StaleError, isJ2w68RunStepConfirmed, j2w68BankKey, j2w68ProgrammingKey,
-  j2w68WriteTarget, type J2w68KnownMacroSteps, type J2w68CalibrationResult, type J2w68DevRebootResult, type J2w68RunResult, type J2w68RunStep, type J2w68StepCheck,
+  j2w68CalibrationMismatchProblem, j2w68WriteTarget, type J2w68KnownMacroSteps, type J2w68CalibrationResult, type J2w68DevRebootResult, type J2w68RunResult, type J2w68RunStep, type J2w68StepCheck,
 } from '../../tools/j2w68_transaction.ts';
 import {
   J2W68_DEV_CFG_FIELDS, J2W68_MB_LIGHTS, J2W68_MB_MODE, J2W68_MC_LIGHTS, decodeJ2w68MixButtom, decodeJ2w68MixCircle,
@@ -659,9 +659,14 @@ export function afterCalibration(state: LiveState, result: J2w68CalibrationResul
   }
   const problems = result.problems.join(' ');
   if (result.disconnected) {
-    const next = result.after && result.reconnected ? adoptScene(rebootedState(state), result.after) : rebootedState(state);
-    return { state: next, note: { tone: 'alert', text: `Calibration was not confirmed: ${problems} Read the keyboard again.`,
-      detail: `Calibration (${keys}) was not confirmed. ${problems} Both frames were sent once and the keyboard left the bus, so its unsaved RAM edits are gone. Nothing was retried; calibrate again if needed.` } };
+    // Nothing of the returning keyboard is adopted: as after a disconnect.
+    if (result.identity === 'mismatch') {
+      return { state: rebootedState(state), note: { tone: 'alert',
+        text: `Calibration was not confirmed: ${j2w68CalibrationMismatchProblem} Studio did not use it; check which keyboard is connected, then Read keyboard, or Request HID permission to choose it.`,
+        detail: `Calibration (${keys}) was not confirmed. ${problems} The keyboard that came back stores, for at least one pressed key, a min other than the lowest reading this run streamed for it, which on the same keyboard matched exactly (claude-mmpanel-calcancel-…). Studio cleared the session and did not bind that keyboard. Nothing was retried.` } };
+    }
+    return { state: rebootedState(state), note: { tone: 'alert', text: `Calibration was not confirmed: ${problems} Read the keyboard again.`,
+      detail: `Calibration (${keys}) was not confirmed. ${problems} Both frames were sent once and the keyboard left the bus, so its unsaved RAM edits are gone. Studio did not use the returning keyboard. Nothing was retried; calibrate again if needed.` } };
   }
   return { state: forget(state, ['dev', 'cal']), note: { tone: 'alert', text: `Calibration was not confirmed: ${problems} ${calibrationInterruptedNote}`,
     detail: `Calibration (${keys}) was not confirmed. ${problems} The end frame was sent once; the keyboard may still be calibrating. Nothing was retried.` } };

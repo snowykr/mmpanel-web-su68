@@ -399,6 +399,14 @@ export function useLiveRead() {
       result => {
         let note: LiveNote | undefined;
         setLive(state => { const next = afterCalibration(state, result); note = next.note; return next.state; });
+        if (result.disconnected && result.outcome !== 'applied') {
+          // Nothing of the returning keyboard is used: clear the rest as the UI Disconnect does.
+          setFirmware(null);
+          setFullRead(null);
+          setProgress(null);
+          setPageCrcs(null);
+          setPage(null);
+        }
         setWriteNote(note ?? null);
       },
       failure => started ? `${message(failure)} ${calibrationInterruptedNote}` : undefined,

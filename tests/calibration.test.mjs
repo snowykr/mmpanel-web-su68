@@ -9,8 +9,8 @@ import {
   decodeJ2w68CalibrationInput, decodeJ2w68CalibrationPage, encodeJ2w68CalibrationEnd, encodeJ2w68CalibrationStart,
   j2w68CalibrationProblems, j2w68CalibrationState, J2W68_CAL_KEYS,
 } from '../tools/j2w68_calibration.ts';
-import { J2w68FirmwareError } from '../tools/j2w68_transaction.ts';
-import { calibrateOwnedSu68, readOwnedSu68Scene, writeOwnedSu68 } from '../demo/src/liveReadSession.ts';
+import { J2w68FirmwareError, j2w68CalibrationMismatchProblem, withJ2w68HidChannel } from '../tools/j2w68_transaction.ts';
+import { calibrateOwnedSu68, isSameLiveDevice, readOwnedSu68Scene, writeOwnedSu68 } from '../demo/src/liveReadSession.ts';
 import {
   adoptScene, afterCalibration, afterWrite, calibrationConfirmation, calibrationEndUnknownNote, calibrationInterruptedNote, emptyLiveState,
 } from '../demo/src/liveState.ts';
@@ -122,7 +122,10 @@ test('applied: start, the stream, end, the expected restart and a complete new p
   assert.deepEqual(quiet, { requests: 0, writes: 0 }, 'nothing is sent or read while keys are pressed');
   assert.equal(result.framesSent, 2);
   assert.equal(result.keys.length, 68);
-  assert.equal(result.streamFrames, 68 * 3);
+  assert.equal(result.streamFrames, 68 * 4);
+  assert.equal(result.identity, 'matched');
+  assert.deepEqual(result.minima, J2W68_CAL_KEYS.map((_, i) => 1400 + i * 5), 'the running minimum, not the last (release) frame');
+  assert.equal(isSameLiveDevice(result.after, result.after), true, 'the returning keyboard is bound');
   assert.equal(new Set(seen).size, 68);
   assert.equal(result.disconnected, true);
   assert.equal(result.reconnected, fake.device);
@@ -200,7 +203,7 @@ test('a Fn release during the press phase (its SAVE_END) does not end the run or
   const fake = rig();
   const { result } = await calibrate(fake, { during: async () => fake.fnRelease() });
   assert.equal(result.outcome, 'applied', result.problems.join(' '));
-  assert.equal(result.statuses.length, 1);
+  assert.deepEqual({ ...result.foreign, samples: result.foreign.samples.length }, { statuses: 1, unrecognized: 0, dropped: 0, samples: 1 });
   assert.deepEqual(fake.log.writes, ['0830010000000000000000000000000000000000', '0830020000000000000000000000000000000000']);
 });
 
@@ -237,4 +240,57 @@ test('confirmation and outcome notes: the lost list, applied, unconfirmed after 
   assert.equal(stayed.state.scene?.images.cal, undefined, 'DEV_INIT and page 0x18 are forgotten');
   assert.equal(stayed.state.unsaved.length, 1, 'no restart: the unsaved list stays');
   assert.match(calibrationEndUnknownNote, /end frame was sent.*outcome is unknown/);
+});
+
+test('a different keyboard coming back with a complete calibration of its own is unconfirmed and not adopted', async () => {
+  const fake = rig(uncalibrated(), { calibrationOtherUnit: true });
+  const { result } = await calibrate(fake);
+  assert.equal(result.outcome, 'unconfirmed');
+  assert.equal(result.identity, 'mismatch');
+  assert.equal(j2w68CalibrationState(result.after.images.cal), 'calibrated', 'complete, so only the fingerprint catches it');
+  assert.match(result.problems[0], new RegExp(`^${j2w68CalibrationMismatchProblem.replace(/[.']/g, '\\$&')} 68 of 68 pressed key\\(s\\) differ, the first at index 0\\.$`));
+  assert.equal(isSameLiveDevice(result.after, result.after), false, 'the returning keyboard is not bound');
+  assert.deepEqual(fake.log.writes, ['0830010000000000000000000000000000000000', '0830020000000000000000000000000000000000']);
+  const note = afterCalibration(emptyLiveState, result);
+  assert.match(note.note.text, /may be a different keyboard\. Studio did not use it; check which keyboard is connected/);
+  assert.equal(note.state.scene, null, 'the session is cleared as after a disconnect');
+});
+
+test('a keyboard that fails the firmware gate after the restart is not adopted either', async () => {
+  const fake = rig(uncalibrated(), { firmwareAfterReboot: [1, 5, 6] });
+  const { result } = await calibrate(fake);
+  assert.equal(result.outcome, 'unconfirmed');
+  assert.equal(result.identity, 'unchecked');
+  assert.match(result.problems.join(' '), /reports firmware 1\.5\.6, not 1\.5\.7/);
+  assert.equal(isSameLiveDevice(result.after, result.after), false);
+  assert.equal(afterCalibration(emptyLiveState, result).state.scene, null);
+});
+
+test('foreign reports in the press phase are counted with at most 32 samples; the input queue is bounded', async () => {
+  const fake = rig();
+  const { result } = await calibrate(fake, { during: async () => { for (let i = 0; i < 40; i++) fake.emit('0899000000'); } });
+  assert.equal(result.outcome, 'unconfirmed');
+  assert.equal(result.foreign.unrecognized, 40);
+  assert.equal(result.foreign.samples.length, 32);
+  assert.deepEqual(result.problems, ['The keyboard sent 40 unrecognized report(s) during calibration.']);
+
+  const device = Object.assign(new EventTarget(), { opened: true, sendReport: async () => {} });
+  const dropped = await withJ2w68HidChannel(device, signal(), async channel => {
+    for (let i = 0; i < 1100; i++) {
+      device.dispatchEvent(Object.assign(new Event('inputreport'), { reportId: 4, data: new DataView(Uint8Array.of(i & 0xff, i >> 8).buffer) }));
+    }
+    const first = await channel.next(signal(), 0);
+    return { dropped: channel.dropped, first: first.data.getUint16(0, true) };
+  }, { maxQueued: 1024 });
+  assert.deepEqual(dropped, { dropped: 76, first: 76 }, 'the oldest reports are dropped and counted');
+});
+
+test('a run without any pressed key has no fingerprint: unconfirmed and not adopted, even with a complete new calibration', async () => {
+  const fake = rig(uncalibrated(), { calibrationOtherUnit: true });
+  const { result } = await calibrate(fake, { press: [] });
+  assert.equal(result.outcome, 'unconfirmed');
+  assert.equal(result.identity, 'unchecked');
+  assert.equal(j2w68CalibrationState(result.after.images.cal), 'calibrated');
+  assert.deepEqual(result.problems, ['No key was pressed, so the returning keyboard cannot be matched to this run.']);
+  assert.equal(isSameLiveDevice(result.after, result.after), false);
 });

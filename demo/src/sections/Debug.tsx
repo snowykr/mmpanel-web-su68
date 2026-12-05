@@ -219,8 +219,10 @@ const capabilityRows = [
   ['Device settings', 'Windows-key lock, wireless sleep, sleep delays, fast sleep, Fn/Alt swap, Combo flag'],
   ['FPS Enhance, performance mode', 'confirmed reboot actions; Beast and Eye only'],
   ['2.4 GHz AirRate', '1–4; self-saving; no effect on the wired SU68'],
-  ['Profiles, backup and restore', 'single-bank profiles with apply to Mx; full-device backup; planned restore with optional saves'],
-  ['Not offered', 'transport modes, Balance and Energy, firmware update, bootloader, factory reset, calibration'],
+  ['Windows / Mac layout', 'per Programming layer: LWin/LAlt swap, optional Right Alt as Command, reset back'],
+  ['Calibration', 'start (08 30 01) and end (08 30 02) only, each once; the keyboard saves page 0x18 and restarts; the returning keyboard must match this run\'s key minima'],
+  ['Profiles, backup and restore', 'single-bank profiles with apply to Mx; full-device backup (calibration archived, never restored); planned restore with optional saves'],
+  ['Not offered', 'transport modes, Balance and Energy, firmware update, bootloader, factory reset, calibration cancel and reset, MAG_MODEL'],
 ] as const;
 
 function Capabilities() {

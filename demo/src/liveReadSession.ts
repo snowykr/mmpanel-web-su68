@@ -736,7 +736,11 @@ export async function calibrateOwnedSu68(
       },
     }, { signal: session, trace, disconnectTimeoutMs, reconnectTimeoutMs });
     bind(result.before, device);
-    if (result.after && result.reconnected) bind(result.after, result.reconnected as LiveHidDevice);
+    // The returning handle is used only when the run is applied, which includes the
+    // calibration fingerprint (every pressed key's new min is the minimum this run
+    // streamed): findReturningSu68 accepts any sole SU68, and WebHID exposes no serial
+    // number, so a different keyboard of the same model is never adopted.
+    if (result.outcome === 'applied' && result.after && result.reconnected) bind(result.after, result.reconnected as LiveHidDevice);
     return result;
   } finally {
     hid.removeEventListener('disconnect', onDisconnect);

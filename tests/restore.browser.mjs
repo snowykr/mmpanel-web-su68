@@ -157,7 +157,9 @@ async function run(page, url, scenario) {
       assert.match(result.writes[1], /^08ca01/);
     } else {
       assert.deepEqual(result.differs, []);
-      assert.equal(result.list, '', 'nothing is listed as not restored');
+      // Only the archived key calibration, which a restore never writes.
+      assert.equal(result.list, 'not restored: Key calibration (page 0x18) — calibration is written only by calibrating; the backup keeps it as read-only data (the keyboard holds the same calibration)',
+        'nothing else is listed as not restored');
       assert.match(result.unsaved, /No unsaved changes recorded/);
       assert.deepEqual(result.writes.map(frame => frame.slice(0, 4)), ['0831', '08c9', '0803', '08c1', '080d', '0811', '08f2'],
         'type-1, Save M1, reset of the remapped key, Save layer 1, Combo reset, LIGHT_CFG, 08 f2');

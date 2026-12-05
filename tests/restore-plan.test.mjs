@@ -427,3 +427,31 @@ test('restore and the Mac layer (key_layer 3): its selection is restored last wi
     'Save device settings and lighting',
   ]);
 });
+
+test('the key calibration is archived as read-only data, never restored; older files without it stay valid', () => {
+  const shown = shownFrom(pages());
+  const cal = Uint8Array.from({ length: 450 }, (_, i) => i % 7);
+  const withCal = { ...shown, images: { ...shown.images, cal } };
+  const file = JSON.parse(JSON.stringify(buildDeviceBackup({
+    images: withCal.images, bankTokens: shown.bankTokens, firmware: '1.5.7', macroSteps: [{}, {}, {}], createdAt: new Date('2026-12-06T00:00:00Z'),
+  })));
+  assert.equal(file.calibration, Buffer.from(cal).toString('hex'));
+  assert.equal(Object.keys(file.images).includes('cal'), false, 'not one of the restorable images');
+  const backup = readDeviceBackup(file);
+  assert.deepEqual(backup.calibration, cal);
+
+  // The planner lists it and sends nothing for it, whatever the keyboard holds.
+  const same = planDeviceRestore(backup, withCal);
+  assert.equal(same.steps.length, 0);
+  assert.deepEqual(same.notRestored, [{ family: 'cal', item: 'Key calibration (page 0x18)',
+    reason: 'calibration is written only by calibrating; the backup keeps it as read-only data (the keyboard holds the same calibration)' }]);
+  const other = Uint8Array.from(cal); other[0] ^= 1;
+  assert.match(planDeviceRestore(backup, { ...shown, images: { ...shown.images, cal: other } }).notRestored[0].reason, /calibration differs from the backup\)$/);
+  assert.match(planDeviceRestore(backup, shown).notRestored[0].reason, /calibration was not read\)$/);
+
+  // An older file (no field) is valid and lists nothing; a damaged field is refused.
+  const { calibration: _gone, ...older } = file;
+  assert.equal(readDeviceBackup(older).calibration, undefined);
+  assert.deepEqual(planDeviceRestore(readDeviceBackup(older), withCal).notRestored, []);
+  assert.throws(() => readDeviceBackup({ ...file, calibration: 'abcd' }), /not a complete 450-byte page 0x18/);
+});

@@ -54,7 +54,10 @@
 // `08 30 02` stores page 0x18 (min/max per pressed key, zero at the seven
 // unbound positions; an unpressed labelled key keeps its record, an assumption:
 // what the firmware stores for it is unknown), saves it and restarts like a
-// reboot (no DEV change). calibrationNoStore leaves page 0x18 unchanged.
+// reboot (no DEV change). The stored min of a pressed key is the lowest reading
+// it streamed, as on the real keyboard (claude-mmpanel-calcancel-…).
+// calibrationNoStore leaves page 0x18 unchanged; calibrationOtherUnit models a
+// different SU68 coming back: a complete calibration whose minima are its own.
 // `08 30 03`/`04` (cancel, reset) and `08 33` (MAG_MODEL) throw: never sent.
 // log.calibration records 'start', 'end' and the pressed indices. api.unplug() is a
 // cable unplug (disconnect, no return).
@@ -608,7 +611,9 @@ export function createFakeSu68(init = {}, options = {}) {
   // keyboard sends its own SAVE_END (byte-identical to any other in this session).
   const fnRelease = () => { sticky = true; save(...driverSaved); emit(saveEnd(true)); };
 
-  // A key pressed during calibration: a few stream frames with a falling reading.
+  // A key pressed and released during calibration: stream frames whose reading
+  // falls to the key's minimum and rises again on release (so the last frame is
+  // not the minimum). The stored min is the lowest reading streamed.
   function pressCalibrationKey(index, { frames = 3 } = {}) {
     if (!calibrating) throw new Error('Fake SU68: no calibration is running');
     const position = calKeys[index];
@@ -621,6 +626,8 @@ export function createFakeSu68(init = {}, options = {}) {
       const reading = max - Math.round(((max - min) * (i + 1)) / frames);
       emit(Uint8Array.of(0x08, 0x30, 0x11, 0, 0, index, reading & 0xff, reading >> 8, max & 0xff, max >> 8));
     }
+    const released = min + Math.round((max - min) / 2);
+    emit(Uint8Array.of(0x08, 0x30, 0x11, 0, 0, index, released & 0xff, released >> 8, max & 0xff, max >> 8));
   }
   function calibrationEnd() {
     calibrating = false;
@@ -630,7 +637,7 @@ export function createFakeSu68(init = {}, options = {}) {
       const page = pages[0x18];
       const view = new DataView(page.buffer, page.byteOffset, page.byteLength);
       for (let position = 0; position < 75; position++) {
-        const pressed = calPressed.get(position);
+        const pressed = options.calibrationOtherUnit ? calKeys.includes(position) && [1401 + position * 5, 2700 + position] : calPressed.get(position);
         if (!calKeys.includes(position)) page.fill(0, position * 6, position * 6 + 6);
         else if (pressed) { view.setUint16(position * 6, 0, true); view.setUint16(position * 6 + 2, pressed[0], true); view.setUint16(position * 6 + 4, pressed[1], true); }
       }
