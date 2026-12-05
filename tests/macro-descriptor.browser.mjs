@@ -58,7 +58,10 @@ export async function verifyMacroDescriptorReadback(page, url) {
   let script;
   try {
     script = await page.cdp('Page.addScriptToEvaluateOnNewDocument', { source: `(${installMock.toString()})(${JSON.stringify(origin)});` });
-    await page.goto(url);
+    // The raw page reads are under Debug, shown in debug mode only.
+    const target = new URL(url);
+    target.searchParams.set('debug', '1');
+    await page.goto(target.href);
     assert.equal(new URL(await page.url()).origin, origin);
     const result = await page.evaluate(async () => {
       const mock = window.macroDescriptorMock;
@@ -74,6 +77,8 @@ export async function verifyMacroDescriptorReadback(page, url) {
       const button = label => poll(label, () => [...document.querySelectorAll('button')]
         .find(el => !el.disabled && el.textContent.trim() === label));
       (await button('Request HID permission')).click();
+      (await poll('Debug section', () => [...document.querySelectorAll('nav[aria-label="Sections"] button')]
+        .find(el => el.textContent.trim().endsWith('Debug')))).click();
       const messages = [];
       for (const selector of ['2', '4', '4', '13']) {
         const previousHands = mock.hands;

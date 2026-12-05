@@ -92,22 +92,21 @@ export function FunctionControls({ id, value, onChange }: { id: string; value: P
     onChange({ ...value, macros: updated });
   }
   return <>
-    <details open><summary>Counter-strafe (SOCD)</summary><div className="detail-body">
+    <div className="draft-group"><h4>Counter-strafe</h4>
       <Select label="Counter-strafe mode" value={socdModes.includes(socd.mode) ? socd.mode : 'Off'} onChange={mode => onChange({ ...value, socd: { mode } })}><Options values={socdModes} /></Select>
-      <p className="muted">The SU68's SOCD is fixed to A and D: SNAP (stock MMPanel's "SOCD") gives last-input priority on A/D, physically measured. No configurable key pair or neutral mode has been found in the firmware. This draft is illustrative; the keyboard's counter-strafe mode is set in the live Programming panel.</p>
-    </div></details>
-    <details><summary>Dynamic keystrokes</summary><div className="detail-body two-up">
+    </div>
+    <div className="draft-group"><h4>Dynamic keystrokes</h4><div className="two-up">
       {dksPhases.map(phase => <Select label={phase} key={phase} value={dks[id]?.[phase] ?? ''} onChange={action => onChange({ ...value, dks: { ...dks, [id]: { ...dks[id], [phase]: action } } })}>
         <option value="">Unassigned</option><Options values={actions} />
       </Select>)}
-    </div></details>
-    <details><summary>Macro sequence</summary><div className="detail-body">
+    </div></div>
+    <div className="draft-group"><h4>Macro sequence</h4>
       {sequence.map((step, i) => <div key={i} className="macro-step">
         <Select label={`Action ${i + 1}`} value={step.action} onChange={action => changeMacro(sequence.map((entry, j) => i === j ? { ...entry, action } : entry))}><Options values={actions} /></Select>
         <label className="field"><span>Delay (ms)</span><input type="number" min={0} max={5000} value={step.delay} onChange={event => { const delay = Math.min(5000, Math.max(0, event.currentTarget.valueAsNumber || 0)); changeMacro(sequence.map((entry, j) => i === j ? { ...entry, delay } : entry)); }} /></label>
         <button type="button" className="quiet" onClick={() => changeMacro(sequence.filter((_, j) => j !== i))}>Remove {i + 1}</button>
       </div>)}
       <button type="button" className="quiet" onClick={() => changeMacro([...sequence, { action: 'Space', delay: 0 }])}>Add action</button>
-    </div></details>
+    </div>
   </>;
 }

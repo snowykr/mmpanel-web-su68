@@ -47,7 +47,9 @@ async function run(page, url, scenario) {
     script = await page.cdp('Page.addScriptToEvaluateOnNewDocument', {
       source: `(${installMock.toString()})(${JSON.stringify(origin)}, ${createFakeSu68.toString()}, ${JSON.stringify(pages)});`,
     });
-    await page.goto(url);
+    const target = new URL(url);
+    target.searchParams.set('debug', '0');
+    await page.goto(target.href);
     assert.equal(new URL(await page.url()).origin, origin);
     const result = await page.evaluate(async scenario => {
       const fake = window.su68Fake;
@@ -75,13 +77,18 @@ async function run(page, url, scenario) {
       };
       const checkbox = text => poll(text, () => [...document.querySelectorAll('label')]
         .find(el => el.textContent.trim() === text)?.querySelector('input[type="checkbox"]'));
+      const nav = async name => (await poll(`section ${name}`, () => [...document.querySelectorAll('nav[aria-label="Sections"] button')]
+        .find(el => el.textContent.trim().endsWith(name)))).click();
+      const tab = async name => (await poll(`tab ${name}`, () => [...document.querySelectorAll('[role="tab"]')]
+        .find(el => !el.disabled && el.childNodes[0]?.textContent.trim() === name))).click();
       const notes = [];
       await click('Request HID permission');
 
       if (scenario === 'profile') {
-        setValue(await field('Magnetic bank'), 2);
-        await click('Read M2 snapshot');
+        await tab('M2');
+        await click('Read M2');
         await note('M2 snapshot available');
+        await nav('Profiles & backup');
         setValue(await field('Profile name'), 'M2 before');
         await click('Save current snapshot');
         (await poll('Open M2 before', () => document.querySelector('button[aria-label="Open M2 before"]'))).click();
@@ -100,7 +107,9 @@ async function run(page, url, scenario) {
       }
 
       // restore
-      await click('Read whole keyboard');
+      await nav('Profiles & backup');
+      await tab('Backup & restore');
+      await click('Read keyboard');
       notes.push(await note('All 14 images are shown (firmware 1.5.7)'));
       let exported = null;
       const originalClick = HTMLAnchorElement.prototype.click;
@@ -121,7 +130,7 @@ async function run(page, url, scenario) {
       input.files = transfer.files;
       input.dispatchEvent(new Event('change', { bubbles: true }));
       notes.push(await note('Backup su68-backup.json: made'));
-      await click('Read whole keyboard');
+      await click('Read keyboard');
       notes.push(await note('Restore plan: 4 write(s) and 0 save(s)'));
       for (const label of ['Save M1', 'Save Programming layer 1', 'Save device settings and lighting (08 f2)']) (await checkbox(label)).click();
       notes.push(await note('Restore plan: 4 write(s) and 3 save(s), 7 verified transaction(s)'));
@@ -149,7 +158,7 @@ async function run(page, url, scenario) {
     } else {
       assert.deepEqual(result.differs, []);
       assert.equal(result.list, '', 'nothing is listed as not restored');
-      assert.match(result.unsaved, /No verified RAM-only change is recorded/);
+      assert.match(result.unsaved, /No unsaved changes recorded/);
       assert.deepEqual(result.writes.map(frame => frame.slice(0, 4)), ['0831', '08c9', '0803', '08c1', '080d', '0811', '08f2'],
         'type-1, Save M1, reset of the remapped key, Save layer 1, Combo reset, LIGHT_CFG, 08 f2');
     }

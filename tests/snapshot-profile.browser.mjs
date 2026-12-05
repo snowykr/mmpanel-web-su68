@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 // Run on an agent-owned Ego page pointing to the local Studio Vite dev server.
 export async function verifySnapshotProfiles(page) {
   const result = await page.evaluate(async () => {
-    const { default: React } = await import('/node_modules/.vite/deps/react.js');
-    const { default: { createRoot } } = await import('/node_modules/.vite/deps/react-dom_client.js');
-    const { LiveSnapshot } = await import('/src/LiveSnapshot.tsx');
+    // Use the same pre-bundled React module URLs as the app, so there is one React.
+    const dep = async (source, name) => (await (await fetch(source)).text()).match(new RegExp(`"(/node_modules/\\.vite/deps/${name}\\.js[^"]*)"`))[1];
+    const { default: React } = await import(await dep('/src/sections/Profiles.tsx', 'react'));
+    const { default: { createRoot } } = await import(await dep('/src/main.tsx', 'react-dom_client'));
+    const { LiveProfiles } = await import('/src/sections/Profiles.tsx');
     const { readStoredProfile } = await import('/src/snapshotProfile.ts');
     const storageKey = 'su68.profiles.v1';
     const oldStorage = localStorage.getItem(storageKey);
@@ -30,16 +32,16 @@ export async function verifySnapshotProfiles(page) {
       if (changed) { rawBank[8] = records[0].fixedPress = 200; rawBank[1051] = 9; }
       return { bank, crc, activeMagneticLayer: 0, rawBank, records };
     };
+    // Spies: opening, comparing and exporting a profile must neither run a plan nor read.
     let writes = 0;
-    const render = snapshot => React.act(() => root.render(React.createElement(LiveSnapshot, {
-      snapshot, status: 'ready', recoveryBaseline: null, bank: snapshot.bank, trace: [], onApply: () => { writes++; },
+    const render = snapshot => React.act(() => root.render(React.createElement(LiveProfiles, {
+      snapshot, reading: false, debug: true, scene: null, onRunPlan: () => { writes++; }, onReadScene: () => { writes++; },
     })));
-    const library = () => Array.from(host.querySelectorAll('details')).find(el => el.firstElementChild?.textContent.startsWith('Profiles —'));
+    const library = () => host.querySelector('[aria-label="Profile library"]');
     const openProfile = () => host.querySelector('section[aria-label="Opened snapshot"]');
     const click = predicate => React.act(() => Array.from(library().querySelectorAll('button')).find(predicate).click());
     try {
       await render(data(1));
-      library().open = true;
       const name = library().querySelector('input[type=text]');
       await React.act(() => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(name, 'Fresh M1');
@@ -50,13 +52,11 @@ export async function verifySnapshotProfiles(page) {
       await React.act(() => root.unmount());
       root = createRoot(host);
       await render(data(2));
-      library().open = true;
       await click(button => button.getAttribute('aria-label') === 'Open Fresh M1');
-      const sameBankRequired = openProfile().textContent.includes('Read an M1 snapshot above');
+      const sameBankRequired = openProfile().textContent.includes('Read M1 under Key travel to compare');
       await render(data(1));
       const same = openProfile().textContent.includes('All bank bytes match the current M1 snapshot');
-      const tokenLabel = openProfile().textContent.includes('Cache token 0x00000007') &&
-        host.textContent.includes('Cache token: 0x00000007 (does not verify bank contents)');
+      const tokenLabel = openProfile().textContent.includes('Cache token 0x00000007');
       await render(data(1, false, 9));
       const tokenOnly = ['All bank bytes match the current M1 snapshot', 'The reported cache token differs.']
         .every(value => openProfile().textContent.includes(value));

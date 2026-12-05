@@ -47,7 +47,9 @@ async function run(page, url, scenario) {
     script = await page.cdp('Page.addScriptToEvaluateOnNewDocument', {
       source: `(${installMock.toString()})(${JSON.stringify(origin)}, ${createFakeSu68.toString()}, ${JSON.stringify(bases)}, ${JSON.stringify(auxLighting)}, ${JSON.stringify(scenario)});`,
     });
-    await page.goto(url);
+    const target = new URL(url);
+    target.searchParams.set('debug', '0');
+    await page.goto(target.href);
     assert.equal(new URL(await page.url()).origin, origin);
     const result = await page.evaluate(async scenario => {
       const fake = window.su68Fake;
@@ -66,50 +68,58 @@ async function run(page, url, scenario) {
       const note = text => poll(text, () => [...document.querySelectorAll('[role="status"], [role="alert"]')]
         .find(el => el.textContent.includes(text))?.textContent);
       const unsaved = () => document.querySelector('section[aria-label="Unsaved changes"]')?.textContent ?? '';
+      const nav = async name => (await poll(`section ${name}`, () => [...document.querySelectorAll('nav[aria-label="Sections"] button')]
+        .find(el => el.textContent.trim().endsWith(name)))).click();
+      const tab = async name => (await poll(`tab ${name}`, () => [...document.querySelectorAll('[role="tab"]')]
+        .find(el => !el.disabled && el.childNodes[0]?.textContent.trim() === name))).click();
+      const text = value => poll(value, () => document.body.textContent.includes(value));
       const notes = [];
       await click('Request HID permission');
-      await click('Read per-key lighting pages');
+      await nav('Lighting');
+      await tab('Per-key colours');
+      await click('Read per-key lighting');
       await click('Set static colour');
-      await note('MixTop static colour on E (row 1, column 3): verified by complete readback');
+      await note('Static colour on E: verified by complete readback');
+      await nav('Device');
       await click('Read device settings');
       if (scenario === 'performance') {
-        await note('Performance mode (pfm_mode, DEV_INIT byte 3): Eye (1).');
+        await note('Performance mode: Eye.');
         const labels = [...document.querySelectorAll('button')].map(el => el.textContent.trim());
         if (labels.some(text => /Balance|Energy/.test(text))) throw Error(`A Balance or Energy button is offered: ${labels}`);
-        await click('Set performance mode to Beast (0) (reboots the keyboard)');
-        notes.push(await note('Setting Performance mode to Beast (0) sends one DEV frame'));
+        await click('Switch to Beast');
+        notes.push(await note('Reboot the keyboard to switch the performance mode to Beast?'));
         const lost = [...document.querySelectorAll('ul[aria-label="Unsaved edits the reboot discards"] li')].map(li => li.textContent);
-        if (!lost.some(text => text.includes('MixTop static colour on E'))) throw Error(`Confirmation does not list the unsaved edit: ${lost}`);
-        await click('Reboot and save DEV_INIT');
+        if (!lost.some(text => text.includes('Static colour on E'))) throw Error(`Confirmation does not list the unsaved edit: ${lost}`);
+        await click('Reboot and apply');
         notes.push(await note('Performance mode Beast (0): the keyboard saved DEV_INIT and rebooted'));
-        await poll('unsaved list cleared', () => unsaved().includes('No verified RAM-only change is recorded'));
-        await note('Performance mode (pfm_mode, DEV_INIT byte 3): Beast (0).');
-        await click('Set performance mode to Eye (1) (reboots the keyboard)');
-        await click('Reboot and save DEV_INIT');
+        await poll('unsaved list cleared', () => unsaved().includes('No unsaved changes recorded'));
+        await note('Performance mode: Beast.');
+        await click('Switch to Eye');
+        await click('Reboot and apply');
         notes.push(await note('Performance mode Eye (1): the keyboard saved DEV_INIT and rebooted'));
-        await note('Performance mode (pfm_mode, DEV_INIT byte 3): Eye (1).');
+        await note('Performance mode: Eye.');
         return { scenario, notes, lost, writes: [...fake.log.writes], reboots: fake.log.reboots,
           opened: fake.device.opened, viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
-      await note('FPS Enhance (fps_enhance, DEV_INIT byte 12): 1.');
-      await click('Set FPS Enhance off (reboots the keyboard)');
-      notes.push(await note('Setting FPS Enhance to 0 sends one DEV frame'));
+      await note('FPS Enhance: on.');
+      await click('Turn FPS Enhance off');
+      notes.push(await note('Reboot the keyboard to turn FPS Enhance off?'));
       const lost = [...document.querySelectorAll('ul[aria-label="Unsaved edits the reboot discards"] li')].map(li => li.textContent);
-      if (!lost.some(text => text.includes('MixTop static colour on E'))) throw Error(`Confirmation does not list the unsaved edit: ${lost}`);
-      await click('Reboot and save DEV_INIT');
+      if (!lost.some(text => text.includes('Static colour on E'))) throw Error(`Confirmation does not list the unsaved edit: ${lost}`);
+      await click('Reboot and apply');
       if (scenario === 'lost') {
         notes.push(await note('FPS Enhance 0 was not confirmed'));
-        await poll('unsaved list cleared', () => unsaved().includes('No verified RAM-only change is recorded'));
-        await note('Read device settings to change FPS Enhance.');
+        await poll('unsaved list cleared', () => unsaved().includes('No unsaved changes recorded'));
+        await note('FPS Enhance: read device settings first.');
       } else {
         notes.push(await note('FPS Enhance 0: the keyboard saved DEV_INIT and rebooted'));
-        await poll('unsaved list cleared', () => unsaved().includes('No verified RAM-only change is recorded'));
-        await note('FPS Enhance (fps_enhance, DEV_INIT byte 12): 0.');
-        await click('Set FPS Enhance on (reboots the keyboard)');
-        await note('This page session lists none');
-        await click('Reboot and save DEV_INIT');
+        await poll('unsaved list cleared', () => unsaved().includes('No unsaved changes recorded'));
+        await note('FPS Enhance: off.');
+        await click('Turn FPS Enhance on');
+        await text('No unsaved change is listed in this session.');
+        await click('Reboot and apply');
         notes.push(await note('FPS Enhance 1: the keyboard saved DEV_INIT and rebooted'));
-        await note('FPS Enhance (fps_enhance, DEV_INIT byte 12): 1.');
+        await note('FPS Enhance: on.');
       }
       return { scenario, notes, lost, writes: [...fake.log.writes], reboots: fake.log.reboots,
         opened: fake.device.opened, viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };

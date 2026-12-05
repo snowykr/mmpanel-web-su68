@@ -8,7 +8,7 @@ import { createFakeSu68 } from './fixtures/fake-su68-hid.mjs';
 // chooser is never reached and no hardware is used.
 //
 // macro: read the Programming layers, set a two-step macro (A press, A release)
-//        on T (row 1, column 5) of layer 1, save layer 1 (the save reads the
+//        on T (row 1, column 5) of layer 1 under Keymap > Macros, save layer 1 (the save reads the
 //        steps back from page 0x03), then clear the macro.
 // combo: read the Combo slots, set slot 1 to Z+X → G and reset it.
 // stray: the keyboard answers the first step frame; Studio must stop after two
@@ -52,7 +52,9 @@ async function run(page, url, scenario) {
     script = await page.cdp('Page.addScriptToEvaluateOnNewDocument', {
       source: `(${installMock.toString()})(${JSON.stringify(origin)}, ${createFakeSu68.toString()}, ${JSON.stringify(bases)}, ${JSON.stringify(scenario)});`,
     });
-    await page.goto(url);
+    const target = new URL(url);
+    target.searchParams.set('debug', '0');
+    await page.goto(target.href);
     assert.equal(new URL(await page.url()).origin, origin);
     const result = await page.evaluate(async scenario => {
       const fake = window.su68Fake;
@@ -79,24 +81,35 @@ async function run(page, url, scenario) {
         element.dispatchEvent(new Event('change', { bubbles: true }));
       };
       const unsaved = () => document.querySelector('section[aria-label="Unsaved changes"]')?.textContent ?? '';
+      const nav = async name => (await poll(`section ${name}`, () => [...document.querySelectorAll('nav[aria-label="Sections"] button')]
+        .find(el => el.textContent.trim().endsWith(name)))).click();
+      const tab = async name => (await poll(`tab ${name}`, () => [...document.querySelectorAll('[role="tab"]')]
+        .find(el => !el.disabled && el.childNodes[0]?.textContent.trim() === name))).click();
+      const readLayers = async () => {
+        await click('Read layers');
+        await poll('layer 1 active', () => document.querySelector('[role="tab"][data-tab="0"] .tab-marker'));
+      };
       const notes = [];
       await click('Request HID permission');
+      await nav('Keymap');
       if (scenario === 'gaps') {
-        await click('Read Programming layers');
-        await note('Programming layer 1 is active');
-        await select('Programming key', 'T (row 1, column 5)');
-        await select('Remap target', 'Mouse');
-        await select('Mouse target', 'Left button');
-        await click('Write remap');
-        notes.push(await note('Remap T (row 1, column 5) to mouse left button: verified by complete readback'));
-        await note('Remap target: mouse left button, mod mode 1');
-        await click('Lock key (stock "disable" flag)');
-        notes.push(await note('Lock T (row 1, column 5): verified by complete readback'));
-        await note('This key is locked');
+        await readLayers();
+        (await poll('T key', () => document.querySelector('button[aria-label^="T, row 1, column 5"]'))).click();
+        await tab('Mouse');
+        await select('Mouse action', 'Left button');
+        await click('Assign mouse action');
+        notes.push(await note('Remap T to mouse left button: verified by complete readback'));
+        await note('Mouse left button');
+        await tab('Disable');
+        await click('Disable key');
+        notes.push(await note('Lock T: verified by complete readback'));
+        await note('This key is disabled (locked)');
         await click('Unlock key');
-        notes.push(await note('Unlock T (row 1, column 5): verified by complete readback'));
+        notes.push(await note('Unlock T: verified by complete readback'));
+        await tab('Default');
         await click('Reset key to default');
-        notes.push(await note('Reset T (row 1, column 5): verified by complete readback'));
+        notes.push(await note('Reset T: verified by complete readback'));
+        await tab('Combos');
         await click('Read Combo slots');
         await click('Set trigger keys');
         await note('Combo slot 1 trigger keys: applied and verified');
@@ -104,39 +117,39 @@ async function run(page, url, scenario) {
         await note('Combo slot 1 command keys: applied and verified');
         await click('Disable combo slot');
         notes.push(await note('Disable Combo slot 1: applied and verified'));
-        await note('command row 3 (one-based), column 5 (G); disabled');
+        await note('command G; disabled');
         await click('Enable combo slot');
         notes.push(await note('Enable Combo slot 1: applied and verified'));
         await click('Clear all Combo slots');
         notes.push(await note('Clear all Combo slots: applied and verified'));
       } else if (scenario === 'combo') {
+        await tab('Combos');
         await click('Read Combo slots');
         await note('Combo slot 1 holds trigger');
         await click('Set trigger keys');
         notes.push(await note('Combo slot 1 trigger keys: applied and verified'));
         await click('Set command keys');
         notes.push(await note('Combo slot 1 command keys: applied and verified'));
-        await note('Combo slot 1 holds trigger row 4 (one-based), column 1 (Z) + row 4 (one-based), column 2 (X) and command row 3 (one-based), column 5 (G)');
-        if (!unsaved().includes('No verified RAM-only change is recorded')) throw Error('Combo entered the unsaved list');
+        await note('Combo slot 1 holds trigger Z + X and command G');
+        if (!unsaved().includes('No unsaved changes recorded')) throw Error('Combo entered the unsaved list');
         await click('Reset combo slot');
         notes.push(await note('Reset Combo slot 1: applied and verified'));
       } else {
-        await click('Read Programming layers');
-        await note('Programming layer 1 is active');
-        await select('Macro key', 'T (row 1, column 5)');
-        await note('T (row 1, column 5) on layer 1: default record');
+        await readLayers();
+        await tab('Macros');
+        await note('T on layer 1: default');
         await click('Set macro');
         if (scenario === 'stray') {
           notes.push(await note('was not confirmed'));
         } else {
-          notes.push(await note('Macro on T (row 1, column 5): the page was verified'));
-          await poll('unsaved layer 1 entry', () => unsaved().includes('Programming layer 1: Macro on T'));
-          await note('Steps written in this page session: 0 ms → A press, 20 ms → A release');
-          await click('Save Programming layer 1 to keyboard');
+          notes.push(await note('Macro on T: the page was verified'));
+          await poll('unsaved layer 1 entry', () => unsaved().includes('Layer 1: Macro on T'));
+          await note('Steps written in this session: 0 ms → A press, 20 ms → A release');
+          await click('Save layer 1');
           notes.push(await note('Macro steps verified on the sequence page'));
-          await poll('layer 1 entry cleared', () => !unsaved().includes('Programming layer 1'));
+          await poll('layer 1 entry cleared', () => !unsaved().includes('Layer 1:'));
           await click('Clear macro');
-          notes.push(await note('Clear macro on T (row 1, column 5): verified by complete readback'));
+          notes.push(await note('Clear macro on T: verified by complete readback'));
         }
       }
       return { scenario, notes, writes: [...fake.log.writes], opened: fake.device.opened,

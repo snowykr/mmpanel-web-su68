@@ -10,9 +10,9 @@ import { createFakeSu68 } from './fixtures/fake-su68-hid.mjs';
 //             activate M2, toggle Back Light and save the DEV/lighting group.
 // collateral: the magnetic write also changes an M1 byte; Studio must report
 //             "not confirmed", send exactly one frame and drop the snapshot.
-// additions:  the controls added from todo.md group A: reset M3 Space to the
-//             firmware default and restore it, backlight preset DARK, MixCircle
-//             mode 15, a raw switch value 2 on enter_unify, AirRate 2.
+// additions:  reset M3 Space to the firmware default and restore it, backlight
+//             preset Dark, underglow mode 15, a raw switch value 2 on
+//             enter_unify (debug mode), AirRate 2.
 export async function verifyVerifiedWrites(page, url) {
   const clean = await run(page, url, 'clean');
   const collateral = await run(page, url, 'collateral');
@@ -22,7 +22,7 @@ export async function verifyVerifiedWrites(page, url) {
 
 // Page 0x09 with MixCircle mode 3 (breath) active and zero records.
 const mixCircle = '03'.padEnd(212, '0');
-const magResetLabel = 'Reset to firmware default (RT on, head 50, press 30, release 30, fixed press 180, release 30, dead 0)';
+const magResetLabel = 'Reset to firmware default';
 
 async function run(page, url, scenario) {
   const origin = new URL(url).origin;
@@ -51,7 +51,10 @@ async function run(page, url, scenario) {
     script = await page.cdp('Page.addScriptToEvaluateOnNewDocument', {
       source: `(${installMock.toString()})(${JSON.stringify(origin)}, ${createFakeSu68.toString()}, ${JSON.stringify({ ...bases, mixCircle })}, ${JSON.stringify(scenario)});`,
     });
-    await page.goto(url);
+    // The additions use the raw lighting field editor, which only debug mode shows.
+    const target = new URL(url);
+    target.searchParams.set('debug', scenario === 'additions' ? '1' : '0');
+    await page.goto(target.href);
     assert.equal(new URL(await page.url()).origin, origin);
     const result = await page.evaluate(async ([scenario, magResetLabel]) => {
       const fake = window.su68Fake;
@@ -85,30 +88,35 @@ async function run(page, url, scenario) {
         await new Promise(resolve => setTimeout(resolve, 100));
         await poll(`${label} = ${value}`, () => selectOf(label)?.value === String(value));
       };
+      const nav = async name => (await poll(`section ${name}`, () => [...document.querySelectorAll('nav[aria-label="Sections"] button')]
+        .find(el => el.textContent.trim().endsWith(name)))).click();
+      const tab = async name => (await poll(`tab ${name}`, () => [...document.querySelectorAll('[role="tab"]')]
+        .find(el => !el.disabled && el.childNodes[0]?.textContent.trim() === name))).click();
+      const toggle = async name => (await poll(`switch ${name}`, () => document.querySelector(`[role="switch"][aria-label="${name}"]:not([disabled])`))).click();
       const notes = [];
       await click('Request HID permission');
-      const picker = await poll('Magnetic bank picker', () => [...document.querySelectorAll('label')]
-        .find(el => el.firstElementChild?.textContent === 'Magnetic bank')?.querySelector('select'));
-      picker.value = '3';
-      picker.dispatchEvent(new Event('change', { bubbles: true }));
-      await click('Read M3 snapshot');
+      await tab('M3');
+      await click('Read M3');
       await note('M3 snapshot available');
-      await note('Active magnetic bank: M1.');
+      await note('Active bank: M1.');
       (await poll('Space key', () => document.querySelector('button[aria-label="SPACE, row 4, column 5"]'))).click();
       if (scenario === 'additions') {
         await click(magResetLabel);
         notes.push(await note('reset to the firmware default: verified against all three banks and DEV_INIT'));
-        await click('Restore previous record');
+        await click('Restore previous');
         notes.push(await note('M3 row 4, column 5: verified against all three banks and DEV_INIT'));
-        await click('Read lighting pages');
-        await note('Active backlight preset: Normal (2).');
-        await note('Active MixCircle mode: 3.');
-        await select('Backlight preset', 254);
+        await nav('Lighting');
+        await click('Read lighting');
+        await note('Active: Normal');
+        (await poll('Dark preset', () => document.querySelector('button.preset-card[aria-label="Dark"]:not([disabled])'))).click();
         await click('Apply preset');
-        notes.push(await note('Backlight preset DARK: verified by complete readback'));
-        await select('MixCircle mode', 15);
-        await click('Apply MixCircle mode');
-        notes.push(await note('MixCircle mode 15: verified by complete readback'));
+        notes.push(await note('Backlight preset Dark: verified by complete readback'));
+        await tab('Underglow');
+        await note('Active: Breath');
+        (await poll('mode 15', () => document.querySelector('button.preset-card[aria-label="Mode 15"]:not([disabled])'))).click();
+        await click('Apply mode');
+        notes.push(await note('Underglow Mode 15: verified by complete readback'));
+        await tab('Raw fields');
         await select('Lighting field', 8);
         (await poll('raw switch control', () => [...document.querySelectorAll('label')]
           .find(el => el.textContent.includes('Raw value: allow a switch value'))?.querySelector('input'))).click();
@@ -116,17 +124,18 @@ async function run(page, url, scenario) {
           .find(el => el.firstElementChild?.textContent === 'Lighting field value (raw switch value, 0–255)')?.querySelector('input'));
         setInput(value, 2);
         await click('Apply lighting field');
-        notes.push(await note('Enter unify (enter_unify: one header effect for all keys; physical effect not observed): verified by complete readback'));
+        notes.push(await note('Same press effect on all keys: verified by complete readback'));
+        await nav('Device');
         await click('Read device settings');
-        await click('Set AirRate to 2 (stored; no effect on the wired-only SU68)');
+        await click('Set AirRate to 2');
         notes.push(await note('AirRate 2: applied and verified'));
         return { scenario, notes, writes: [...fake.log.writes], opened: fake.device.opened,
           viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
-      const field = await poll('Fixed press field', () => [...document.querySelectorAll('label')]
-        .find(el => el.firstElementChild?.textContent === 'Fixed press (raw)')?.querySelector('input'));
+      const field = await poll('Actuation point field', () => [...document.querySelectorAll('label')]
+        .find(el => el.firstElementChild?.textContent === 'Actuation point')?.querySelector('input'));
       setInput(field, 190);
-      await click('Apply key edit');
+      await click('Apply');
       if (scenario === 'collateral') {
         notes.push(await note('was not confirmed'));
         await poll('snapshot dropped', () => [...document.querySelectorAll('[role="status"]')]
@@ -136,23 +145,25 @@ async function run(page, url, scenario) {
       }
       notes.push(await note('verified against all three banks and DEV_INIT'));
       const unsaved = () => document.querySelector('section[aria-label="Unsaved changes"]')?.textContent ?? '';
-      await poll('unsaved M3 entry', () => unsaved().includes('Magnetic bank M3: M3 row 4, column 5'));
-      await click('Save M3 to keyboard');
+      await poll('unsaved M3 entry', () => unsaved().includes('M3: M3 row 4, column 5'));
+      await click('Save M3');
       notes.push(await note('Save M3: saved to keyboard'));
-      await poll('M3 entry cleared', () => !unsaved().includes('Magnetic bank M3'));
+      await poll('M3 entry cleared', () => !unsaved().includes('M3: M3'));
+      await tab('M2');
       await click('Activate M2');
-      await note('Active magnetic bank: M2.');
-      await click('Read lighting pages');
-      await click('Turn off Back Light');
+      await note('Active bank: M2.');
+      await nav('Lighting');
+      await click('Read lighting');
+      await toggle('Back Light');
       notes.push(await note('Back Light off: verified by complete readback'));
-      await poll('unsaved 08 f2 group', () => unsaved().includes('Device settings and lighting (08 f2)'));
+      await poll('unsaved 08 f2 group', () => unsaved().includes('Device settings & lighting'));
       // 08 f2 persists DEV, LIGHT_CFG, MB, MC and MT: all five must be read first.
       if ([...document.querySelectorAll('button')].some(el => !el.disabled &&
-        el.textContent.trim() === 'Save device settings and lighting to keyboard')) throw Error('08 f2 offered without MixTop');
+        el.textContent.trim() === 'Save settings & lighting')) throw Error('08 f2 offered without MixTop');
       await click('Read device settings and lighting');
-      await click('Save device settings and lighting to keyboard');
+      await click('Save settings & lighting');
       notes.push(await note('Save device settings and lighting: saved to keyboard'));
-      await poll('unsaved list empty', () => unsaved().includes('No verified RAM-only change is recorded'));
+      await poll('unsaved list empty', () => unsaved().includes('No unsaved changes recorded'));
       return { scenario, notes, writes: [...fake.log.writes], opened: fake.device.opened,
         viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
     }, [scenario, magResetLabel]);
