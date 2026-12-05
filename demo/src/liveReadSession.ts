@@ -2,8 +2,8 @@ import { readJ2w68Layer1MacroOnOpenHidDevice, readJ2w68M1OnOpenHidDevice, readJ2
 import { decodeJ2w68BankBytes, j2w68BankBytes, j2w68MagneticRecordBytes, j2w68PageCrcOpcodes } from '../../tools/decode_j2w68.ts';
 import type { J2w68Bank, J2w68Trace } from '../../tools/read_j2w68.ts';
 import {
-  J2W68_BANK_KEYS, j2w68BankKey, readJ2w68ImagesOnOpenHidDevice, runJ2w68DevRebootOnOpenHidDevice, runJ2w68MagBatchOnOpenHidDevice, runJ2w68SaveOnOpenHidDevice, runJ2w68StepsOnOpenHidDevice, runJ2w68WriteOnOpenHidDevice, runJ2w68WritesOnOpenHidDevice, type J2w68ImageKey, type J2w68Images, type J2w68MagFields,
-  type J2w68DevRebootResult, type J2w68FpsEnhanceResult, type J2w68RunResult, type J2w68RunStep, type J2w68SaveRequest, type J2w68SaveResult, type J2w68Scene, type J2w68WriteRequest, type J2w68WriteResult,
+  J2W68_BANK_KEYS, j2w68BankKey, readJ2w68ImagesOnOpenHidDevice, runJ2w68CalibrationOnOpenHidDevice, runJ2w68DevRebootOnOpenHidDevice, runJ2w68MagBatchOnOpenHidDevice, runJ2w68SaveOnOpenHidDevice, runJ2w68StepsOnOpenHidDevice, runJ2w68WriteOnOpenHidDevice, runJ2w68WritesOnOpenHidDevice, type J2w68ImageKey, type J2w68Images, type J2w68MagFields,
+  type J2w68CalibrationKey, type J2w68CalibrationResult, type J2w68CalibrationRun, type J2w68DevRebootResult, type J2w68FpsEnhanceResult, type J2w68RunResult, type J2w68RunStep, type J2w68SaveRequest, type J2w68SaveResult, type J2w68Scene, type J2w68WriteRequest, type J2w68WriteResult,
 } from '../../tools/j2w68_transaction.ts';
 import type { J2w68RebootDevField } from '../../tools/j2w68_frames.ts';
 import { isSu68SettingsDevice, requestSu68Device, type HidChooser, type HidDeviceMetadata } from './hidIdentity.ts';
@@ -27,7 +27,7 @@ export type LiveScene = J2w68Scene;
 export type LivePage = Awaited<ReturnType<typeof readJ2w68PageOnOpenHidDevice>>;
 export type {
   J2w68WriteRequest, J2w68WriteResult, J2w68SaveRequest, J2w68SaveResult, J2w68ImageKey, J2w68Images, J2w68FpsEnhanceResult,
-  J2w68DevRebootResult, J2w68RebootDevField, J2w68RunStep, J2w68RunResult,
+  J2w68DevRebootResult, J2w68RebootDevField, J2w68RunStep, J2w68RunResult, J2w68CalibrationKey, J2w68CalibrationResult, J2w68CalibrationRun,
 };
 
 type OpenDevice = Parameters<typeof readJ2w68M1OnOpenHidDevice>[0];
@@ -672,4 +672,107 @@ export async function setOwnedSu68DevReboot(
       ownedDevices.delete(next);
     }
   }
+}
+
+type CalibrationSessionOptions = {
+  trace?: J2w68Trace;
+  // Right before the start frame, every stream frame of a labelled key, right before the end frame (with the run).
+  onStarted?: () => void; onKey?: (key: J2w68CalibrationKey) => void; onSent?: (run: J2w68CalibrationRun) => void;
+  // Resolves when the user finishes; the end frame follows.
+  finish: Promise<void>;
+  disconnectTimeoutMs?: number;
+};
+
+// Manual calibration on the bound keyboard (`08 30 01`, the key stream, `08 30 02`):
+// one open handle from the pre-read to the end frame, then only the wait for the
+// expected disconnect. Studio never reconnects to, opens or reads the keyboard that
+// returns: the next Read keyboard is the user's choice of device. A disconnect
+// before the end frame aborts the session (the keyboard may still be calibrating).
+// There is no deadline while keys are pressed: only `finish`, `signal` or a
+// disconnect end it. The ownership fence on the device is held until its open,
+// every send and the owned close have settled, as for any other operation.
+export async function calibrateOwnedSu68(
+  hid: LiveHid, signal: AbortSignal, base: J2w68Images, bound: object, options: CalibrationSessionOptions,
+): Promise<J2w68CalibrationResult> {
+  const { trace, onStarted, onKey, onSent, finish, disconnectTimeoutMs } = options;
+  signal.throwIfAborted();
+  const device = boundDevice(bound);
+  if (ownedDevices.has(device)) throw new Error('A SU68 session is still in flight on this device.');
+  if (device.opened) throw new Error('The SU68 interface is already open; close the other session first.');
+  const beforeSend = new AbortController();
+  const session = AbortSignal.any([signal, beforeSend.signal]);
+  let sent = false;
+  let left = false;
+  let onLeft: (() => void) | undefined;
+  const onDisconnect = (event: Event) => {
+    if ((event as Event & { device?: LiveHidDevice }).device !== device) return;
+    left = true;
+    onLeft?.();
+    if (!sent) beforeSend.abort(new DOMException('SU68 disconnected during calibration', 'NetworkError'));
+  };
+  // Every native call (the open and each sendReport) is tracked: the abortable channel
+  // stops waiting for a send on an abort, but the browser may still be sending it.
+  const natives = new Set<Promise<void>>();
+  const track = <T,>(work: Promise<T>) => {
+    const settled = work.then(() => undefined, () => undefined);
+    natives.add(settled);
+    void settled.then(() => natives.delete(settled));
+    return work;
+  };
+  let owned = false;
+  const tracked: OpenDevice = {
+    get opened() { return device.opened; },
+    addEventListener: device.addEventListener.bind(device),
+    removeEventListener: device.removeEventListener.bind(device),
+    dispatchEvent: device.dispatchEvent.bind(device),
+    sendReport: (reportId, data) => track(device.sendReport(reportId, data)),
+  };
+  ownedDevices.add(device);
+  hid.addEventListener('disconnect', onDisconnect);
+  let result: { ok: true; value: J2w68CalibrationResult } | { ok: false; error: unknown };
+  try {
+    await untilAborted(track(device.open().then(() => { owned = true; })), session);
+    const value = await runJ2w68CalibrationOnOpenHidDevice(tracked, base, {
+      finish,
+      started: onStarted,
+      key: onKey,
+      sent(run) { sent = true; onSent?.(run); },
+      waitForDisconnect: (wait, timeoutMs) => left ? Promise.resolve(true) : new Promise<boolean>((resolve, reject) => {
+        const timer = setTimeout(() => done(false), timeoutMs);
+        function done(value: boolean) { clearTimeout(timer); wait.removeEventListener('abort', onAbort); onLeft = undefined; resolve(value); }
+        function onAbort() { clearTimeout(timer); onLeft = undefined; reject(wait.reason); }
+        onLeft = () => done(true);
+        wait.addEventListener('abort', onAbort, { once: true });
+      }),
+    }, { signal: session, trace, disconnectTimeoutMs });
+    bind(value.before, device);
+    result = { ok: true, value };
+  } catch (error) {
+    result = { ok: false, error };
+  }
+  hid.removeEventListener('disconnect', onDisconnect);
+  // The fence is held until every native call and the owned close have settled; a device
+  // opened after cancellation is closed again.
+  const pending = natives.size > 0;
+  const cleanup = (async () => {
+    const failures: unknown[] = [];
+    try {
+      while (natives.size) await Promise.all([...natives]);
+      if (owned && !left && device.opened) await device.close();
+    } catch (error) {
+      failures.push(error);
+    } finally {
+      ownedDevices.delete(device);
+    }
+    return failures as readonly unknown[];
+  })();
+  if (!result.ok) {
+    if (pending) throw new Su68CleanupPendingError(result.error, cleanup);
+    await cleanup;
+    throw result.error;
+  }
+  // An interruption after the end frame (UI Disconnect while waiting) must not wait for the browser.
+  if (pending && session.aborted) throw new Su68CleanupPendingError(session.reason, cleanup);
+  await cleanup;
+  return result.value;
 }

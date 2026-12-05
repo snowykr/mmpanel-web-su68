@@ -3,7 +3,10 @@
 // Programming pages, LIGHT_CFG, MB, MixTop, MixEnter, MixCircle, Combo and G24),
 // the DEV_INFO firmware version and the steps of the macros this page session
 // wrote and verified (the keyboard cannot report macro steps reliably, so a
-// macro without them cannot be restored). Pure: no device access.
+// macro without them cannot be restored). When page 0x18 (the key calibration)
+// was read it is archived too, as read-only data under the optional
+// `calibration` field: a restore never writes it, because only calibrating does.
+// Files without the field (older ones) stay valid. Pure: no device access.
 import {
   J2W68_IMAGE_LENGTHS, J2W68_PROGRAMMING_KEYS, validateJ2w68MacroSteps, type J2w68ImageKey, type J2w68Images,
   type J2w68KnownMacroSteps,
@@ -13,9 +16,11 @@ import type { J2w68MacroStep } from '../../tools/j2w68_frames.ts';
 
 export const deviceBackupSchema = 'su68.backup.v1';
 // Every image a backup holds, in the order a full read takes them.
-export const deviceBackupKeys: readonly J2w68ImageKey[] = [
+export const deviceBackupKeys = [
   'dev', 'm1', 'm2', 'm3', 'p1', 'p2', 'p3', 'light', 'mb', 'mt', 'me', 'mc', 'combo', 'g24',
-];
+] as const satisfies readonly J2w68ImageKey[];
+// The restorable images; page 0x18 is not one of them (see `calibration`).
+export type DeviceBackupKey = typeof deviceBackupKeys[number];
 
 export type DeviceBackupFile = {
   schema: typeof deviceBackupSchema;
@@ -23,22 +28,26 @@ export type DeviceBackupFile = {
   firmware: string;
   device: { vendorId: number; productId: number; productName?: string };
   // Lower-case hex of each complete image.
-  images: Record<J2w68ImageKey, string>;
+  images: Record<DeviceBackupKey, string>;
   // LE32 crc_value of each bank as its *_CRC_INIT reply reported it.
   bankTokens: { m1: number; m2: number; m3: number };
   // Steps of macros written and verified in the page session that made the backup,
   // by Programming key and record index (row × 15 + column); rows one-based.
   macroSteps: Partial<Record<'p1' | 'p2' | 'p3', Record<string, J2w68MacroStep[]>>>;
+  // Optional, read-only: lower-case hex of page 0x18 (450 bytes) when it was read. Never restored.
+  calibration?: string;
 };
 
 export type DeviceBackup = {
   createdAt: string;
   firmware: string;
   productName?: string;
-  images: Required<Pick<J2w68Images, typeof deviceBackupKeys[number]>>;
+  images: Required<Pick<J2w68Images, DeviceBackupKey>>;
   bankTokens: { m1: number; m2: number; m3: number };
   // By Programming layer index.
   macroSteps: readonly [J2w68KnownMacroSteps, J2w68KnownMacroSteps, J2w68KnownMacroSteps];
+  // Page 0x18 as archived (read-only; a restore lists it as not restored).
+  calibration?: Uint8Array;
 };
 
 const toHex = (bytes: Uint8Array) => Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
@@ -67,9 +76,10 @@ export function buildDeviceBackup(
   return {
     schema: deviceBackupSchema, createdAt: createdAt.toISOString(), firmware,
     device: { vendorId: 0x2233, productId: 0x0061, ...(productName ? { productName } : {}) },
-    images: Object.fromEntries(deviceBackupKeys.map(key => [key, toHex(images[key]!)])) as Record<J2w68ImageKey, string>,
+    images: Object.fromEntries(deviceBackupKeys.map(key => [key, toHex(images[key]!)])) as Record<DeviceBackupKey, string>,
     bankTokens: { m1: bankTokens.m1, m2: bankTokens.m2, m3: bankTokens.m3 },
     macroSteps: steps,
+    ...(images.cal instanceof Uint8Array ? { calibration: toHex(images.cal) } : {}),
   };
 }
 
@@ -96,6 +106,14 @@ export function readDeviceBackup(value: unknown): DeviceBackup {
       throw new RangeError(`The ${key} image is not a complete ${length}-byte image`);
     }
     images[key] = Uint8Array.from(text.match(/../g)!, byte => parseInt(byte, 16));
+  }
+  let calibration: Uint8Array | undefined;
+  if (value.calibration !== undefined) {
+    const text = value.calibration;
+    if (typeof text !== 'string' || text.length !== 2 * J2W68_IMAGE_LENGTHS.cal || !/^[0-9a-f]*$/i.test(text)) {
+      throw new RangeError(`The calibration is not a complete ${J2W68_IMAGE_LENGTHS.cal}-byte page 0x18`);
+    }
+    calibration = Uint8Array.from(text.match(/../g)!, byte => parseInt(byte, 16));
   }
   const { m1, m2, m3 } = value.bankTokens;
   if (!u32(m1) || !u32(m2) || !u32(m3)) throw new RangeError('The backup bank tokens are invalid');
@@ -124,6 +142,6 @@ export function readDeviceBackup(value: unknown): DeviceBackup {
   return {
     createdAt: value.createdAt, firmware: value.firmware,
     ...(typeof value.device.productName === 'string' ? { productName: value.device.productName } : {}),
-    images, bankTokens: { m1, m2, m3 }, macroSteps,
+    images, bankTokens: { m1, m2, m3 }, macroSteps, ...(calibration ? { calibration } : {}),
   };
 }

@@ -4,10 +4,12 @@ import assert from 'node:assert/strict';
 // This mounts the real UI with controlled snapshots and never touches WebHID.
 export async function verifyLiveKeyEditor(page) {
   const result = await page.evaluate(async () => {
-    const { default: React } = await import('/node_modules/.vite/deps/react.js');
-    const { default: { createRoot } } = await import('/node_modules/.vite/deps/react-dom_client.js');
+    // Use the same pre-bundled React module URLs as the app, so there is one React.
+    const dep = async (source, name) => (await (await fetch(source)).text()).match(new RegExp(`"(/node_modules/\\.vite/deps/${name}\\.js[^"]*)"`))[1];
+    const { default: React } = await import(await dep('/src/sections/KeyTravel.tsx', 'react'));
+    const { default: { createRoot } } = await import(await dep('/src/main.tsx', 'react-dom_client'));
     const { act } = React;
-    const { LiveSnapshot } = await import('/src/LiveSnapshot.tsx');
+    const { KeyTravel } = await import('/src/sections/KeyTravel.tsx');
     const host = document.body.appendChild(document.createElement('div'));
     const root = createRoot(host);
     const previousActEnvironment = globalThis.IS_REACT_ACT_ENVIRONMENT;
@@ -21,15 +23,14 @@ export async function verifyLiveKeyEditor(page) {
       ],
     });
     let applyCalls = 0;
+    // Debug mode shows the matrix-key select the test drives besides the board.
     const props = {
-      status: 'ready', error: null, recoveryBaseline: null, batch: null, m2SpaceHead: null,
-      restorePosition: null, bank: 1, firmware: null, pageCrcs: null, page: null, remap: null,
-      lighting: null, fpsSpeed: null, trace: [], canRestore: false, onApply: () => { applyCalls++; },
+      status: 'ready', debug: true, batch: null, restorePosition: null, bank: 1, canRestore: false, onApply: () => { applyCalls++; },
     };
-    const render = (snapshot, options = {}) => act(() => root.render(React.createElement(LiveSnapshot, { ...props, snapshot, ...options })));
+    const render = (snapshot, options = {}) => act(() => root.render(React.createElement(KeyTravel, { ...props, snapshot, ...options })));
     const select = () => [...host.querySelectorAll('label')].find(label => label.firstElementChild?.textContent === 'Matrix key').querySelector('select');
-    const field = () => [...host.querySelectorAll('label')].find(label => label.firstElementChild?.textContent === 'Fixed press (raw)').querySelector('input');
-    const apply = () => [...host.querySelectorAll('button')].find(button => button.textContent === 'Apply key edit');
+    const field = () => [...host.querySelectorAll('label')].find(label => label.firstElementChild?.textContent === 'Actuation point').querySelector('input');
+    const apply = () => [...host.querySelectorAll('button')].find(button => button.textContent === 'Apply');
     const capture = () => [select().value, Number(field().value), apply().disabled];
     const choose = value => act(() => {
       select().value = value;
@@ -45,8 +46,6 @@ export async function verifyLiveKeyEditor(page) {
       await render(matrix(180));
       await choose('2:1');
       const initial = capture();
-      const persistenceNotice = [...host.querySelectorAll('p')].some(p => p.getClientRects().length > 0 &&
-        p.textContent.includes('A verified M1 RT Head edit was lost after USB reconnect. Reread the bank after reconnecting.'));
       await edit(190);
       const draftBeforeGrid = capture();
       await byGrid();
@@ -72,7 +71,7 @@ export async function verifyLiveKeyEditor(page) {
       await render(matrix(220), { batch: { ...batch, readback: { records: outcomes.map((outcome, i) => ({ ...outcome, changedBytes: i === 1 ? 1 : 0 })), outsideChangedBytes: 2 } } });
       const reconciliation = [...readbackRows()].map(row => [...row.cells].slice(1).map(cell => cell.textContent));
       const collateral = host.textContent.includes('2 changed byte(s) outside the selected records.');
-      return { initial, persistenceNotice, draftBeforeGrid, grid, returned, draftBeforeDropdown, dropdown, draftBeforeRefresh, refreshed, unresolved, reconciliation, collateral, applyCalls,
+      return { initial, draftBeforeGrid, grid, returned, draftBeforeDropdown, dropdown, draftBeforeRefresh, refreshed, unresolved, reconciliation, collateral, applyCalls,
         width: innerWidth, height: innerHeight };
     } finally {
       await act(() => root.unmount());
@@ -81,7 +80,7 @@ export async function verifyLiveKeyEditor(page) {
     }
   });
   assert.deepEqual(result, {
-    initial: ['2:1', 180, true], persistenceNotice: true, draftBeforeGrid: ['2:1', 190, false], grid: ['4:5', 240, true],
+    initial: ['2:1', 180, true], draftBeforeGrid: ['2:1', 190, false], grid: ['4:5', 240, true],
     returned: ['2:1', 180, true], draftBeforeDropdown: ['2:1', 191, false], dropdown: ['4:5', 240, true],
     draftBeforeRefresh: ['2:1', 192, false], refreshed: ['2:1', 220, true],
     unresolved: Array(4).fill('Not compared'),

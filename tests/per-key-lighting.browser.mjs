@@ -50,7 +50,9 @@ async function run(page, url, scenario) {
     script = await page.cdp('Page.addScriptToEvaluateOnNewDocument', {
       source: `(${installMock.toString()})(${JSON.stringify(origin)}, ${createFakeSu68.toString()}, ${JSON.stringify(bases)}, ${JSON.stringify(auxLighting)}, ${JSON.stringify(scenario)});`,
     });
-    await page.goto(url);
+    const target = new URL(url);
+    target.searchParams.set('debug', '0');
+    await page.goto(target.href);
     assert.equal(new URL(await page.url()).origin, origin);
     const result = await page.evaluate(async scenario => {
       const fake = window.su68Fake;
@@ -71,45 +73,58 @@ async function run(page, url, scenario) {
       const check = async name => (await poll(`batch key ${name}`, () =>
         document.querySelector(`button[aria-label="${name}, per-key lighting batch"]:not([disabled])`))).click();
       const unsaved = () => document.querySelector('section[aria-label="Unsaved changes"]')?.textContent ?? '';
+      const nav = async name => (await poll(`section ${name}`, () => [...document.querySelectorAll('nav[aria-label="Sections"] button')]
+        .find(el => el.textContent.trim().endsWith(name)))).click();
+      const tab = async name => (await poll(`tab ${name}`, () => [...document.querySelectorAll('[role="tab"]')]
+        .find(el => !el.disabled && el.childNodes[0]?.textContent.trim() === name))).click();
+      const switchOn = name => poll(`${name} on`, () => document.querySelector(`[role="switch"][aria-label="${name}"][aria-checked="true"]`));
       const notes = [];
       await click('Request HID permission');
-      await click('Read per-key lighting pages');
-      notes.push(await note('Single Light switch (top_actived): 1. Enter Light switch (enter_actived): 1.'));
-      await note('E (row 1, column 3) MixTop record 16 (page 0x07 bytes 160–169): off, static colour (mode 1)');
-      await note('E (row 1, column 3) MixEnter record 16 (page 0x08 bytes 140–147): SINGLE (1)');
+      await nav('Lighting');
+      await tab('Per-key colours');
+      await click('Read per-key lighting');
+      await switchOn('Single Light');
+      notes.push('Single Light on');
+      await note('E: off, static colour');
       if (scenario === 'collateral') {
         await click('Set static colour');
         notes.push(await note('was not confirmed'));
-        await note('Read the per-key lighting pages to edit MixTop.');
+        await note('Read the per-key lighting to edit this key.');
       } else if (scenario === 'lock') {
-        await click('Set MixEnter locked flag to 1');
-        notes.push(await note('MixEnter locked flag 1 on E (row 1, column 3): verified by complete readback'));
-        await note('locked flag 1;');
-        await click('Set MixEnter locked flag to 0');
-        notes.push(await note('MixEnter locked flag 0 on E (row 1, column 3): verified by complete readback'));
+        await tab('Press effects');
+        await switchOn('Enter Light');
+        await note('E: Single key, rainbow.');
+        await click('Lock press effect');
+        notes.push(await note('Press effect locked on E: verified by complete readback'));
+        await note('E: Single key, rainbow, locked.');
+        await click('Unlock press effect');
+        notes.push(await note('Press effect unlocked on E: verified by complete readback'));
       } else {
         await click('Set static colour');
-        notes.push(await note('MixTop static colour on E (row 1, column 3): verified by complete readback'));
-        await note('MixTop record 16 (page 0x07 bytes 160–169): on, static colour (mode 1); static A,R,G,B ff ff 00 00');
+        notes.push(await note('Static colour on E: verified by complete readback'));
+        await note('E: on, static colour');
         await click('Set breathing colour');
-        notes.push(await note('MixTop breathing colour on E (row 1, column 3): verified by complete readback'));
+        notes.push(await note('Breathing colour on E: verified by complete readback'));
+        await tab('Press effects');
         await click('Set press effect');
-        notes.push(await note('MixEnter press effect on E (row 1, column 3): verified by complete readback'));
-        await poll('unsaved MixTop entry', () => unsaved().includes('Device settings and lighting (08 f2): MixTop static colour on E'));
-        await poll('unsaved MixEnter entry', () => unsaved().includes('MixEnter: MixEnter press effect on E'));
-        await click('Save MixEnter to keyboard');
+        notes.push(await note('Press effect on E: verified by complete readback'));
+        await poll('unsaved MixTop entry', () => unsaved().includes('Device settings & lighting: Static colour on E'));
+        await poll('unsaved MixEnter entry', () => unsaved().includes('Press effects (MixEnter): Press effect on E'));
+        await click('Save press effects');
         notes.push(await note('Save MixEnter: saved to keyboard'));
-        await poll('MixEnter entry cleared', () => !unsaved().includes('MixEnter: MixEnter press effect'));
+        await poll('MixEnter entry cleared', () => !unsaved().includes('Press effects (MixEnter):'));
         // E holds a breathing colour now; the batch sets the static colour on E and R.
+        await tab('Per-key colours');
+        await tab('Several keys');
         await check('E, row 1, column 3');
         await check('R, row 1, column 4');
         await note('Batch keys: E, R.');
         await click('Apply to checked keys (2)');
-        notes.push(await note('MixTop static colour on 2 checked key(s): 2 of 2 key(s) verified by complete readback'));
+        notes.push(await note('Static colour on 2 checked key(s): 2 of 2 key(s) verified by complete readback'));
         await click('Read device settings and lighting');
-        await click('Save device settings and lighting to keyboard');
+        await click('Save settings & lighting');
         notes.push(await note('Save device settings and lighting: saved to keyboard'));
-        await poll('unsaved list empty', () => unsaved().includes('No verified RAM-only change is recorded'));
+        await poll('unsaved list empty', () => unsaved().includes('No unsaved changes recorded'));
       }
       return { scenario, notes, writes: [...fake.log.writes], opened: fake.device.opened,
         viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };

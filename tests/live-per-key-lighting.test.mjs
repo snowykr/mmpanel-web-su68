@@ -6,6 +6,8 @@ import { createFakeSu68 } from './fixtures/fake-su68-hid.mjs';
 import { runJ2w68WriteOnOpenHidDevice } from '../tools/j2w68_transaction.ts';
 import { adoptScene, afterWrite, afterWriteBatch, emptyLiveState, unsavedFamilyOf } from '../demo/src/liveState.ts';
 import { readOwnedSu68Scene, writeOwnedSu68Steps } from '../demo/src/liveReadSession.ts';
+// A note's one-line text and its details, as the Studio notice shows both.
+const full = note => `${note.text} ${note.detail ?? ''}`;
 
 // Studio state for the per-key lighting writer (tests/j2w68-aux-lighting.test.mjs covers the transaction).
 const unhex = text => Uint8Array.from(Buffer.from(text, 'hex'));
@@ -31,7 +33,7 @@ test('Studio state: MixTop is listed under the 08 f2 group, MixEnter under its o
   const result = await write(fake, { kind: 'me', ...E, patch: { mode: 4 } }, me());
   const single = afterWrite(emptyLiveState, { kind: 'me', ...E, patch: { mode: 4 } }, result, 'MixEnter press effect on E', ['me', 'light']);
   assert.deepEqual(single.state.unsaved, [{ family: 'me', changes: ['MixEnter press effect on E'] }]);
-  assert.match(single.note.text, /Save MixEnter.*does not save MixEnter/);
+  assert.match(full(single.note), /Save MixEnter.*does not save MixEnter/);
 
   // The Studio path binds every scene to its keyboard, so the list stays one keyboard's.
   const batch = await device();
@@ -47,13 +49,13 @@ test('Studio state: MixTop is listed under the 08 f2 group, MixEnter under its o
   const labelled = steps.map((step, i) => ({ request: step.request, label: `key ${i}` }));
   const done = afterWriteBatch(shown, labelled, { results }, 'MixTop static colour on 2 checked key(s)');
   assert.equal(done.note.tone, 'status');
-  assert.match(done.note.text, /2 of 2 key\(s\) verified by complete readback, 0 already held it/);
+  assert.match(full(done.note), /2 of 2 key\(s\) verified by complete readback, 0 already held it/);
   assert.deepEqual(done.state.unsaved, [{ family: 'driver', changes: ['key 0', 'key 1'] }]);
   assert.deepEqual(done.state.scene.images.mt, results[1].after.images.mt);
 
   const refused = afterWriteBatch(shown, labelled, { results: results.slice(0, 1), failure: new RangeError('Breathing was measured only on a key whose MixTop layer is on') }, 'Batch');
   assert.equal(refused.note.tone, 'alert');
-  assert.match(refused.note.text, /1 of 2 key\(s\) verified.*stopped before key 1: Breathing/);
+  assert.match(full(refused.note), /1 of 2 key\(s\) verified.*stopped before key 1: Breathing/);
   assert.deepEqual(refused.state.unsaved, [{ family: 'driver', changes: ['key 0'] }]);
   assert.ok(refused.state.scene.images.mt, 'a refusal keeps the verified images');
 

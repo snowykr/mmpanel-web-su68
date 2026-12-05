@@ -3,8 +3,11 @@
 // `frameJ2w68Output`. Ranges are validated and never wrapped.
 //
 // Frames that would reach calibration, firmware, factory reset, lag test or an
-// apply-to-all aggregate cannot be produced: there is no encoder for them and
-// the shared guard refuses their command bytes.
+// apply-to-all aggregate cannot be produced here: there is no encoder for them
+// and the shared guard refuses their command bytes. The only exception is the
+// operator-authorized manual calibration start and end (`08 30 01`, `08 30 02`),
+// encoded without arguments in j2w68_calibration.ts; cancel, reset and
+// MAG_MODEL stay unencodable.
 import { decodeJ2w68Output, frameJ2w68Output } from './decode_j2w68.ts';
 import { encodeJ2w68KeyEdit } from './encode_j2w68_edit.ts';
 import {
@@ -420,7 +423,8 @@ export function encodeJ2w68DevConfig(
     if (refusal) throw new RangeError(refusal);
   }
   J2W68_DEV_CFG_FIELDS.forEach((name, i) => { if (devFlagFields.includes(name)) flag(name, image[i]); });
-  layerIndex('key_layer', image[2]);
+  // key_layer 3 is the firmware's Mac layer (Fn + RAlt + M), measured 2026-12-05.
+  int('key_layer', image[2], 0, 3);
   layerIndex('mag_cfg_layer', image[11]);
   const reboots = changed.some(name => (J2W68_REBOOT_DEV_FIELDS as readonly string[]).includes(name));
   if (reboots && !acknowledgeReboot) throw new J2w68RebootRequiredError();

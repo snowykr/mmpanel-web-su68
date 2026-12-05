@@ -1,0 +1,424 @@
+import assert from 'node:assert/strict';
+import { bases, programmingTokens } from './fixtures/j2w68-hardware.mjs';
+import { auxLighting } from './fixtures/j2w68-aux-lighting.mjs';
+import { createFakeSu68 } from './fixtures/fake-su68-hid.mjs';
+
+// Run on a new agent-owned Ego page against the local Studio Vite server at
+// 1280 × 720. A simulated SU68 (tests/fixtures/fake-su68-hid.mjs) is installed
+// before navigation; a real chooser is never reached and no hardware is used.
+//
+// mac:     DEV_INIT[2] = 3 (the firmware's Mac layer, set by Fn+RAlt+M). After
+//          Read keyboard the top bar shows "Mac", Keymap shows the Mac layer and
+//          refuses every KEY edit, layer selection, counter-strafe and the
+//          Programming save; no settings frame of any kind is sent.
+//          A restore of a backup that differs in one layer-1 key is refused too.
+// saveAll: an M1 edit and Back Light off, then the save bar's one Save runs
+//          Save M1 and the 08 f2 save in order and empties the unsaved list.
+// saveStop: the same, but Save M1 is not confirmed (a bank byte changes during
+//          the save): the queue stops there and the 08 f2 save is never sent.
+// layout: Keymap's Windows / Mac toggle on layer 1: Mac sends the two LWin/LAlt
+//          remaps, Windows the two single resets, each a verified KEY write.
+// tabs:    the shared Tabs control (WAI-ARIA tabs pattern): roving tabIndex,
+//          ArrowLeft/ArrowRight with wrap-around, Home and End, the hidden Raw
+//          fields tab skipped, every tab's aria-controls naming the tabpanel
+//          that is labelled by the selected tab; before any read, every tablist
+//          has exactly one selected tab and its tabpanel (no Layer tablist
+//          until a layer is known); a real Tab key from the selected Debug ›
+//          Capabilities tab focuses its tabpanel; no frame is sent.
+// keepBank: M1 is active; the user reads M2, edits a key there, then presses
+//          Read keyboard: the M2 tab, its snapshot and "Restore previous" stay.
+export async function verifyMacLayer(page, url) {
+  return run(page, url, 'mac');
+}
+export async function verifyLayoutToggle(page, url) {
+  return run(page, url, 'layout');
+}
+export async function verifyTabs(page, url) {
+  return run(page, url, 'tabs');
+}
+export async function verifyReadKeepsBank(page, url) {
+  return run(page, url, 'keepBank');
+}
+export async function verifySaveAll(page, url) {
+  return { saveAll: await run(page, url, 'saveAll'), saveStop: await run(page, url, 'saveStop') };
+}
+
+const mcPage = '030000ff00ff70170000000000001027000000000000b80b000000000000c409000000000000d4300000000000008813000000ff00ff0000000000ff00ffe803000000ff00ff8813000000ff00ff8813000000ff00ffc409000000ff00ff9411000000ff00ffb0040000';
+const programmingPage = token => token + bases.programming.slice(8);
+// DEV_INIT with byte 2 (key_layer) set to 3.
+const macDevInit = bases.devInit.slice(0, 4) + '03' + bases.devInit.slice(6);
+
+async function run(page, url, scenario) {
+  const origin = new URL(url).origin;
+  assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
+  function installMock(origin, createFake, pages, scenario) {
+    if (location.origin !== origin) return;
+    const fake = createFake({ pages }, {
+      onWrite(logical, f) {
+        if (scenario === 'saveStop' && logical[1] === 0xc9) f.pages[0x19][14 * 16 + 9] ^= 1;
+        return undefined;
+      },
+    });
+    Object.defineProperty(navigator, 'hid', { value: Object.assign(new EventTarget(), {
+      getDevices: async () => [fake.device],
+      requestDevice: async () => { throw Error('Real chooser is not allowed in this fixture'); },
+    }) });
+    window.su68Fake = fake;
+  }
+  const pages = {
+    0x01: scenario === 'mac' ? macDevInit : bases.devInit, 0x19: bases.magBank, 0x1a: bases.magBank, 0x1b: bases.magBank,
+    0x02: programmingPage(programmingTokens['02']), 0x04: programmingPage(programmingTokens['04']), 0x13: programmingPage(programmingTokens['13']),
+    0x06: bases.mb, 0x11: bases.lightCfg, 0x0d: bases.combo, 0x0f: bases.g24, 0x09: mcPage, 0x07: auxLighting.mixTop, 0x08: auxLighting.mixEnter,
+  };
+  await page.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 720, deviceScaleFactor: 1, mobile: false });
+  let script;
+  try {
+    script = await page.cdp('Page.addScriptToEvaluateOnNewDocument', {
+      source: `(${installMock.toString()})(${JSON.stringify(origin)}, ${createFakeSu68.toString()}, ${JSON.stringify(pages)}, ${JSON.stringify(scenario)});`,
+    });
+    const target = new URL(url);
+    target.searchParams.set('debug', '0');
+    await page.goto(target.href);
+    assert.equal(new URL(await page.url()).origin, origin);
+    const result = await page.evaluate(async scenario => {
+      const fake = window.su68Fake;
+      if (!fake) throw Error('Mock was not installed; stopping before UI interaction');
+      const poll = async (label, read) => {
+        for (let i = 0; i < 600; i++) {
+          const found = read();
+          if (found) return found;
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        throw Error(`Missing ${label}: ${[...document.querySelectorAll('[role="alert"]')].map(el => el.textContent).join(' | ')}`);
+      };
+      const buttons = label => [...document.querySelectorAll('button')].filter(el => el.textContent.trim() === label);
+      const click = async label => (await poll(label, () => buttons(label).find(el => !el.disabled))).click();
+      const note = text => poll(text, () => [...document.querySelectorAll('[role="status"], [role="alert"]')]
+        .find(el => el.textContent.includes(text))?.textContent);
+      const nav = async name => (await poll(`section ${name}`, () => [...document.querySelectorAll('nav[aria-label="Sections"] button')]
+        .find(el => el.textContent.trim().endsWith(name)))).click();
+      const tab = async name => (await poll(`tab ${name}`, () => [...document.querySelectorAll('[role="tab"]')]
+        .find(el => !el.disabled && el.childNodes[0]?.textContent.trim() === name))).click();
+      const idle = () => poll('idle', () => ![...document.querySelectorAll('.status-value')].some(el => el.textContent.includes('Working')));
+      const unsaved = () => document.querySelector('section[aria-label="Unsaved changes"]')?.textContent ?? '';
+      const notes = [];
+      await click('Request HID permission');
+      // In the permission-only preview, before any read: every tablist on every section has exactly one selected tab and its tabpanel.
+      const preRead = [];
+      if (scenario === 'tabs') {
+        for (const section of ['Keymap', 'Lighting', 'Key travel', 'Profiles & backup']) {
+          await nav(section);
+          await new Promise(resolve => setTimeout(resolve, 100));
+          for (const tablist of document.querySelectorAll('[role="tablist"]')) {
+            const chosen = [...tablist.querySelectorAll('[role="tab"]')].filter(el => el.getAttribute('aria-selected') === 'true');
+            const panel = chosen.length === 1 && document.getElementById(chosen[0].getAttribute('aria-controls'));
+            preRead.push({ section, label: tablist.getAttribute('aria-label'), selected: chosen.length,
+              panel: !!panel && panel.getAttribute('role') === 'tabpanel' && panel.getAttribute('aria-labelledby') === chosen[0].id });
+          }
+        }
+        await nav('Keymap');
+        for (const tab of ['Assign', 'Macros', 'Counter-strafe']) {
+          [...document.querySelectorAll('[role="tab"]')].find(el => el.childNodes[0]?.textContent.trim() === tab)?.click();
+          await new Promise(resolve => setTimeout(resolve, 50));
+          for (const tablist of document.querySelectorAll('[role="tablist"]')) {
+            const chosen = [...tablist.querySelectorAll('[role="tab"]')].filter(el => el.getAttribute('aria-selected') === 'true');
+            preRead.push({ section: `Keymap ${tab}`, label: tablist.getAttribute('aria-label'), selected: chosen.length,
+              panel: chosen.length === 1 && document.getElementById(chosen[0].getAttribute('aria-controls'))?.getAttribute('aria-labelledby') === chosen[0].id });
+          }
+        }
+        [...document.querySelectorAll('[role="tab"]')].find(el => el.childNodes[0]?.textContent.trim() === 'Assign')?.click();
+      }
+      await click('Read keyboard');
+      await idle();
+
+      if (scenario === 'mac') {
+        const layer = await poll('Mac in the top bar', () => [...document.querySelectorAll('.status-item')]
+          .find(el => el.textContent.startsWith('Layer') && el.textContent.includes('Mac'))?.textContent);
+        await nav('Keymap');
+        notes.push(await note("Mac layer active: edits can't be verified."));
+        notes.push(await note("Mac layer can't be read yet"));
+        const macActive = !!document.querySelector('[role="tab"][data-tab="mac"] .tab-marker');
+        await tab('Layer 1');
+        const layoutDisabled = [...document.querySelectorAll('.segmented button')].length === 2
+          && [...document.querySelectorAll('.segmented button')].every(el => el.disabled);
+        const layoutWhy = document.querySelector('.layout-toggle [role="status"]')?.textContent;
+        await tab('Macros');
+        const macroOffered = buttons('Set macro').some(el => !el.disabled);
+        await tab('Counter-strafe');
+        const strafe = ['Off', 'WASD DKS', 'SNAP'].flatMap(buttons);
+        const strafeDisabled = strafe.length === 3 && strafe.every(el => el.disabled);
+        strafe.forEach(el => el.click());
+        // The save bar offers no layer save.
+        const layerSaves = [...document.querySelectorAll('section[aria-label="Unsaved changes"] button')]
+          .filter(el => /^Save layer/.test(el.textContent.trim()));
+        const layerSaveDisabled = layerSaves.length > 0 && layerSaves.every(el => el.disabled);
+        layerSaves.forEach(el => el.click());
+        await new Promise(resolve => setTimeout(resolve, 300));
+        const backupNote = (await nav('Profiles & backup'), await tab('Backup & restore'),
+          await poll('backup note', () => document.body.textContent.includes('except the Mac layer\'s keys')));
+        // A backup that differs from the keyboard in one layer-1 key (record 7 remapped on the keyboard).
+        let exported = null;
+        const originalClick = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = function () { exported = this.href; };
+        try { await click('Export full-device backup JSON'); } finally { HTMLAnchorElement.prototype.click = originalClick; }
+        const text = await (await fetch(await poll('backup download', () => exported))).text();
+        const k7 = 8 + 64 * 7;
+        fake.pages[0x02][k7 + 9] = 5; fake.pages[0x02][k7 + 10] = 5; fake.pages[0x02][k7 + 17] = 1;
+        await click('Read keyboard');
+        await idle();
+        const input = await poll('import', () => [...document.querySelectorAll('label')]
+          .find(el => el.firstElementChild?.textContent === 'Import backup JSON')?.querySelector('input'));
+        const files = new DataTransfer();
+        files.items.add(new File([text], 'mac.json', { type: 'application/json' }));
+        input.files = files.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+        const restore = await poll('restore button', () => [...document.querySelectorAll('button')].find(el => el.textContent.startsWith('Restore from backup')));
+        let restoreRefusal = 'plan not offered';
+        if (!restore.disabled) {
+          restore.click();
+          await click('Start restore');
+          restoreRefusal = await note('Restore from backup refused.');
+        }
+        await new Promise(resolve => setTimeout(resolve, 300));
+        // The reboot settings stay offered; their confirmation says the Mac layer stays selected.
+        await nav('Device');
+        await click('Turn FPS Enhance off');
+        const fpsConfirm = await note('Reboot the keyboard to turn FPS Enhance off?');
+        await click('Cancel');
+        await click('Switch to Beast');
+        const pfmConfirm = await note('Reboot the keyboard to switch the performance mode to Beast?');
+        await click('Cancel');
+        const refusedWrites = [...fake.log.writes];
+        // Selecting a layer is a verified DEV write and stays allowed: leave the Mac layer, then return to it.
+        await nav('Keymap');
+        await tab('Assign');
+        await tab('Layer 2');
+        await click('Use layer 2');
+        await idle();
+        await poll('layer 2 active', () => [...document.querySelectorAll('.status-item')]
+          .find(el => el.textContent.startsWith('Layer') && el.textContent.includes('2')));
+        await tab('Mac');
+        await click('Use Mac layer');
+        await idle();
+        const layerAfter = await poll('Mac again', () => [...document.querySelectorAll('.status-item')]
+          .find(el => el.textContent.startsWith('Layer') && el.textContent.includes('Mac'))?.textContent);
+        return { scenario, layer, layerAfter, refusedWrites, fpsConfirm, pfmConfirm, layoutDisabled, layoutWhy, notes, macActive, macroOffered, strafeDisabled, layerSaveDisabled, backupNote, restoreRefusal,
+          writes: [...fake.log.writes], opened: fake.device.opened, viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
+      }
+
+      if (scenario === 'tabs') {
+        const list = label => document.querySelector(`[role="tablist"][aria-label="${label}"]`);
+        const tabsOf = label => [...list(label).querySelectorAll('[role="tab"]')];
+        const selected = label => tabsOf(label).find(el => el.getAttribute('aria-selected') === 'true')?.dataset.tab;
+        const press = key => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+        const step = async (label, key, expected) => {
+          press(key);
+          await poll(`${label} ${key} → ${expected}`, () => selected(label) === expected && document.activeElement?.dataset.tab === expected);
+          return [key, expected, tabsOf(label).map(el => el.tabIndex).join(',')];
+        };
+        // Every tablist on the page: labelled; every tab with an id and aria-controls naming a tabpanel labelled by the selected tab.
+        const wiring = () => [...document.querySelectorAll('[role="tablist"]')].map(tablist => {
+          const tabs = [...tablist.querySelectorAll('[role="tab"]')];
+          const chosen = tabs.find(el => el.getAttribute('aria-selected') === 'true');
+          const panel = chosen && document.getElementById(chosen.getAttribute('aria-controls'));
+          return { label: tablist.getAttribute('aria-label'), ids: tabs.every(el => el.id && el.getAttribute('aria-controls')),
+            roving: tabs.filter(el => el.tabIndex === 0).length === 1 && chosen?.tabIndex === 0,
+            panel: panel?.getAttribute('role') === 'tabpanel' && panel.getAttribute('aria-labelledby') === chosen.id };
+        });
+        await nav('Keymap');
+        await poll('Keymap tabs', () => list('Keymap'));
+        const keymapWiring = wiring();
+        tabsOf('Keymap')[0].focus();
+        const keymapSteps = [
+          await step('Keymap', 'ArrowRight', 'macros'),
+          await step('Keymap', 'ArrowLeft', 'assign'),
+          await step('Keymap', 'ArrowLeft', 'strafe'),
+          await step('Keymap', 'ArrowRight', 'assign'),
+          await step('Keymap', 'End', 'strafe'),
+          await step('Keymap', 'Home', 'assign'),
+        ];
+        await nav('Lighting');
+        await poll('Lighting tabs', () => list('Lighting zone'));
+        const lightingWiring = wiring();
+        const rawHidden = !tabsOf('Lighting zone').some(el => el.dataset.tab === 'raw');
+        tabsOf('Lighting zone')[0].focus();
+        const lightingSteps = [await step('Lighting zone', 'ArrowLeft', 'press'), await step('Lighting zone', 'ArrowRight', 'backlight')];
+        const panelText = document.querySelector('[role="tabpanel"][aria-labelledby$="-tab-backlight"]')?.textContent.slice(0, 40) ?? '';
+        const otherWiring = [];
+        for (const [section, label] of [['Key travel', 'Magnetic bank'], ['Profiles & backup', 'Profiles and backup']]) {
+          await nav(section);
+          await poll(`${label} tabs`, () => list(label));
+          otherWiring.push(...wiring());
+        }
+        // Debug › Capabilities: the selected tab is focused; a real Tab key (sent below) must reach its panel.
+        document.querySelector('button.debug-toggle[aria-pressed="false"]')?.click();
+        await nav('Debug');
+        await tab('Capabilities');
+        (await poll('Capabilities tab', () => document.querySelector('[role="tab"][aria-selected="true"][data-tab="capabilities"]'))).focus();
+        return { scenario, preRead, keymapWiring, keymapSteps, lightingWiring, lightingSteps, rawHidden, panelText, otherWiring,
+          writes: [...fake.log.writes], opened: fake.device.opened, viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
+      }
+
+      if (scenario === 'layout') {
+        const segment = name => [...document.querySelectorAll('.segmented button')].find(el => el.textContent === name);
+        await nav('Keymap');
+        await poll('Windows shown', () => segment('Windows')?.getAttribute('aria-pressed') === 'true');
+        segment('Mac').click();
+        notes.push(await note('Layer 1: Mac layout'));
+        await idle();
+        const macShown = await poll('Mac shown', () => segment('Mac')?.getAttribute('aria-pressed') === 'true');
+        const tags = [...document.querySelectorAll('button[aria-label^="WIN, row 4"], button[aria-label^="ALT, row 4, column 2"]')].map(el => el.textContent);
+        const pending = unsaved();
+        segment('Windows').click();
+        notes.push(await note('Layer 1: Windows layout'));
+        await idle();
+        const windowsShown = await poll('Windows shown', () => segment('Windows')?.getAttribute('aria-pressed') === 'true');
+        return { scenario, notes, macShown, windowsShown, tags, pending, writes: [...fake.log.writes], opened: fake.device.opened,
+          viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
+      }
+      const editor = () => document.querySelector('section[aria-label="Key editor"]');
+      const setField = async (label, value) => {
+        const field = await poll(label, () => [...editor().querySelectorAll('label')]
+          .find(el => el.firstElementChild?.textContent === label)?.querySelector('input'));
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, value);
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      if (scenario === 'keepBank') {
+        await poll('M1 editor', () => editor()?.querySelector('h3')?.textContent.includes('M1'));
+        await tab('M2');
+        await click('Read M2');
+        await idle();
+        await poll('M2 editor', () => editor()?.querySelector('h3')?.textContent.includes('M2'));
+        (await poll('Q key', () => document.querySelector('button[aria-label^="Q, row 1, column 1"]'))).click();
+        await setField('Actuation point', '170');
+        await click('Apply');
+        notes.push(await note('M2 row 1, column 1'));
+        const restoreBefore = buttons('Restore previous').some(el => !el.disabled);
+        const writesBefore = fake.log.writes.length;
+        await click('Read keyboard');
+        await idle();
+        await new Promise(resolve => setTimeout(resolve, 300));
+        const selected = document.querySelector('[role="tab"][aria-selected="true"][data-tab="2"]') !== null;
+        return { scenario, notes, restoreBefore, selected, heading: editor()?.querySelector('h3')?.textContent,
+          restoreAfter: buttons('Restore previous').some(el => !el.disabled), readWrites: fake.log.writes.length - writesBefore,
+          bankItem: [...document.querySelectorAll('.status-item')].find(el => el.textContent.startsWith('Bank'))?.textContent,
+          writes: [...fake.log.writes], opened: fake.device.opened, viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
+      }
+
+      // saveAll
+      await poll('M1 editor', () => editor()?.querySelector('h3')?.textContent.includes('M1'));
+      (await poll('Q key', () => document.querySelector('button[aria-label^="Q, row 1, column 1"]'))).click();
+      await setField('Actuation point', '170');
+      await click('Apply');
+      notes.push(await note('M1 row 1, column 1'));
+      await nav('Lighting');
+      (await poll('Back Light', () => document.querySelector('[role="switch"][aria-label="Back Light"]:not([disabled])'))).click();
+      notes.push(await note('Back Light off'));
+      await poll('two tables pending', () => unsaved().includes('M1:') && unsaved().includes('Device settings & lighting:'));
+      const count = document.querySelector('.unsaved-toggle').textContent;
+      await click('Save');
+      if (scenario === 'saveStop') {
+        notes.push(await note('Save M1 was not confirmed'));
+        notes.push(await poll('queue stopped', () => document.querySelector('.save-why.alert')?.textContent));
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        await idle();
+        return { scenario, notes, writes: [...fake.log.writes], opened: fake.device.opened,
+          viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
+      }
+      await poll('unsaved list empty', () => unsaved().includes('No unsaved changes recorded'));
+      await idle();
+      const allSaved = document.querySelector('.unsaved-toggle').textContent;
+      const alerts = [...document.querySelectorAll('[role="alert"]')].map(el => el.textContent);
+      return { scenario, notes, count, allSaved, alerts, writes: [...fake.log.writes], opened: fake.device.opened,
+        viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
+    }, scenario);
+    if (scenario === 'tabs') {
+      for (const type of ['keyDown', 'keyUp']) {
+        await page.cdp('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 9 });
+      }
+      result.tabFromCapabilities = await page.evaluate(() => {
+        const tab = document.querySelector('[role="tab"][data-tab="capabilities"]');
+        const focused = document.activeElement;
+        queueMicrotask(() => document.querySelector('button.debug-toggle[aria-pressed="true"]')?.click());
+        return { role: focused?.getAttribute('role'), labelled: focused?.getAttribute('aria-labelledby') === tab?.id,
+          controls: focused?.id === tab?.getAttribute('aria-controls') };
+      });
+    }
+
+    assert.deepEqual(result.viewport, [1280, 720]);
+    assert.ok(result.width <= 1280, `no horizontal scroll (${result.width})`);
+    assert.equal(result.opened, false);
+    if (scenario === 'mac') {
+      assert.match(result.layer, /Mac/);
+      assert.equal(result.macActive, true, 'the Mac tab is marked active');
+      assert.equal(result.macroOffered, false, 'no macro write is offered');
+      assert.equal(result.strafeDisabled, true, 'counter-strafe is refused');
+      assert.equal(result.layerSaveDisabled, true, 'no Programming save is offered');
+      assert.equal(result.backupNote, true);
+      assert.ok(/refused/.test(result.restoreRefusal) || result.restoreRefusal === 'plan not offered', result.restoreRefusal);
+      assert.deepEqual(result.refusedWrites, [], 'no settings frame was sent for the refused edits or the cancelled reboots');
+      assert.match(result.fpsConfirm, /The Mac layer stays selected after the reboot\./);
+      assert.match(result.pfmConfirm, /The Mac layer stays selected after the reboot\./);
+      assert.match(result.layerAfter, /Mac/);
+      assert.equal(result.layoutDisabled, true, 'the Windows / Mac toggle is refused while the Mac layer is active');
+      assert.match(result.layoutWhy, /Mac layer active/);
+      assert.deepEqual(result.writes.map(frame => [frame.slice(0, 4), frame.slice(8, 10)]), [['0802', '01'], ['0802', '03']],
+        'Use layer 2 then Use Mac layer: two one-field DEV writes of key_layer');
+    } else if (scenario === 'tabs') {
+      assert.deepEqual(result.otherWiring.map(entry => entry.label), ['Magnetic bank', 'Selection', 'Profiles and backup']);
+      assert.ok(result.preRead.length > 0);
+      for (const entry of result.preRead) assert.deepEqual(entry, { ...entry, selected: 1, panel: true }, `${entry.section} ${entry.label} before a read`);
+      assert.ok(!result.preRead.some(entry => entry.label === 'Layer'), 'no Layer tablist before a layer is known');
+      for (const entry of [...result.keymapWiring, ...result.lightingWiring, ...result.otherWiring]) {
+        assert.ok(entry.label, 'every tablist has an aria-label');
+        assert.deepEqual(entry, { label: entry.label, ids: true, roving: true, panel: true }, entry.label);
+      }
+      assert.deepEqual(result.keymapSteps, [
+        ['ArrowRight', 'macros', '-1,0,-1,-1'], ['ArrowLeft', 'assign', '0,-1,-1,-1'], ['ArrowLeft', 'strafe', '-1,-1,-1,0'],
+        ['ArrowRight', 'assign', '0,-1,-1,-1'], ['End', 'strafe', '-1,-1,-1,0'], ['Home', 'assign', '0,-1,-1,-1'],
+      ]);
+      assert.equal(result.rawHidden, true);
+      assert.deepEqual(result.lightingSteps, [['ArrowLeft', 'press', '-1,-1,-1,0'], ['ArrowRight', 'backlight', '0,-1,-1,-1']],
+        'wraps over the hidden Raw fields tab');
+      assert.ok(result.panelText.length > 0, 'the Backlight content is inside its tabpanel');
+      assert.deepEqual(result.tabFromCapabilities, { role: 'tabpanel', labelled: true, controls: true },
+        'Tab from the selected Capabilities tab reaches its panel');
+      assert.deepEqual(result.writes, []);
+    } else if (scenario === 'layout') {
+      assert.equal(result.macShown, true);
+      assert.equal(result.windowsShown, true);
+      assert.deepEqual(result.tags, ['WIN→ ALT', 'ALT→ WIN']);
+      assert.match(result.pending, /Layer 1:/);
+      assert.deepEqual(result.writes, [
+        '0803010000000401000005020000000001000000', // LWin (4,1) → row 5, column 2 (LAlt cell)
+        '0803010000000402000005010000000001000000', // LAlt (4,2) → row 5, column 1 (LWin cell)
+        '0803020000000401000000000000000000000000', // single reset of LWin
+        '0803020000000402000000000000000000000000', // single reset of LAlt
+      ]);
+    } else if (scenario === 'keepBank') {
+      assert.equal(result.restoreBefore, true);
+      assert.equal(result.selected, true, 'the M2 tab stays selected');
+      assert.match(result.heading, /M2/);
+      assert.equal(result.restoreAfter, true, 'Restore previous survives Read keyboard');
+      assert.match(result.bankItem, /M1/, 'M1 stays the active bank');
+      assert.equal(result.readWrites, 0);
+      assert.deepEqual(result.writes.map(frame => frame.slice(0, 6)), ['083101'], 'one type-1 M2 edit');
+    } else if (scenario === 'saveStop') {
+      assert.match(result.notes[2], /Save M1 was not confirmed/);
+      assert.match(result.notes[3], /Stopped at M1/);
+      assert.deepEqual(result.writes.map(frame => frame.slice(0, 4)), ['0831', '0811', '08c9'],
+        'Save M1 is sent once and nothing follows it');
+    } else {
+      assert.match(result.count, /2 unsaved/);
+      assert.match(result.allSaved, /All saved/);
+      assert.deepEqual(result.alerts, []);
+      assert.deepEqual(result.writes.map(frame => frame.slice(0, 4)), ['0831', '0811', '08c9', '08f2'],
+        'type-1 M1 edit, LIGHT_CFG, then Save M1 and 08 f2 in that order');
+    }
+    return result;
+  } finally {
+    try {
+      if (script) await page.cdp('Page.removeScriptToEvaluateOnNewDocument', { identifier: script.identifier });
+    } finally { await page.cdp('Emulation.clearDeviceMetricsOverride'); }
+  }
+}

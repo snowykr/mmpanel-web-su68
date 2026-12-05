@@ -9,13 +9,14 @@ import {
 } from './liveReadSession.ts';
 import {
   J2W68_DRIVER_SAVE_KEYS, J2w68FirmwareError, J2w68StaleError, isJ2w68RunStepConfirmed, j2w68BankKey, j2w68ProgrammingKey,
-  j2w68WriteTarget, type J2w68KnownMacroSteps, type J2w68DevRebootResult, type J2w68RunResult, type J2w68RunStep, type J2w68StepCheck,
+  j2w68WriteTarget, type J2w68KnownMacroSteps, type J2w68CalibrationResult, type J2w68DevRebootResult, type J2w68RunResult, type J2w68RunStep, type J2w68StepCheck,
 } from '../../tools/j2w68_transaction.ts';
 import {
   J2W68_DEV_CFG_FIELDS, J2W68_MB_LIGHTS, J2W68_MB_MODE, J2W68_MC_LIGHTS, decodeJ2w68MixButtom, decodeJ2w68MixCircle,
 } from '../../tools/j2w68_protocol.ts';
 import { J2W68_MC_MODE_ONLY_MODES, J2W68_MC_STORED_FIELDS } from '../../tools/j2w68_expect.ts';
 import type { J2w68MacroStep, J2w68RebootDevField } from '../../tools/j2w68_frames.ts';
+import type { J2w68Bank } from '../../tools/read_j2w68.ts';
 
 export const disconnectedNote = 'The keyboard disconnected. Unsaved RAM edits on it are gone, except device settings and lighting saved by a Fn release; read it again.';
 export const ramOnlyNote = 'Applied (RAM only): lost on reconnect or power cycle until it is saved to the keyboard.';
@@ -42,7 +43,8 @@ export const unsavedFamilyLabels: Record<UnsavedFamily, string> = {
   driver: 'Device settings and lighting (08 f2)', me: 'MixEnter',
 };
 
-export type LiveNote = { text: string; tone: 'status' | 'alert' };
+// `text` is the one-line outcome; `detail` the full account (protocol detail, what was not done).
+export type LiveNote = { text: string; tone: 'status' | 'alert'; detail?: string };
 
 export type LiveState = {
   snapshot: LiveSnapshot | null;
@@ -204,6 +206,25 @@ export function adoptScene(current: LiveState, next: LiveScene): LiveState {
   return selfSavedUnknown.length === state.selfSavedUnknown.length ? adopted : releaseUnsavedDevice(adopted);
 }
 
+// A full read ("Read keyboard": every bank and DEV_INIT): adopt the scene, then
+// show a snapshot. With a snapshot already shown, the bank the user is viewing
+// (`viewed`) stays: a snapshot of that bank is updated by adoptScene and keeps
+// its restore handle, whether or not the bank is active; otherwise the viewed
+// bank's snapshot is built from the scene. On the first read (no snapshot) the
+// active bank's is adopted. A new snapshot is built from the scene the read
+// returned so its device binding holds. No snapshot when the bank is unknown.
+export function adoptFullRead(current: LiveState, scene: LiveScene, viewed?: J2w68Bank): LiveState {
+  const state = adoptScene(current, scene);
+  const dev = scene.images.dev;
+  const active = dev ? dev[11] : undefined;
+  const bank = current.snapshot && viewed !== undefined ? viewed
+    : active !== undefined && active <= 2 ? (active + 1) as J2w68Bank : undefined;
+  if (bank === undefined) return state;
+  if (state.snapshot?.bank === bank && isSameLiveDevice(state.snapshot, scene)) return state;
+  const snapshot = snapshotFromScene(scene, bank);
+  return snapshot ? adoptSnapshot(state, snapshot) : state;
+}
+
 export function adoptSnapshot(current: LiveState, snapshot: LiveSnapshot): LiveState {
   // A snapshot of another device starts over, including the unsaved list.
   const state = resetUnsavedForDevice(current, snapshot);
@@ -338,14 +359,16 @@ export function afterWrite(
   state: LiveState, request: J2w68WriteRequest, result: J2w68WriteResult, label: string, reads: readonly J2w68ImageKey[],
 ): { state: LiveState; note: LiveNote } {
   if (result.outcome === 'unchanged') {
-    return { state, note: { tone: 'status', text: `${label}: the keyboard already holds this value; no settings frame was sent.` } };
+    return { state, note: { tone: 'status', text: `${label} · already set, nothing sent`,
+      detail: `${label}: the keyboard already holds this value; no settings frame was sent.` } };
   }
   if (result.outcome === 'unconfirmed') {
     // The written record's steps are no longer known.
     const next = forgetMacroSteps(state, request, result.before);
     return {
       state: forget(next, reads),
-      note: { tone: 'alert', text: `${label} was not confirmed. ${result.problems.join(' ')} The keyboard may have changed: read it again before another write. Nothing was retried or restored.` },
+      note: { tone: 'alert', text: `${label} was not confirmed: ${result.problems.join(' ')} Read the keyboard again.`,
+        detail: `${label} was not confirmed. ${result.problems.join(' ')} The keyboard may have changed: read it again before another write. Nothing was retried or restored.` },
     };
   }
   let next = result.after ? adoptScene(state, result.after) : state;
@@ -353,7 +376,8 @@ export function afterWrite(
   const ramNote = ramOnlyNoteFor(unsavedFamilyOf(request));
   if (request.kind === 'key-macro' && result.outcome === 'applied-steps-unverified') {
     next = setMacroSteps(next, request.layer, request.row, request.col, request.steps, result.before);
-    return { state: next, note: { tone: 'status', text: `${label}: the page was verified by complete readback (macro mode, ${request.steps.length} steps, playback flags, repeat gap, layer step total and six firmware RAM-address words). ${macroStepsNote} ${ramNote}` } };
+    return { state: next, note: { tone: 'status', text: `${label} · applied in RAM; steps are checked when the layer is saved`,
+      detail: `${label}: the page was verified by complete readback (macro mode, ${request.steps.length} steps, playback flags, repeat gap, layer step total and six firmware RAM-address words). ${macroStepsNote} ${ramNote}` } };
   }
   // A reset, or a set (which ends a macro), leaves no macro steps on the record.
   if ((request.kind === 'key-reset' || keySetKinds.includes(request.kind)) && result.outcome === 'applied' && 'row' in request &&
@@ -361,15 +385,21 @@ export function afterWrite(
     next = setMacroSteps(next, request.layer, request.row, request.col, null, result.before);
   }
   if (result.outcome === 'sent-unverifiable') {
-    return { state: next, note: { tone: 'alert', text: `${label}: sent once, but no readable field can confirm it. The readback is unchanged as expected; EQ gains cannot be read back or restored. ${ramNote}` } };
+    return { state: next, note: { tone: 'alert', text: `${label}: sent, but not confirmed (the keyboard cannot report it)`,
+      detail: `${label}: sent once, but no readable field can confirm it. The readback is unchanged as expected; EQ gains cannot be read back or restored. ${ramNote}` } };
   }
   const isCombo = request.kind.startsWith('combo-');
   const text = result.persistence === 'self-saved'
+    ? `${label} · saved by the keyboard`
+    : result.persistence === 'unknown'
+      ? `${label} · applied; the keyboard did not report saving it`
+      : `${label} · applied in RAM`;
+  const detail = result.persistence === 'self-saved'
     ? `${label}: applied and verified. ${isCombo ? comboSavedNote : 'G24_SET is self-saving: the keyboard saved it itself.'}`
     : result.persistence === 'unknown'
       ? `${label}: applied and verified, but the keyboard did not report its self-save; persistence is unknown.`
       : `${label}: verified by complete readback. ${ramNote}`;
-  return { state: next, note: { tone: 'status', text } };
+  return { state: next, note: { tone: 'status', text, detail } };
 }
 
 const recordName = (index: number) => `row ${Math.floor(index / 15)}, column ${index % 15}`;
@@ -399,7 +429,7 @@ export function afterFailure(state: LiveState, failure: unknown, label: string, 
   if (isPreSendFailure(failure)) return { state, error: message(failure) };
   return {
     state: forget(state, reads),
-    error: `${label} did not complete: ${message(failure)} If a frame was sent the keyboard may have changed: read it again. Nothing was retried, restored or resent.`,
+    error: `${label} did not complete: ${message(failure)} Read the keyboard again before another write.`,
   };
 }
 
@@ -409,7 +439,8 @@ export function afterSave(state: LiveState, request: J2w68SaveRequest, result: J
   if (result.outcome === 'unconfirmed') {
     return {
       state: forget(state, reads),
-      note: { tone: 'alert', text: `${label}: the save was sent once but was not confirmed. ${result.problems.join(' ')}${stepCheckNote(result.steps, lost)} Read the keyboard again. The save was not resent.` },
+      note: { tone: 'alert', text: `${label} was not confirmed: ${result.problems.join(' ')} Read the keyboard again.`,
+        detail: `${label}: the save was sent once but was not confirmed. ${result.problems.join(' ')}${stepCheckNote(result.steps, lost)} Read the keyboard again. The save was not resent.` },
     };
   }
   const steps = stepCheckNote(result.steps, lost);
@@ -424,9 +455,11 @@ export function afterSave(state: LiveState, request: J2w68SaveRequest, result: J
       const unsaved = clearUnsaved(next.unsaved, savedFamilyOf(request));
       next = releaseUnsavedDevice({ ...next, unsaved });
     }
-    return { state: next, note: { tone: 'status', text: `${label}: saved to keyboard (SAVE_END received, readback as expected).${token}${basis}${steps}` } };
+    return { state: next, note: { tone: 'status', text: `${label} · saved to keyboard`,
+      detail: `${label}: saved to keyboard (SAVE_END received, readback as expected).${token}${basis}${steps}` } };
   }
-  return { state: next, note: { tone: 'alert', text: `${label}: the keyboard did not answer with SAVE_END in time, so persistence is unknown. The save was not resent; the readback was otherwise as expected.${token}${steps}` } };
+  return { state: next, note: { tone: 'alert', text: `${label} · saved, but not confirmed by the keyboard`,
+    detail: `${label}: the keyboard did not answer with SAVE_END in time, so persistence is unknown. The save was not resent; the readback was otherwise as expected.${token}${steps}` } };
 }
 
 // A single magnetic record edit (applyOwnedSu68Edit).
@@ -436,18 +469,21 @@ export function afterMagneticEdit(state: LiveState, outcome: {
   const { result, snapshot, original } = outcome;
   const reads: J2w68ImageKey[] = ['dev', 'm1', 'm2', 'm3'];
   if (result.outcome === 'unchanged') {
-    return { state, note: { tone: 'status', text: `${where}: the keyboard already holds this record; no settings frame was sent.` } };
+    return { state, note: { tone: 'status', text: `${where} · already set, nothing sent`,
+      detail: `${where}: the keyboard already holds this record; no settings frame was sent.` } };
   }
   if (result.outcome !== 'applied' || !snapshot) {
     return {
       state: forget(state, reads),
-      note: { tone: 'alert', text: `The ${where} edit was not confirmed. ${result.problems.join(' ')} Read the bank again before another write. Nothing was retried or restored.` },
+      note: { tone: 'alert', text: `The ${where} edit was not confirmed. ${result.problems.join(' ')} Read the bank again.`,
+        detail: `The ${where} edit was not confirmed. ${result.problems.join(' ')} Read the bank again before another write. Nothing was retried or restored.` },
     };
   }
   let next = result.after ? adoptScene(state, result.after) : state;
   next = recordUnsaved({ ...next, snapshot, previous: restoring ? null : { record: original, snapshot } },
     j2w68BankKey(bank - 1), where, result.before);
-  return { state: next, note: { tone: 'status', text: `${where}: verified against all three banks and DEV_INIT. ${ramOnlyNote}` } };
+  return { state: next, note: { tone: 'status', text: `${where} · applied in RAM`,
+    detail: `${where}: verified against all three banks and DEV_INIT. ${ramOnlyNote}` } };
 }
 
 // Run a task's transition only if no disconnect happened since it started.
@@ -479,7 +515,8 @@ export function afterWriteBatch(
   const ram = applied ? ` ${ramOnlyNoteFor(family)}` : '';
   if (stoppedAt >= 0) {
     const rest = steps.length - stoppedAt - 1;
-    return { state: next, note: { tone: 'alert', text: `${label}: ${counts}; stopped: ${last?.text ?? steps[stoppedAt].label}${rest ? ` ${rest} key(s) were not attempted.` : ''}${ram}` } };
+    return { state: next, note: { tone: 'alert', text: `${label} did not complete at key ${stoppedAt + 1} of ${steps.length}: ${last?.text ?? steps[stoppedAt].label}`,
+      detail: `${label}: ${counts}; stopped: ${last?.detail ?? last?.text ?? steps[stoppedAt].label}${rest ? ` ${rest} key(s) were not attempted.` : ''}${ram}` } };
   }
   if (failure !== undefined) {
     const index = results.length;
@@ -487,12 +524,15 @@ export function afterWriteBatch(
       // That step threw before its frame was sent (a refusal, or the pre-read failed).
       const outcome = afterFailure(next, failure, steps[index].label, j2w68WriteTarget(steps[index].request).reads);
       const rest = steps.length - index - 1;
-      return { state: outcome.state, note: { tone: 'alert', text: `${label}: ${counts}; stopped before ${steps[index].label}: ${outcome.error}${rest ? ` ${rest} more key(s) were not attempted.` : ''}${ram}` } };
+      return { state: outcome.state, note: { tone: 'alert', text: `${label} did not complete: stopped before ${steps[index].label}: ${outcome.error}`,
+        detail: `${label}: ${counts}; stopped before ${steps[index].label}: ${outcome.error}${rest ? ` ${rest} more key(s) were not attempted.` : ''}${ram}` } };
     }
     const reads = steps[0] ? j2w68WriteTarget(steps[0].request).reads : [];
-    return { state: forget(next, reads), note: { tone: 'alert', text: `${label}: ${counts}; the session then failed (${message(failure)}); read the keyboard again.${ram}` } };
+    return { state: forget(next, reads), note: { tone: 'alert', text: `${label} did not complete: the session failed (${message(failure)}). Read the keyboard again.`,
+      detail: `${label}: ${counts}; the session then failed (${message(failure)}); read the keyboard again.${ram}` } };
   }
-  return { state: next, note: { tone: 'status', text: `${label}: ${counts}.${ram}` } };
+  return { state: next, note: { tone: 'status', text: `${label} · ${applied} of ${steps.length} key(s) applied, ${unchanged} already set`,
+    detail: `${label}: ${counts}.${ram}` } };
 }
 
 // A finished magnetic batch. A batch in which every record was skipped changed
@@ -578,16 +618,63 @@ export function afterDevReboot(state: LiveState, result: J2w68DevRebootResult, v
   const setting = rebootSettings[result.field];
   const label = rebootSettingLabel(result.field, value);
   if (result.outcome === 'unchanged') {
-    return { state, note: { tone: 'status', text: `${setting.name} is already ${setting.value(value)}; no settings frame was sent and the keyboard did not reboot.` } };
+    return { state, note: { tone: 'status', text: `${label} · already set, nothing sent`,
+      detail: `${setting.name} is already ${setting.value(value)}; no settings frame was sent and the keyboard did not reboot.` } };
   }
   if (result.outcome === 'applied') {
     const next = adoptScene(rebootedState(state), result.after!);
-    return { state: next, note: { tone: 'status', text: `${label}: the keyboard saved DEV_INIT and rebooted; after it reconnected, DEV_INIT read back exactly as sent (firmware ${result.after!.firmware}). Every other unsaved edit was discarded by the reboot; read the keyboard again before another write.` } };
+    return { state: next, note: { tone: 'status', text: `${label} · saved; keyboard rebooted, other unsaved edits discarded`,
+      detail: `${label}: the keyboard saved DEV_INIT and rebooted; after it reconnected, DEV_INIT read back exactly as sent (firmware ${result.after!.firmware}). Every other unsaved edit was discarded by the reboot; read the keyboard again before another write.` } };
   }
   if (result.disconnected) {
-    return { state: rebootedState(state), note: { tone: 'alert', text: `${label} was not confirmed. ${result.problems.join(' ')} The frame was sent once and the keyboard left the bus, so its unsaved RAM edits are gone. Nothing was retried; read the keyboard again.` } };
+    return { state: rebootedState(state), note: { tone: 'alert', text: `${label} was not confirmed: ${result.problems.join(' ')} Read the keyboard again.`,
+      detail: `${label} was not confirmed. ${result.problems.join(' ')} The frame was sent once and the keyboard left the bus, so its unsaved RAM edits are gone. Nothing was retried; read the keyboard again.` } };
   }
-  return { state: forget(state, ['dev']), note: { tone: 'alert', text: `${label} was not confirmed. ${result.problems.join(' ')} The frame was sent once; the keyboard may still reboot or may hold a changed DEV_INIT in RAM. Nothing was retried; read the keyboard again before another write.` } };
+  return { state: forget(state, ['dev']), note: { tone: 'alert', text: `${label} was not confirmed: ${result.problems.join(' ')} Read the keyboard again.`,
+    detail: `${label} was not confirmed. ${result.problems.join(' ')} The frame was sent once; the keyboard may still reboot or may hold a changed DEV_INIT in RAM. Nothing was retried; read the keyboard again before another write.` } };
+}
+
+// ---------------------------------------------------------------------------
+// Manual calibration (`08 30 01`, the key stream, `08 30 02`; the keyboard saves
+// page 0x18 and re-enumerates, which discards every unsaved RAM edit).
+
+export const calibrationInterruptedNote = 'Calibration may still be running on the keyboard; reconnect and finish or calibrate again.';
+// The UI Disconnect after the end frame, while the keyboard restarts.
+export const calibrationEndUnknownNote = 'Calibration: the end frame was sent, then Studio disconnected; the outcome is unknown. Read the keyboard again.';
+
+export function calibrationConfirmation(state: LiveState) {
+  const owner = state.snapshot ?? state.scene;
+  const own = owner && state.unsavedDevice && isSameLiveDevice(state.unsavedDevice, owner);
+  const lost = own ? state.unsaved.map(entry => `${unsavedFamilyLabels[entry.family]}: ${entry.changes.join('; ')}`) : [];
+  const unknown = own ? state.selfSavedUnknown.map(entry => entry.text) : [];
+  return { lost, unknown };
+}
+
+export const calibrationSentNote = 'Calibration sent; the keyboard restarted. Read the keyboard to verify.';
+
+// After the run Studio has no keyboard: the session is cleared as on a disconnect
+// (the restart discarded the RAM edits anyway), and the next Read keyboard, the
+// user's choice of device, is checked against the run (verifyJ2w68CalibrationRun).
+export function afterCalibration(state: LiveState, result: J2w68CalibrationResult): { state: LiveState; note: LiveNote } {
+  const keys = `${result.keys.length} of 68 keys pressed`;
+  const partial = result.keys.length < 68 ? ` With ${keys}, the read can show the page but cannot verify it.` : '';
+  if (result.outcome === 'sent-restarted') {
+    return { state: rebootedState(state), note: { tone: 'status', text: calibrationSentNote,
+      detail: `Calibration (${keys}): both frames were sent once and the keyboard left the bus, as when it saves page 0x18 and restarts. Studio does not reconnect by itself: no property of the returning keyboard identifies it, so Read keyboard (your choice of device) reads it and checks page 0x18 against this run's key minima. The restart discarded the unsaved RAM edits, unless the Fn press during calibration saved device settings and lighting first (an ordinary Fn release does; during calibration the captures show no SAVE_END, and whether it saves is not measured).${partial}` } };
+  }
+  const problems = result.problems.join(' ');
+  if (result.startFailed) {
+    // The start frame may be on the keyboard: nothing shown can be trusted until a fresh read.
+    // Cleared as on the UI Disconnect: the unsaved list stays (the keyboard did not restart).
+    return { state: sessionDisconnected(state), note: { tone: 'alert', text: `Calibration was not confirmed: ${problems}`,
+      detail: `Calibration was not confirmed. Sending the start frame (08 30 01) failed, so it may or may not have reached the keyboard. Nothing was retried and the end frame was not sent. Studio cleared the keyboard state it showed: read the keyboard first; if it is calibrating, Calibrate again and Finish.` } };
+  }
+  if (result.disconnected) {
+    return { state: rebootedState(state), note: { tone: 'alert', text: `Calibration was not confirmed: ${problems} Read the keyboard again.`,
+      detail: `Calibration (${keys}) was not confirmed. ${problems} Both frames were sent once and the keyboard left the bus, so its unsaved RAM edits are gone. Nothing was retried; Read keyboard checks page 0x18 against this run.${partial}` } };
+  }
+  return { state: forget(state, ['dev', 'cal']), note: { tone: 'alert', text: `Calibration was not confirmed: ${problems} ${calibrationInterruptedNote}`,
+    detail: `Calibration (${keys}) was not confirmed. ${problems} The end frame was sent once; the keyboard may still be calibrating. Nothing was retried.` } };
 }
 
 // ---------------------------------------------------------------------------
@@ -629,7 +716,8 @@ export function afterRun(
   const stoppedAt = results.findIndex(entry => !isJ2w68RunStepConfirmed(entry));
   if (stoppedAt >= 0) {
     const rest = total - stoppedAt - 1;
-    return { state: next, note: { tone: 'alert', text: `${label}: ${counts}; stopped at step ${stoppedAt + 1} (${steps[stoppedAt].label}): ${(last as LiveNote | null)?.text ?? ''}${rest ? ` ${rest} step(s) were not attempted.` : ''} Nothing was retried or rolled back; read the keyboard again before planning again.${pending}` } };
+    return { state: next, note: { tone: 'alert', text: `${label} did not complete (${confirmed} of ${total} step(s) confirmed), stopped at step ${stoppedAt + 1}: ${(last as LiveNote | null)?.text ?? ''}`,
+      detail: `${label}: ${counts}; stopped at step ${stoppedAt + 1} (${steps[stoppedAt].label}): ${(last as LiveNote | null)?.detail ?? (last as LiveNote | null)?.text ?? ''}${rest ? ` ${rest} step(s) were not attempted.` : ''} Nothing was retried or rolled back; read the keyboard again before planning again.${pending}` } };
   }
   if (failure !== undefined) {
     const index = results.length;
@@ -639,10 +727,13 @@ export function afterRun(
       let outcome = afterFailure(next, failure, step.label, stepReads(step));
       if (!isPreSendFailure(failure) && step.kind === 'write') outcome = { ...outcome, state: forgetMacroSteps(outcome.state, step.request, state.unsavedDevice ?? {}) };
       const rest = total - index - 1;
-      return { state: outcome.state, note: { tone: 'alert', text: `${label}: ${counts}; stopped before step ${index + 1} (${step.label}): ${outcome.error}${rest ? ` ${rest} more step(s) were not attempted.` : ''}${pending}` } };
+      return { state: outcome.state, note: { tone: 'alert', text: `${label} did not complete (${confirmed} of ${total} step(s) confirmed), stopped before step ${index + 1} (${step.label}): ${outcome.error}`,
+        detail: `${label}: ${counts}; stopped before step ${index + 1} (${step.label}): ${outcome.error}${rest ? ` ${rest} more step(s) were not attempted.` : ''}${pending}` } };
     }
     const reads = [...new Set(steps.flatMap(stepReads))];
-    return { state: forget(next, reads), note: { tone: 'alert', text: `${label}: ${counts}; the session then failed (${message(failure)}); read the keyboard again.${pending}` } };
+    return { state: forget(next, reads), note: { tone: 'alert', text: `${label} did not complete (${confirmed} of ${total} step(s) confirmed), the session failed (${message(failure)}). Read the keyboard again.`,
+      detail: `${label}: ${counts}; the session then failed (${message(failure)}); read the keyboard again.${pending}` } };
   }
-  return { state: next, note: { tone: 'status', text: `${label}: ${counts}.${pending}` } };
+  return { state: next, note: { tone: 'status', text: `${label} · ${confirmed} of ${total} step(s) confirmed`,
+    detail: `${label}: ${counts}.${pending}` } };
 }

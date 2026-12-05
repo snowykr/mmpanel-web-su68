@@ -73,7 +73,8 @@ test('every requested mode from every measured state: zero frames when already t
         assert.equal(r.fake.log.writes.length, layer === 2 ? 1 : 2, label);
         assert.equal(markers(next.scene.images.p3), to, label);
         assert.equal(note.tone, 'status', label);
-        if (layer !== 2) assert.match(note.text, /^Programming layer 3 was selected and verified \(RAM only\)\. Counter-strafe .*: verified by complete readback/);
+        // afterWrite's "verified by complete readback" is now in its note's detail, which afterCounterStrafe does not pass on.
+        if (layer !== 2) assert.match(note.text, /^Programming layer 3 was selected and verified \(RAM only\)\. Counter-strafe .* · applied in RAM$/);
         assert.deepEqual(next.unsaved.map(e => e.family), layer === 2 ? ['p3'] : ['driver', 'p3'], label);
       }
     }

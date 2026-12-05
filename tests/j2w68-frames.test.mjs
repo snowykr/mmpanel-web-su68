@@ -172,7 +172,8 @@ test('DEV refuses dev_mode, trans_mode and the untransmitted byte, and validates
   const preimage = unhex(devOriginal);
   const variant = (offset, value) => { const image = Uint8Array.from(preimage); image[offset] = value; return image; };
   for (const offset of [0, 1, 13]) assert.throws(() => encodeJ2w68DevConfig(variant(offset, preimage[offset] ^ 1), preimage), RangeError);
-  assert.throws(() => encodeJ2w68DevConfig(variant(2, 3), preimage), RangeError, 'key_layer 3');
+  assert.equal(encodeJ2w68DevConfig(variant(2, 3), preimage).changed.join(), 'keyLayer', 'key_layer 3 is the Mac layer');
+  assert.throws(() => encodeJ2w68DevConfig(variant(2, 4), preimage), RangeError, 'key_layer 4');
   assert.throws(() => encodeJ2w68DevConfig(variant(11, 3), preimage), RangeError, 'mag_cfg_layer 3');
   assert.throws(() => encodeJ2w68DevConfig(variant(5, 2), preimage), RangeError, 'is_win_lock is a flag');
   assert.throws(() => encodeJ2w68DevConfig(preimage.subarray(0, 13), preimage), RangeError);
@@ -245,7 +246,9 @@ test('KEY encoders reject out-of-range addresses and fields instead of wrapping'
   assert.throws(() => encodeJ2w68MacroSteps({ ...macro, steps: [{ row: 3, col: 1, down: 1, interval: 1 }] }), RangeError);
 });
 
-test('no encoder exists for calibration, firmware, reset, lag test or apply-to-all, and the guard refuses them', () => {
+// The manual calibration start and end are the one exception, encoded without arguments in
+// tools/j2w68_calibration.ts (tests/calibration.test.mjs); the settings guard still refuses 08 30 and 08 33.
+test('no settings encoder exists for calibration, firmware, reset, lag test or apply-to-all, and the guard refuses them', () => {
   for (const name of Object.keys(frames)) {
     assert.doesNotMatch(name, /Factory|Iap|LagTest|MagCal|Calibrat|Model|ApplyToAll|AllSet|AllReset/, name);
   }

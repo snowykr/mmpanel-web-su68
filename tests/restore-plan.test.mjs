@@ -9,6 +9,8 @@ import { planDeviceRestore, planProfileApply, planStaleWordClean, staleWordRecor
 import { exportSnapshot } from '../demo/src/snapshotProfile.ts';
 import { decodeJ2w68BankBytes } from '../tools/decode_j2w68.ts';
 import { adoptScene, afterRun, emptyLiveState } from '../demo/src/liveState.ts';
+// A note's one-line text and its details, as the Studio notice shows both.
+const full = note => `${note.text} ${note.detail ?? ''}`;
 
 const unhex = text => Uint8Array.from(Buffer.from(text, 'hex'));
 const signal = () => AbortSignal.timeout(60_000);
@@ -281,7 +283,7 @@ test('simulated keyboard: backup, changes, restore with saves; the readback equa
   assert.equal(outcome.results.length, plan.steps.length);
   assert.deepEqual(progress, plan.steps.map((_, i) => i));
   const after = afterRun(state, plan, outcome, 'Restore');
-  assert.match(after.note.text, new RegExp(`${plan.steps.length} of ${plan.steps.length} step`));
+  assert.match(full(after.note), new RegExp(`${plan.steps.length} of ${plan.steps.length} step`));
   state = after.state;
   assert.deepEqual(state.unsaved, [], 'every changed table was saved in the run');
   const final = await readOwnedSu68Scene(hid, signal(), deviceBackupKeys, first, { firmware: true });
@@ -313,8 +315,8 @@ test('simulated keyboard: a run stops at the first unconfirmed step and reports 
   assert.equal(fake.log.writes.length, 2, 'nothing after the unconfirmed write, no save');
   const { state, note } = afterRun(adoptScene(emptyLiveState, scene), plan, outcome, 'Apply profile');
   assert.equal(note.tone, 'alert');
-  assert.match(note.text, /1 of 4 step\(s\) confirmed/);
-  assert.match(note.text, /2 step\(s\) were not attempted/);
+  assert.match(full(note), /1 of 4 step\(s\) confirmed/);
+  assert.match(full(note), /2 step\(s\) were not attempted/);
   assert.equal(state.scene.images.m2, undefined, 'the unconfirmed write forgets the images it read');
   assert.equal(state.unsaved[0].family, 'm2');
 });
@@ -391,4 +393,65 @@ test('restore a remap over a macro record: remap, reset (clears the count and fl
   assert.deepEqual(kinds(plan), ['key-remap', 'key-reset', 'key-remap']);
   assert.deepEqual(plan.notRestored.filter(entry => !/token/.test(entry.item)), []);
   assert.equal(plan.steps[0].request.desRow, 3);
+});
+
+test('restore and the Mac layer (key_layer 3): its selection is restored last with DEV_INIT; its keys are not in the backup', () => {
+  const label = step => step.label.replace(/ \((KEY frames|08 f2).*$/, '');
+  // A backup taken on the Mac layer, restored onto a keyboard on layer 1.
+  const macShown = shownFrom(pages());
+  macShown.images.dev[2] = 3;
+  macShown.images.p2[record(1, 1)] = 3; macShown.images.p2[record(1, 1) + 4] = 3;
+  const fromMac = planDeviceRestore(backupOf(macShown), shownFrom(pages()), { saves: ['p2', 'driver'] });
+  assert.equal(fromMac.refused, null);
+  assert.deepEqual(fromMac.steps.map(label), [
+    'Select Programming layer 2',
+    'Layer 2 Q (row 1, column 1): FN layer 3',
+    'Save Programming layer 2',
+    'DEV_INIT keyLayer: 1 → 3',
+    'Save device settings and lighting',
+  ], 'the Programming layers first, then the Mac layer selected as in the backup');
+  assert.deepEqual(fromMac.steps.at(-2).request, { kind: 'dev', field: 'keyLayer', value: 3 });
+  // A layer-1 backup planned for a keyboard on the Mac layer: the planner leaves the Mac layer
+  // first, but Studio refuses every plan with KEY steps or a layer selection while the Mac layer
+  // is active (DeviceStudio, tests/studio-shell.browser.mjs), so this plan is never sent.
+  const backupShown = shownFrom(pages());
+  backupShown.images.p2[record(1, 1)] = 3; backupShown.images.p2[record(1, 1) + 4] = 3;
+  const onMac = shownFrom(pages());
+  onMac.images.dev[2] = 3;
+  const toMac = planDeviceRestore(backupOf(backupShown), onMac, { saves: ['p2', 'driver'] });
+  assert.deepEqual(toMac.steps.map(label), [
+    'Select Programming layer 2',
+    'Layer 2 Q (row 1, column 1): FN layer 3',
+    'Save Programming layer 2',
+    'Select Programming layer 1',
+    'Save device settings and lighting',
+  ]);
+});
+
+test('the key calibration is archived as read-only data, never restored; older files without it stay valid', () => {
+  const shown = shownFrom(pages());
+  const cal = Uint8Array.from({ length: 450 }, (_, i) => i % 7);
+  const withCal = { ...shown, images: { ...shown.images, cal } };
+  const file = JSON.parse(JSON.stringify(buildDeviceBackup({
+    images: withCal.images, bankTokens: shown.bankTokens, firmware: '1.5.7', macroSteps: [{}, {}, {}], createdAt: new Date('2026-12-06T00:00:00Z'),
+  })));
+  assert.equal(file.calibration, Buffer.from(cal).toString('hex'));
+  assert.equal(Object.keys(file.images).includes('cal'), false, 'not one of the restorable images');
+  const backup = readDeviceBackup(file);
+  assert.deepEqual(backup.calibration, cal);
+
+  // The planner lists it and sends nothing for it, whatever the keyboard holds.
+  const same = planDeviceRestore(backup, withCal);
+  assert.equal(same.steps.length, 0);
+  assert.deepEqual(same.notRestored, [{ family: 'cal', item: 'Key calibration (page 0x18)',
+    reason: 'calibration is written only by calibrating; the backup keeps it as read-only data (the keyboard holds the same calibration)' }]);
+  const other = Uint8Array.from(cal); other[0] ^= 1;
+  assert.match(planDeviceRestore(backup, { ...shown, images: { ...shown.images, cal: other } }).notRestored[0].reason, /calibration differs from the backup\)$/);
+  assert.match(planDeviceRestore(backup, shown).notRestored[0].reason, /calibration was not read\)$/);
+
+  // An older file (no field) is valid and lists nothing; a damaged field is refused.
+  const { calibration: _gone, ...older } = file;
+  assert.equal(readDeviceBackup(older).calibration, undefined);
+  assert.deepEqual(planDeviceRestore(readDeviceBackup(older), withCal).notRestored, []);
+  assert.throws(() => readDeviceBackup({ ...file, calibration: 'abcd' }), /not a complete 450-byte page 0x18/);
 });
