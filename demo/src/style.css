@@ -358,3 +358,7 @@ progress { width: 100%; }
 .board-calibration .key-cell.cal-done .key-value { color: #8fe0b0; }
 
 .tab-panel { display: contents; }
+/* A tabpanel is focusable (tabIndex 0), which needs a box: a single-column grid inheriting the
+   parent's gap lays out exactly like display: contents in every panel's (single-column grid) parent. */
+.tab-panel[role="tabpanel"] { display: grid; gap: inherit; min-width: 0; }
+.tab-panel[role="tabpanel"]:empty { display: none; }

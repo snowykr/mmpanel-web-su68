@@ -88,7 +88,8 @@ export function Tabs<T extends string | number>({ id, label, value, options, onC
 export function TabPanel({ tabs, value, children }: { tabs: string; value: string | number | null; children: ReactNode }) {
   return value === null
     ? <div className="tab-panel">{children}</div>
-    : <div className="tab-panel" role="tabpanel" id={tabPanelId(tabs)} aria-labelledby={tabElementId(tabs, value)}>{children}</div>;
+    // tabIndex 0 (WAI-ARIA tabs pattern): Tab from the selected tab reaches the panel even when it holds nothing focusable.
+    : <div className="tab-panel" role="tabpanel" tabIndex={0} id={tabPanelId(tabs)} aria-labelledby={tabElementId(tabs, value)}>{children}</div>;
 }
 
 // An on/off control that sends its write on click (the caller owns the guard).

@@ -663,6 +663,12 @@ export function afterCalibration(state: LiveState, result: J2w68CalibrationResul
       detail: `Calibration (${keys}): both frames were sent once and the keyboard left the bus, as when it saves page 0x18 and restarts. Studio does not reconnect by itself: no property of the returning keyboard identifies it, so Read keyboard (your choice of device) reads it and checks page 0x18 against this run's key minima. The restart discarded the unsaved RAM edits, unless the Fn press during calibration saved device settings and lighting first (an ordinary Fn release does; during calibration the captures show no SAVE_END, and whether it saves is not measured).${partial}` } };
   }
   const problems = result.problems.join(' ');
+  if (result.startFailed) {
+    // The start frame may be on the keyboard: nothing shown can be trusted until a fresh read.
+    // Cleared as on the UI Disconnect: the unsaved list stays (the keyboard did not restart).
+    return { state: sessionDisconnected(state), note: { tone: 'alert', text: `Calibration was not confirmed: ${problems}`,
+      detail: `Calibration was not confirmed. Sending the start frame (08 30 01) failed, so it may or may not have reached the keyboard. Nothing was retried and the end frame was not sent. Studio cleared the keyboard state it showed: read the keyboard first; if it is calibrating, Calibrate again and Finish.` } };
+  }
   if (result.disconnected) {
     return { state: rebootedState(state), note: { tone: 'alert', text: `Calibration was not confirmed: ${problems} Read the keyboard again.`,
       detail: `Calibration (${keys}) was not confirmed. ${problems} Both frames were sent once and the keyboard left the bus, so its unsaved RAM edits are gone. Nothing was retried; Read keyboard checks page 0x18 against this run.${partial}` } };

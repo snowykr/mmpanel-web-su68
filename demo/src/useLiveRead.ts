@@ -414,8 +414,9 @@ export function useLiveRead() {
       result => {
         let note: LiveNote | undefined;
         setLive(state => { const next = afterCalibration(state, result); note = next.note; return next.state; });
-        if (result.disconnected) {
-          // Studio has no keyboard after the restart: clear the rest as the UI Disconnect does.
+        if (result.disconnected || result.startFailed) {
+          // Studio has no keyboard after the restart, or cannot trust what it showed after a failed
+          // start frame: clear the rest as the UI Disconnect does.
           setFirmware(null);
           setFullRead(null);
           setProgress(null);

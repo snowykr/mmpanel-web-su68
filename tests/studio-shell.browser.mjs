@@ -23,7 +23,8 @@ import { createFakeSu68 } from './fixtures/fake-su68-hid.mjs';
 //          fields tab skipped, every tab's aria-controls naming the tabpanel
 //          that is labelled by the selected tab; before any read, every tablist
 //          has exactly one selected tab and its tabpanel (no Layer tablist
-//          until a layer is known); no frame is sent.
+//          until a layer is known); a real Tab key from the selected Debug ›
+//          Capabilities tab focuses its tabpanel; no frame is sent.
 // keepBank: M1 is active; the user reads M2, edits a key there, then presses
 //          Read keyboard: the M2 tab, its snapshot and "Restore previous" stay.
 export async function verifyMacLayer(page, url) {
@@ -249,6 +250,11 @@ async function run(page, url, scenario) {
           await poll(`${label} tabs`, () => list(label));
           otherWiring.push(...wiring());
         }
+        // Debug › Capabilities: the selected tab is focused; a real Tab key (sent below) must reach its panel.
+        document.querySelector('button.debug-toggle[aria-pressed="false"]')?.click();
+        await nav('Debug');
+        await tab('Capabilities');
+        (await poll('Capabilities tab', () => document.querySelector('[role="tab"][aria-selected="true"][data-tab="capabilities"]'))).focus();
         return { scenario, preRead, keymapWiring, keymapSteps, lightingWiring, lightingSteps, rawHidden, panelText, otherWiring,
           writes: [...fake.log.writes], opened: fake.device.opened, viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
@@ -326,6 +332,18 @@ async function run(page, url, scenario) {
       return { scenario, notes, count, allSaved, alerts, writes: [...fake.log.writes], opened: fake.device.opened,
         viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
     }, scenario);
+    if (scenario === 'tabs') {
+      for (const type of ['keyDown', 'keyUp']) {
+        await page.cdp('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9, nativeVirtualKeyCode: 9 });
+      }
+      result.tabFromCapabilities = await page.evaluate(() => {
+        const tab = document.querySelector('[role="tab"][data-tab="capabilities"]');
+        const focused = document.activeElement;
+        queueMicrotask(() => document.querySelector('button.debug-toggle[aria-pressed="true"]')?.click());
+        return { role: focused?.getAttribute('role'), labelled: focused?.getAttribute('aria-labelledby') === tab?.id,
+          controls: focused?.id === tab?.getAttribute('aria-controls') };
+      });
+    }
 
     assert.deepEqual(result.viewport, [1280, 720]);
     assert.ok(result.width <= 1280, `no horizontal scroll (${result.width})`);
@@ -363,6 +381,8 @@ async function run(page, url, scenario) {
       assert.deepEqual(result.lightingSteps, [['ArrowLeft', 'press', '-1,-1,-1,0'], ['ArrowRight', 'backlight', '0,-1,-1,-1']],
         'wraps over the hidden Raw fields tab');
       assert.ok(result.panelText.length > 0, 'the Backlight content is inside its tabpanel');
+      assert.deepEqual(result.tabFromCapabilities, { role: 'tabpanel', labelled: true, controls: true },
+        'Tab from the selected Capabilities tab reaches its panel');
       assert.deepEqual(result.writes, []);
     } else if (scenario === 'layout') {
       assert.equal(result.macShown, true);

@@ -88,8 +88,9 @@ export function Calibration({ busy, debug, scene, firmware, calibration, run, ch
               {running && calibration.phase === 'running' && <>
                 <p className="status" role="status">Press every key once, all the way down. {done.size} of {J2W68_CAL_KEYS.length} done.</p>
                 <div className="button-row">
-                  <button className="primary" type="button" disabled={done.size === 0} onClick={onFinish}>Finish calibration</button>
+                  <button className="primary" type="button" onClick={onFinish}>Finish calibration</button>
                 </div>
+                {done.size === 0 && <Hint>No key pressed yet. Finishing still saves and restarts; the result can't be verified.</Hint>}
                 {done.size > 0 && missing > 0 && <Hint>{missing} key{missing === 1 ? '' : 's'} not pressed yet. Finish now: the result can't be verified.</Hint>}
                 <Hint>Nothing else is sent while calibrating. Disconnect leaves the keyboard calibrating.</Hint>
               </>}

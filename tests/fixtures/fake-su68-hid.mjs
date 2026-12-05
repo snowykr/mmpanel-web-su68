@@ -7,7 +7,9 @@
 // omitReceipts drops every non-SAVE_END reply; hardwareTimings delays SAVE_END
 // by the measured amounts; saveEndDelayMs overrides that delay; receiptDelayMs
 // delays every other reply; sendDelayMs
-// (logical) → ms keeps sendReport pending. init.firmware sets DEV_INFO.
+// (logical) → ms keeps sendReport pending after the frame landed; sendRejects
+// (logical) → true rejects it before; openDelayMs keeps open() pending.
+// init.firmware sets DEV_INFO.
 //
 // Macros and the sequence pages 0x03/0x05/0x14 follow the 2026-11-22/23
 // captures (claude-f-macro, claude-j-macro2, claude-phys-stale, claude-w-limits*):
@@ -124,6 +126,10 @@ export function createFakeSu68(init = {}, options = {}) {
       async sendReport(reportId, data) {
         if (own !== device || !connected) throw gone();
         if (!own.opened || reportId !== 4 || data.length !== 20) throw new Error('Unexpected HID report');
+        // options.sendRejects(logical) makes a send reject without reaching the simulated firmware.
+        if (options.sendRejects?.(Uint8Array.from(data, (byte, i) => byte ^ txMask[i]))) {
+          throw new DOMException('Failed to write the report.', 'NotAllowedError');
+        }
         return handle(data);
       },
     });

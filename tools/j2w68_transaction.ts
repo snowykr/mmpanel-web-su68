@@ -1708,6 +1708,7 @@ export function runJ2w68FpsEnhanceOnOpenHidDevice(
 // inform whether that keyboard holds this run's calibration.
 
 export const J2W68_CAL_DISCONNECT_TIMEOUT_MS = 3000;
+export const j2w68CalibrationStartFailedProblem = 'The start frame may have reached the keyboard; the end frame was not sent. Read the keyboard before anything else; if it is calibrating, run Calibrate again and Finish.';
 
 export type J2w68CalibrationKey = NonNullable<ReturnType<typeof decodeJ2w68CalibrationInput>>;
 // What a later read is checked against: the page before the start and the streamed minima.
@@ -1737,6 +1738,7 @@ export type J2w68CalibrationResult = {
   // The firmware stored exactly this as the record's min (claude-mmpanel-calcancel-…).
   minima: (number | null)[];
   streamFrames: number;
+  startFailed: boolean; // sending the start frame rejected (it may still have reached the keyboard)
   ended: boolean; // the end frame was sent
   disconnected: boolean;
   // Reports other than the stream: counts and at most J2W68_CAL_SAMPLES samples (hex).
@@ -1761,7 +1763,7 @@ export async function runJ2w68CalibrationOnOpenHidDevice(
     assertBase(before, base.cal!, 'cal');
     const outcome: J2w68CalibrationResult = {
       outcome: 'unconfirmed', framesSent: 0, frames: [j2w68FrameLogical(start), j2w68FrameLogical(end)], before,
-      keys: [], minima: J2W68_CAL_KEYS.map(() => null), streamFrames: 0, ended: false, disconnected: false,
+      keys: [], minima: J2W68_CAL_KEYS.map(() => null), streamFrames: 0, startFailed: false, ended: false, disconnected: false,
       foreign: { statuses: 0, unrecognized: 0, dropped: 0, samples: [] }, problems: [],
     };
     await flushPending(channel, signal, trace);
@@ -1769,7 +1771,17 @@ export async function runJ2w68CalibrationOnOpenHidDevice(
     hooks.started?.();
     trace?.('tx', start.data);
     outcome.framesSent = 1;
-    await channel.send(start.reportId, start.data, signal);
+    try {
+      await channel.send(start.reportId, start.data, signal);
+    } catch (failure) {
+      // An abort (UI Disconnect, HID disconnect) is the caller's interruption path.
+      if (signal.aborted) throw failure;
+      // An attempted send that failed is ambiguous: the keyboard may be calibrating. Never retried;
+      // the caller clears the session so that the next step is a fresh read.
+      outcome.startFailed = true;
+      outcome.problems.push(j2w68CalibrationStartFailedProblem);
+      return outcome;
+    }
     const finished = new AbortController();
     void hooks.finish.then(() => finished.abort(new DOMException('Calibration finished', 'AbortError')));
     const seen = new Set<number>();

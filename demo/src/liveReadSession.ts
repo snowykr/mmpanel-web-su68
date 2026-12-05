@@ -689,8 +689,8 @@ type CalibrationSessionOptions = {
 // returns: the next Read keyboard is the user's choice of device. A disconnect
 // before the end frame aborts the session (the keyboard may still be calibrating).
 // There is no deadline while keys are pressed: only `finish`, `signal` or a
-// disconnect end it. The ownership fence on the device is held until its open
-// has settled, and a device that opens after cancellation is closed again.
+// disconnect end it. The ownership fence on the device is held until its open,
+// every send and the owned close have settled, as for any other operation.
 export async function calibrateOwnedSu68(
   hid: LiveHid, signal: AbortSignal, base: J2w68Images, bound: object, options: CalibrationSessionOptions,
 ): Promise<J2w68CalibrationResult> {
@@ -710,15 +710,29 @@ export async function calibrateOwnedSu68(
     onLeft?.();
     if (!sent) beforeSend.abort(new DOMException('SU68 disconnected during calibration', 'NetworkError'));
   };
+  // Every native call (the open and each sendReport) is tracked: the abortable channel
+  // stops waiting for a send on an abort, but the browser may still be sending it.
+  const natives = new Set<Promise<void>>();
+  const track = <T,>(work: Promise<T>) => {
+    const settled = work.then(() => undefined, () => undefined);
+    natives.add(settled);
+    void settled.then(() => natives.delete(settled));
+    return work;
+  };
+  let owned = false;
+  const tracked: OpenDevice = {
+    get opened() { return device.opened; },
+    addEventListener: device.addEventListener.bind(device),
+    removeEventListener: device.removeEventListener.bind(device),
+    dispatchEvent: device.dispatchEvent.bind(device),
+    sendReport: (reportId, data) => track(device.sendReport(reportId, data)),
+  };
   ownedDevices.add(device);
   hid.addEventListener('disconnect', onDisconnect);
-  let opening: Promise<void> | null = null;
-  let openSettled = false;
+  let result: { ok: true; value: J2w68CalibrationResult } | { ok: false; error: unknown };
   try {
-    opening = device.open();
-    opening.then(() => { openSettled = true; }, () => { openSettled = true; });
-    await untilAborted(opening, session);
-    const result = await runJ2w68CalibrationOnOpenHidDevice(device, base, {
+    await untilAborted(track(device.open().then(() => { owned = true; })), session);
+    const value = await runJ2w68CalibrationOnOpenHidDevice(tracked, base, {
       finish,
       started: onStarted,
       key: onKey,
@@ -731,16 +745,34 @@ export async function calibrateOwnedSu68(
         wait.addEventListener('abort', onAbort, { once: true });
       }),
     }, { signal: session, trace, disconnectTimeoutMs });
-    bind(result.before, device);
-    return result;
-  } finally {
-    hid.removeEventListener('disconnect', onDisconnect);
-    const release = async () => {
-      if (!left && device.opened) await device.close().catch(() => undefined);
-      ownedDevices.delete(device);
-    };
-    // An open still pending (cancelled meanwhile) keeps the fence until it settles; then the device is closed.
-    if (opening && !openSettled) void opening.then(release, release);
-    else await release();
+    bind(value.before, device);
+    result = { ok: true, value };
+  } catch (error) {
+    result = { ok: false, error };
   }
+  hid.removeEventListener('disconnect', onDisconnect);
+  // The fence is held until every native call and the owned close have settled; a device
+  // opened after cancellation is closed again.
+  const pending = natives.size > 0;
+  const cleanup = (async () => {
+    const failures: unknown[] = [];
+    try {
+      while (natives.size) await Promise.all([...natives]);
+      if (owned && !left && device.opened) await device.close();
+    } catch (error) {
+      failures.push(error);
+    } finally {
+      ownedDevices.delete(device);
+    }
+    return failures as readonly unknown[];
+  })();
+  if (!result.ok) {
+    if (pending) throw new Su68CleanupPendingError(result.error, cleanup);
+    await cleanup;
+    throw result.error;
+  }
+  // An interruption after the end frame (UI Disconnect while waiting) must not wait for the browser.
+  if (pending && session.aborted) throw new Su68CleanupPendingError(session.reason, cleanup);
+  await cleanup;
+  return result.value;
 }

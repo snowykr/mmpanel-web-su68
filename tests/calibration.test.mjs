@@ -321,3 +321,48 @@ test('an abort while the initial open is pending keeps the ownership fence until
   const reread = await readOwnedSu68Scene(fake.hid, signal(), ['dev'], scene);
   assert.ok(reread.images.dev, 'the fence is released after the open settled');
 });
+
+test('a Disconnect while a calibration send is pending keeps the fence until the send and the close settle', async () => {
+  const fake = rig(uncalibrated(), { sendDelayMs: logical => logical[0] === 0x08 && logical[1] === 0x30 && logical[2] === 0x01 ? 300 : 0 });
+  const scene = await readOwnedSu68Scene(fake.hid, signal(), ['dev', 'cal']);
+  const controller = new AbortController();
+  let started = false;
+  const running = calibrateOwnedSu68(fake.hid, controller.signal, scene.images, scene, { finish: new Promise(() => {}), onStarted: () => { started = true; } });
+  await until(() => started);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  controller.abort(new Error('UI Disconnect'));
+  await assert.rejects(running, /still settling.*UI Disconnect/);
+  assert.equal(fake.device.opened, true, 'the send is still in flight');
+  await assert.rejects(readOwnedSu68Scene(fake.hid, signal(), ['dev'], scene), /still in flight/, 'no new operation may open the device');
+  await until(() => !fake.device.opened, 2000);
+  assert.deepEqual(fake.log.writes, [START], 'the start frame reached the keyboard after the abort; nothing else was sent');
+  assert.equal(fake.calibrating, true);
+  // Released after the send and the owned close: a new operation may open the device again.
+  await until(async () => {
+    try { await readOwnedSu68Scene(fake.hid, signal(), ['dev'], scene); return true; }
+    catch (error) { return !/still in flight/.test(String(error)); }
+  }, 2000);
+});
+
+test('a rejected start send is an ambiguous attempt: unconfirmed, never retried, the session cleared', async () => {
+  const fake = rig(uncalibrated(), { sendRejects: logical => logical[0] === 0x08 && logical[1] === 0x30 && logical[2] === 0x01 });
+  const init = createFakeSu68({ pages: { 0x01: bases.devInit, 0x11: bases.lightCfg, 0x06: bases.mb, 0x18: uncalibrated() } }, fast);
+  let state = adoptScene(emptyLiveState, await readOwnedSu68Scene(init.hid, signal(), ['dev', 'light', 'mb', 'cal']));
+  const request = { kind: 'light', field: 'buttomActived', value: 0 };
+  const written = await writeOwnedSu68(init.hid, signal(), request, state.scene.images.light, state.scene);
+  ({ state } = afterWrite(state, request, written, 'Back Light off', ['light', 'mb']));
+
+  const scene = await readOwnedSu68Scene(fake.hid, signal(), ['dev', 'cal']);
+  const result = await calibrateOwnedSu68(fake.hid, signal(), scene.images, scene, { finish: Promise.resolve(), ...timeouts });
+  assert.equal(result.outcome, 'unconfirmed');
+  assert.equal(result.startFailed, true);
+  assert.equal(result.ended, false);
+  assert.equal(result.framesSent, 1, 'attempted once');
+  assert.deepEqual(result.problems, ['The start frame may have reached the keyboard; the end frame was not sent. Read the keyboard before anything else; if it is calibrating, run Calibrate again and Finish.']);
+  assert.deepEqual(fake.log.writes, [], 'not retried, no end frame');
+  assert.equal(fake.device.opened, false, 'closed');
+  const after = afterCalibration(state, result);
+  assert.equal(after.note.text, `Calibration was not confirmed: ${result.problems[0]}`);
+  assert.equal(after.state.scene, null, 'the shown images are cleared: a fresh read is required');
+  assert.equal(after.state.unsaved.length, 1, 'cleared as on the UI Disconnect: the keyboard did not restart, the unsaved list stays');
+});
