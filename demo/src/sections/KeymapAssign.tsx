@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { su68Matrix } from '../su68Matrix';
 import {
   J2W68_COLUMNS, J2W68_MEDIA_COMMANDS, J2W68_MOUSE_ACTIONS, J2W68_RAPID_FIRE_DEFAULT_INTERVAL, J2W68_ROWS,
@@ -7,7 +7,7 @@ import {
 import { hasJ2w68MacroLeftovers, isJ2w68KeyRecordDefault, isJ2w68KeyRecordMacro, isJ2w68KeyRecordResettable } from '../../../tools/j2w68_expect';
 import { planStaleWordClean, staleWordRecords, type RestorePlan } from '../restorePlan';
 import { PlanView } from '../plan';
-import { Hint, NumberField, SelectField, Tabs, Workbench, hex, keyLabel, range, valid } from '../ui';
+import { Hint, NumberField, SelectField, TabPanel, Tabs, Workbench, hex, keyLabel, range, valid } from '../ui';
 import { activeLayerOf, keyEditsRefused, macLayerReason, programmingKeys, programmingSelectors, type WriteProps } from './types';
 import { KeymapBoard, assignmentText, matrixIndexOf, modeNames } from './keymapShared';
 
@@ -63,6 +63,8 @@ export function KeymapAssign({ busy, debug, scene, onWrite, onRunPlan, position,
   const [mouseAction, setMouseAction] = useState(0);
   const [rapidFire, setRapidFire] = useState(0);
   const [dksKind, setDksKind] = useState<'key' | 'mouse'>('key');
+  const typeTabs = useId();
+  const dksTabs = useId();
   const [dksButton, setDksButton] = useState<1 | 2 | 4>(1);
   const [dksToAll, setDksToAll] = useState(false);
   // Which target the board picks instead of the source key.
@@ -142,8 +144,9 @@ export function KeymapAssign({ busy, debug, scene, onWrite, onRunPlan, position,
           {' '}DKS type {record.dks.type} row {record.dks.keyRow} column {record.dks.keyCol} interval {record.dks.interval}; FN {record.layer.layerNum};
           {' '}media {record.media.index}/{record.media.data}{j2w68MediaLabel(record.media.index, record.media.data) ? ` (${j2w68MediaLabel(record.media.index, record.media.data)})` : ''}; macro steps {record.prog.step}; locked {record.locked}.
         </p>}
-        <Tabs label="Assignment type" size="small" value={type} onChange={value => { setType(value); setPicking(null); }} options={assignTypes} />
+        <Tabs id={typeTabs} label="Assignment type" size="small" value={type} onChange={value => { setType(value); setPicking(null); }} options={assignTypes} />
 
+        <TabPanel tabs={typeTabs} value={type}>
         {type === 'key' && <>
           <div className="field-grid">
             <TargetKey label="Target key" row={desRow} col={desCol} picking={picking === 'remap'} onPick={() => setPicking(value => value === 'remap' ? null : 'remap')} />
@@ -172,8 +175,9 @@ export function KeymapAssign({ busy, debug, scene, onWrite, onRunPlan, position,
         </>}
 
         {type === 'dks' && <>
-          <Tabs label="DKS target" size="small" value={dksKind} onChange={setDksKind}
+          <Tabs id={dksTabs} label="DKS target" size="small" value={dksKind} onChange={setDksKind}
             options={[{ id: 'key', label: 'Key' }, { id: 'mouse', label: 'Mouse button' }]} />
+          <TabPanel tabs={dksTabs} value={dksKind}>
           <div className="field-grid">
             {dksKind === 'key'
               ? <TargetKey label="DKS key" row={dksRow} col={dksCol} picking={picking === 'dks'} onPick={() => setPicking(value => value === 'dks' ? null : 'dks')} />
@@ -187,6 +191,7 @@ export function KeymapAssign({ busy, debug, scene, onWrite, onRunPlan, position,
           {dksKind === 'key' && <label className="check"><input type="checkbox" checked={dksToAll} disabled={blocked}
             onChange={() => setDksToAll(value => !value)} />{' '}
             Use this interval for every key on {layerName || 'the active layer'}</label>}
+          </TabPanel>
           <div className="button-row">
             <button className="primary" type="button" disabled={setBlocked || !valid(dksInterval, 1, 255)}
               onClick={() => key && onWrite(dksKind === 'key'
@@ -228,6 +233,7 @@ export function KeymapAssign({ busy, debug, scene, onWrite, onRunPlan, position,
         {type === 'macro' && <div className="button-row">
           <button className="primary" type="button" onClick={onOpenMacros}>Edit macro for {target}</button>
         </div>}
+        </TabPanel>
 
         <div className="key-actions" role="group" aria-label="Key actions">
           {locked

@@ -48,6 +48,17 @@
 // device object; `api.hid` is a navigator.hid stand-in (getDevices, connect and
 // disconnect events, no chooser).
 //
+// Manual calibration (claude-mmpanel-cal-20261205t1355z): `08 30 01` (no reply)
+// starts it; api.pressCalibrationKey(index) then streams `08 30 11` frames for
+// that key (index 0–67, the stock-labelled positions in row-major order);
+// `08 30 02` stores page 0x18 (min/max per pressed key, zero at the seven
+// unbound positions; an unpressed labelled key keeps its record, an assumption:
+// what the firmware stores for it is unknown), saves it and restarts like a
+// reboot (no DEV change). calibrationNoStore leaves page 0x18 unchanged.
+// `08 30 03`/`04` (cancel, reset) and `08 33` (MAG_MODEL) throw: never sent.
+// log.calibration records 'start', 'end' and the pressed indices. api.unplug() is a
+// cable unplug (disconnect, no return).
+//
 // The function is self-contained (no imports, no outer references) so browser
 // smoke tests can inject `createFakeSu68.toString()` into a page.
 export function createFakeSu68(init = {}, options = {}) {
@@ -71,7 +82,7 @@ export function createFakeSu68(init = {}, options = {}) {
   }
   const bankTokens = Array.from(init.bankTokens ?? [0x11111111, 0x22222222, 0x33333333]);
   const programmingSelectors = [0x02, 0x04, 0x13];
-  const log = { writes: [], requests: [], hands: 0, statuses: [], versionReads: 0, reboots: 0 };
+  const log = { writes: [], requests: [], hands: 0, statuses: [], versionReads: 0, reboots: 0, calibration: [] };
   const driverSaved = [0x01, 0x11, 0x06, 0x09, 0x07];
   const firmware = Array.from(init.firmware ?? [1, 5, 7]);
   let pending = [];
@@ -116,6 +127,12 @@ export function createFakeSu68(init = {}, options = {}) {
     requestDevice: async () => { throw new Error('Fake SU68: no chooser'); },
   });
   const announce = (type, target) => hid.dispatchEvent(Object.assign(new Event(type), { device: target }));
+  let calibrating = false;
+  const calPressed = new Map();
+  const calKeys = [];
+  for (let row = 0; row < 5; row++) for (let col = 0; col < 15; col++) {
+    if (!['2,12', '3,11', '4,3', '4,4', '4,6', '4,7', '4,8'].includes(`${row},${col}`)) calKeys.push(row * 15 + col);
+  }
 
   async function handle(data) {
       const logical = Uint8Array.from(data, (byte, i) => byte ^ txMask[i]);
@@ -553,6 +570,12 @@ export function createFakeSu68(init = {}, options = {}) {
       return [status([1, [0xc1, 0xc2, 0xc8][dev()[2]]], [8, 0xff], [12, 0xff], [14, 0xff])];
     }
     if (command === 0x11) { pages[0x11].set(logical.subarray(2, 20), 0); return []; }
+    if (command === 0x30 || command === 0x33) {
+      const bare = logical.subarray(3).every(byte => byte === 0);
+      if (command === 0x30 && logical[2] === 0x01 && bare) { calibrating = true; calPressed.clear(); log.calibration.push('start'); return []; }
+      if (command === 0x30 && logical[2] === 0x02 && bare) { calibrationEnd(); return []; }
+      throw new Error(`Fake SU68: ${toHex(logical.subarray(0, 4))} (calibration cancel/reset or MAG_MODEL) must never be sent`);
+    }
     if (command === 0x05) return mixButtom(logical);
     if (command === 0x0b && logical[2] === 0x00) return mixCircle(logical);
     if (command === 0x08 && logical[2] === 0x01) return mixTop(logical);
@@ -585,6 +608,37 @@ export function createFakeSu68(init = {}, options = {}) {
   // keyboard sends its own SAVE_END (byte-identical to any other in this session).
   const fnRelease = () => { sticky = true; save(...driverSaved); emit(saveEnd(true)); };
 
+  // A key pressed during calibration: a few stream frames with a falling reading.
+  function pressCalibrationKey(index, { frames = 3 } = {}) {
+    if (!calibrating) throw new Error('Fake SU68: no calibration is running');
+    const position = calKeys[index];
+    if (position === undefined) throw new Error('Fake SU68: calibration key index outside 0–67');
+    log.calibration.push(index);
+    const min = 1400 + index * 5;
+    const max = 2600 + index * 4;
+    calPressed.set(position, [min, max]);
+    for (let i = 0; i < frames; i++) {
+      const reading = max - Math.round(((max - min) * (i + 1)) / frames);
+      emit(Uint8Array.of(0x08, 0x30, 0x11, 0, 0, index, reading & 0xff, reading >> 8, max & 0xff, max >> 8));
+    }
+  }
+  function calibrationEnd() {
+    calibrating = false;
+    log.calibration.push('end');
+    log.reboots++;
+    if (!options.calibrationNoStore) {
+      const page = pages[0x18];
+      const view = new DataView(page.buffer, page.byteOffset, page.byteLength);
+      for (let position = 0; position < 75; position++) {
+        const pressed = calPressed.get(position);
+        if (!calKeys.includes(position)) page.fill(0, position * 6, position * 6 + 6);
+        else if (pressed) { view.setUint16(position * 6, 0, true); view.setUint16(position * 6 + 2, pressed[0], true); view.setUint16(position * 6 + 4, pressed[1], true); }
+      }
+      save(0x18);
+    }
+    restart();
+  }
+
   // FPS Enhance or pfm_mode: save DEV from the frame, leave the bus, reload every table as
   // last saved, then come back as a new device object.
   function reboot(logical) {
@@ -592,6 +646,9 @@ export function createFakeSu68(init = {}, options = {}) {
     const image = Uint8Array.from(saved[0x01]);
     image.set(logical.subarray(2, 15), 0);
     saved[0x01] = image;
+    restart();
+  }
+  function restart() {
     if (options.rebootNoDisconnect) return;
     setTimeout(() => {
       connected = false;
@@ -614,7 +671,11 @@ export function createFakeSu68(init = {}, options = {}) {
       }, options.rebootReconnectMs ?? 1690);
     }, options.rebootDisconnectMs ?? 181);
   }
-  const api = { pages, bankTokens, log, status, saveEnd, keyReceipt, meReceipt, steps, dirty, hid, saved, fnRelease, emit: frame => emit(bytesOf(frame)) };
+  const api = { pages, bankTokens, log, status, saveEnd, keyReceipt, meReceipt, steps, dirty, hid, saved, fnRelease, pressCalibrationKey,
+    emit: frame => emit(bytesOf(frame)) };
+  Object.defineProperty(api, 'calibrating', { get: () => calibrating, enumerable: true });
+  // A cable unplug: the device leaves the bus and does not come back.
+  api.unplug = () => { connected = false; device.opened = false; announce('disconnect', device); };
   Object.defineProperty(api, 'device', { get: () => device, enumerable: true });
   return api;
 }

@@ -2,13 +2,13 @@ import { startTransition, useEffect, useMemo, useRef, useState } from 'react';
 import {
   activateOwnedSu68MagneticBank, applyOwnedSu68Edit, applyOwnedSu68MagneticBatch, resetOwnedSu68MagneticRecord, readOwnedSu68Info,
   readOwnedSu68Layer1Macro, readOwnedSu68Page, readOwnedSu68PageCrcs, readOwnedSu68Scene, readOwnedSu68Session,
-  runOwnedSu68Steps, saveOwnedSu68, setOwnedSu68DevReboot, Su68BatchEditError, writeOwnedSu68, writeOwnedSu68Steps,
+  calibrateOwnedSu68, runOwnedSu68Steps, saveOwnedSu68, setOwnedSu68DevReboot, Su68BatchEditError, writeOwnedSu68, writeOwnedSu68Steps,
   type J2w68ImageKey, type J2w68SaveRequest, type J2w68WriteRequest, type LiveHid, type LiveScene, type MagneticRecord, type Su68BatchChange,
 } from './liveReadSession';
 import {
   adoptFullRead, adoptScene, adoptSnapshot, afterBatch, afterRun, saveReads, afterBatchFailure, afterFailure, afterDevReboot, afterMagneticEdit, afterSave, afterWrite, afterWriteBatch,
   disconnectedNote, driverRamOnlyNote, emptyLiveState, forgetMacroSteps, hidDisconnected, isPreSendFailure, knownMacroSteps, ramOnlyNote, saveBase, savedFamilyOf, sessionDisconnected,
-  rebootConfirmation, rebootSettingLabel, rebootedState, unsavedFamilyOf, writeBase, type InFlightTask, type LiveNote, type LiveState, type WriteBatchStep,
+  afterCalibration, calibrationConfirmation, calibrationEndUnknownNote, calibrationInterruptedNote, rebootConfirmation, rebootSettingLabel, rebootedState, unsavedFamilyOf, writeBase, type InFlightTask, type LiveNote, type LiveState, type WriteBatchStep,
 } from './liveState';
 import { lightPageSelector, readCounterStrakeMode, readProgrammingBindings } from '../../tools/encode_j2w68_remap';
 import { j2w68ComboPageSelector, readJ2w68ComboBaseline, readJ2w68DeviceConfig, readJ2w68MacroDescriptor } from '../../tools/decode_j2w68';
@@ -61,6 +61,13 @@ export function useLiveRead() {
   const [error, setError] = useState<string | null>(null);
   const [live, setLiveState] = useState<LiveState>(emptyLiveState);
   const [bank, setBank] = useState<J2w68Bank>(1);
+  // Manual calibration in progress: 'running' between the start and end frames
+  // (the keys seen so far), 'finishing' after the end frame until the outcome.
+  const [calibration, setCalibration] = useState<{ phase: 'running' | 'finishing'; done: readonly number[] } | null>(null);
+  const calibratingRef = useRef(false);
+  // After the end frame, until the outcome (the keyboard restarts meanwhile).
+  const finishingRef = useRef(false);
+  const calibrationFinish = useRef<(() => void) | null>(null);
   // The Key travel bank tab, read when a full read finishes.
   const bankRef = useRef(bank);
   bankRef.current = bank;
@@ -116,12 +123,15 @@ export function useLiveRead() {
         // Like a restart, without dropping the reboot task that caused it.
         expectingReboot.current = null;
         setLive(rebootedState);
-        setWriteNote({ tone: 'status', text: `${rebooting}: the keyboard left the bus as expected and is rebooting; waiting up to 10 s for it to return…` });
+        setWriteNote({ tone: 'status', text: `${rebooting}: the keyboard left the bus as expected and is restarting; waiting up to ${rebooting === 'Calibration' ? 15 : 10} s for it to return…` });
         return;
       }
       const before = liveRef.current;
       setLive(state => hidDisconnected(state, event));
-      if (liveRef.current !== before) setWriteNote({ tone: 'alert', text: disconnectedNote });
+      if (liveRef.current !== before) {
+        // Calibration started and not ended: the keyboard may still be calibrating.
+        setWriteNote({ tone: 'alert', text: calibratingRef.current ? calibrationInterruptedNote : disconnectedNote });
+      }
     };
     hid.addEventListener('disconnect', onDisconnect);
     return () => hid.removeEventListener('disconnect', onDisconnect);
@@ -165,6 +175,8 @@ export function useLiveRead() {
 
   function disconnect() {
     const flight = active.current ? inFlight.current : null;
+    const wasCalibrating = calibratingRef.current;
+    const wasFinishing = finishingRef.current && active.current !== null;
     active.current?.abort(new DOMException('Session disconnected', 'AbortError'));
     active.current = null;
     inFlight.current = null;
@@ -175,7 +187,8 @@ export function useLiveRead() {
     setProgress(null);
     setPageCrcs(null);
     setPage(null);
-    setWriteNote(null);
+    setWriteNote(wasCalibrating ? { tone: 'alert', text: calibrationInterruptedNote }
+      : wasFinishing ? { tone: 'alert', text: calibrationEndUnknownNote } : null);
     traceBuffer.current!.clear();
     setTrace([]);
     setError(null);
@@ -197,7 +210,7 @@ export function useLiveRead() {
 
   // Every image a backup or a restore needs, with DEV_INFO first.
   function readAll() {
-    return task((hid, signal) => readOwnedSu68Scene(hid, signal, deviceBackupKeys, bound(), { trace: record, firmware: true }),
+    return task((hid, signal) => readOwnedSu68Scene(hid, signal, [...deviceBackupKeys, 'cal'], bound(), { trace: record, firmware: true }),
       scene => {
         // Every section's images, plus the Key travel snapshot of the viewed bank
         // (the active bank on the first read; the tab only moves then).
@@ -346,6 +359,53 @@ export function useLiveRead() {
       { families: ['driver'], label, owner },
     );
   }
+
+  // Manual calibration: `08 30 01`, the key stream, then `08 30 02` when the user
+  // finishes; the keyboard saves page 0x18 and re-enumerates. The caller has shown
+  // calibrationConfirmation() and the user confirmed it. While it runs the task
+  // is active, so no other read or write can start.
+  function startCalibration() {
+    const owner = bound();
+    const dev = liveRef.current.scene?.images.dev;
+    const cal = liveRef.current.scene?.images.cal;
+    if (!owner || !dev || !cal) { setError('Read the keyboard before calibrating. No frame was sent.'); return; }
+    setWriteNote(null);
+    const done = new Set<number>();
+    let started = false;
+    const finish = new Promise<void>(resolve => { calibrationFinish.current = resolve; });
+    return task(
+      (hid, signal) => calibrateOwnedSu68(hid, signal, { dev, cal }, owner, {
+        trace: record, finish,
+        onStarted: () => { started = true; calibratingRef.current = true; setCalibration({ phase: 'running', done: [] }); },
+        // Only a new key index re-renders (a run streams about 2,000 frames).
+        onKey: key => {
+          if (done.has(key.index)) return;
+          done.add(key.index);
+          if (mounted.current) setCalibration(current => current && { ...current, done: [...current.done, key.index] });
+        },
+        onSent: () => {
+          calibratingRef.current = false;
+          finishingRef.current = true;
+          expectingReboot.current = 'Calibration';
+          if (mounted.current) setCalibration(current => current && { ...current, phase: 'finishing' });
+        },
+      }).finally(() => {
+        expectingReboot.current = null;
+        calibratingRef.current = false;
+        finishingRef.current = false;
+        calibrationFinish.current = null;
+        if (mounted.current) setCalibration(null);
+      }),
+      result => {
+        let note: LiveNote | undefined;
+        setLive(state => { const next = afterCalibration(state, result); note = next.note; return next.state; });
+        setWriteNote(note ?? null);
+      },
+      failure => started ? `${message(failure)} ${calibrationInterruptedNote}` : undefined,
+      { families: [], label: 'Calibration', owner },
+    );
+  }
+  function finishCalibration() { calibrationFinish.current?.(); }
 
   // Counter-strafe: planned from the shown images before any I/O (liveCounterStrafe.ts).
   function writeCounterStrafe(mode: J2w68CounterStrafeMode) {
@@ -547,6 +607,8 @@ export function useLiveRead() {
     onRead: read, onActivateMagneticBank: activateMagneticBank, onReadInfo: readInfo, onReadPageCrcs: readPageCrcs,
     onReadPage: readPage, onReadLayer1Macro: () => readPage(0x02, true), onReadScene: readScene, onWrite: write,
     onSave: save, onWriteBatch: writeBatch, onSetRebootSetting: setRebootSetting, rebootConfirmation: (field: J2w68RebootDevField, value: 0 | 1) => rebootConfirmation(live, field, value), onWriteCounterStrafe: writeCounterStrafe, onDisconnect: disconnect, onApply, onResetMagnetic: resetMagnetic, onRestore, canRestore,
-    onApplyMagneticBatch: applyMagneticBatch };
+    onApplyMagneticBatch: applyMagneticBatch,
+    calibration, onStartCalibration: startCalibration, onFinishCalibration: finishCalibration,
+    calibrationConfirmation: () => calibrationConfirmation(live) };
 }
 

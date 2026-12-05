@@ -1,11 +1,11 @@
-import { useState, type CSSProperties, type ReactNode } from 'react';
+import { useId, useState, type CSSProperties, type ReactNode } from 'react';
 import { su68Matrix } from '../su68Matrix';
 import { Su68Board } from '../Su68Board';
 import type { J2w68WriteRequest } from '../liveReadSession';
 import {
   J2W68_ME_MODE, J2W68_MT_MODE, decodeJ2w68MixEnterHeader, decodeJ2w68MixEnterRecord, decodeJ2w68MixTopRecord,
 } from '../../../tools/j2w68_protocol';
-import { ColourInput, Hint, NumberField, SelectField, Tabs, Workbench, hex, rgbHex, valid } from '../ui';
+import { ColourInput, Hint, NumberField, SelectField, TabPanel, Tabs, Workbench, hex, rgbHex, valid } from '../ui';
 import type { WriteProps } from './types';
 import { LightNumber, LightSwitch } from './lightingShared';
 
@@ -122,6 +122,7 @@ export function PerKeyColours(props: WriteProps & { state: PerKeyState }) {
   const { busy, debug, scene, onWrite, state } = props;
   const { argb, setArgb, breath, setBreath, checked, mtAction, setMtAction, several, setSeveral } = state;
   const k = usePerKey(props, state);
+  const selectionTabs = useId();
   const { top, topMeasured, argbValid, breathValid, target, single } = k;
   const light = scene?.images.light;
   const mtActions: readonly AuxAction[] = debug ? ['mt-static', 'mt-breath', 'mt-off', 'mt-reset', 'mt-mode0', 'mt-gradient', 'mt-mode4']
@@ -149,9 +150,10 @@ export function PerKeyColours(props: WriteProps & { state: PerKeyState }) {
           {light && <LightNumber field="mtGradientSpeed" busy={busy} light={light} onWrite={onWrite} />}
         </div>
       </section>
-      <Workbench above={<Tabs label="Selection" size="small" value={several ? 'multi' : 'single'} onChange={value => setSeveral(value === 'multi')}
+      <Workbench above={<Tabs id={selectionTabs} label="Selection" size="small" value={several ? 'multi' : 'single'} onChange={value => setSeveral(value === 'multi')}
         options={[{ id: 'single', label: 'One key' }, { id: 'multi', label: 'Several keys' }]} />}
         board={<PerKeyBoard busy={busy} state={state} toggle={k.toggle} label="Per-key colour keys" colourOf={colourOf} textOf={offText} />}>
+      <TabPanel tabs={selectionTabs} value={several ? 'multi' : 'single'}>
       <section className="card inspector" aria-label="Per-key colour">
         <div className="card-head"><h3>{several ? `${checked.length} checked key(s)` : target}</h3>
           {!several && top && <span className="pill" role="status">{top.active === 1 ? 'On' : top.active === 0 ? 'Off' : `active ${top.active}`}, {mtModeText(top.mode)}</span>}</div>
@@ -185,6 +187,7 @@ export function PerKeyColours(props: WriteProps & { state: PerKeyState }) {
           </BatchBar>}
         </div>
       </section>
+      </TabPanel>
       </Workbench>
     </>
   );
@@ -194,6 +197,7 @@ export function PressEffects(props: WriteProps & { state: PerKeyState }) {
   const { busy, debug, scene, onWrite, state } = props;
   const { effect, setEffect, unify, setUnify, checked, several, setSeveral } = state;
   const k = usePerKey(props, state);
+  const selectionTabs = useId();
   const { row, col, me, enter, enterMeasured, effectValid, target, single } = k;
   const light = scene?.images.light;
   const header = me ? decodeJ2w68MixEnterHeader(me) : null;
@@ -219,9 +223,10 @@ export function PressEffects(props: WriteProps & { state: PerKeyState }) {
           {light && <LightNumber field="meSpreadSpeed" busy={busy} light={light} onWrite={onWrite} />}
         </div>
       </section>
-      <Workbench above={<Tabs label="Selection" size="small" value={several ? 'multi' : 'single'} onChange={value => setSeveral(value === 'multi')}
+      <Workbench above={<Tabs id={selectionTabs} label="Selection" size="small" value={several ? 'multi' : 'single'} onChange={value => setSeveral(value === 'multi')}
         options={[{ id: 'single', label: 'One key' }, { id: 'multi', label: 'Several keys' }]} />}
         board={<PerKeyBoard busy={busy} state={state} toggle={k.toggle} label="Press effect keys" colourOf={colourOf} textOf={effectText} />}>
+      <TabPanel tabs={selectionTabs} value={several ? 'multi' : 'single'}>
       <section className="card inspector" aria-label="Press effect">
         <div className="card-head"><h3>{several ? `${checked.length} checked key(s)` : target}</h3>
           {!several && enter && <span className="pill" role="status">{meModeText(enter.mode)}{enter.locked ? ', locked' : ''}</span>}</div>
@@ -247,6 +252,7 @@ export function PressEffects(props: WriteProps & { state: PerKeyState }) {
           </BatchBar>}
         </div>
       </section>
+      </TabPanel>
       </Workbench>
       <section className="card" aria-label="All keys effect">
         <div className="card-head"><h3>All keys effect</h3>

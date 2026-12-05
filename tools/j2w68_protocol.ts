@@ -40,7 +40,9 @@ export const J2W68_MASTER_CMD = {
   SAVE_END: 0xfe, // byte 1 of a device→host status frame
 } as const;
 
-// Never encoded by this repository. Guards reject these command bytes.
+// Refused by the settings guard (j2w68_frames.ts). Of these, only the manual
+// calibration start and end (`08 30 01`, `08 30 02`) are encoded, by the two
+// argument-less encoders of j2w68_calibration.ts; nothing else is.
 export const J2W68_FORBIDDEN_MASTER_CMD = {
   MAG_CAL: 0x30,
   MAG_MODEL: 0x33,

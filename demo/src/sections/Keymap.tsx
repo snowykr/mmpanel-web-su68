@@ -1,11 +1,12 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { readJ2w68CounterStrafe } from '../../../tools/j2w68_expect';
-import { Hint, RefreshButton, Tabs } from '../ui';
+import { Hint, RefreshButton, TabPanel, Tabs } from '../ui';
 import { activeLayerOf, keyEditsRefused, layerByte, macLayerReason, programmingKeys, type WriteProps } from './types';
 import { matrixIndexOf } from './keymapShared';
 import { KeymapAssign } from './KeymapAssign';
 import { KeymapMacros, type MacroDraft } from './KeymapMacros';
 import { KeymapCombos } from './KeymapCombos';
+import { KeymapLayout } from './KeymapLayout';
 
 type KeymapTab = 'assign' | 'macros' | 'combos' | 'strafe';
 type LayerTab = 0 | 1 | 2 | 'mac';
@@ -14,6 +15,8 @@ const indexT = Math.max(0, matrixIndexOf(1, 5));
 export function Keymap(props: WriteProps & { macroDraft: MacroDraft; setMacroDraft: (update: (draft: MacroDraft) => MacroDraft) => void }) {
   const { busy, scene, onReadScene, onWrite } = props;
   const [tab, setTab] = useState<KeymapTab>('assign');
+  const tabs = useId();
+  const layerTabsId = useId();
   // The source key (an index into the stock-labelled positions); T by default.
   const [position, setPosition] = useState(indexT);
   // The layer shown; null follows the active layer. Viewing never selects a layer.
@@ -31,12 +34,10 @@ export function Keymap(props: WriteProps & { macroDraft: MacroDraft; setMacroDra
   }));
   return (
     <div className="section-body">
-      {/* Reserved for a future Windows / Mac layout toggle (no behaviour yet). */}
-      <div className="slot-layout-toggle" data-slot="layout-toggle" />
       <div className="section-toolbar">
-        <Tabs label="Keymap" value={tab} onChange={setTab}
+        <Tabs id={tabs} label="Keymap" value={tab} onChange={setTab}
           options={[{ id: 'assign', label: 'Assign' }, { id: 'macros', label: 'Macros' }, { id: 'combos', label: 'Combos' }, { id: 'strafe', label: 'Counter-strafe' }]} />
-        {perLayer && <Tabs label="Layer" size="small" value={shownLayer} onChange={setViewLayer} options={layerTabs} />}
+        {perLayer && <Tabs id={layerTabsId} label="Layer" size="small" value={shownLayer} onChange={setViewLayer} options={layerTabs} />}
         {perLayer && typeof shownLayer === 'number' && dev && shownLayer !== active && (
           <button className="quiet" type="button" disabled={busy || !dev}
             onClick={() => onWrite({ kind: 'dev', field: 'keyLayer', value: shownLayer }, `Select Programming layer ${shownLayer + 1}`)}>
@@ -51,6 +52,11 @@ export function Keymap(props: WriteProps & { macroDraft: MacroDraft; setMacroDra
         {dev ? <RefreshButton label="Read layers" disabled={busy} onClick={() => onReadScene(['dev', 'p1', 'p2', 'p3'])} />
           : <button className="primary" type="button" disabled={busy} onClick={() => onReadScene(['dev', 'p1', 'p2', 'p3'])}>Read layers</button>}
       </div>
+      <TabPanel tabs={tabs} value={tab}>
+      <TabPanel tabs={layerTabsId} value={perLayer ? shownLayer : null}>
+      <div className="slot-layout-toggle" data-slot="layout-toggle">
+        {perLayer && typeof shownLayer === 'number' && dev && <KeymapLayout {...props} layer={shownLayer} />}
+      </div>
       {refused && <p className="notice-inline alert" role="status">{macLayerReason} {mac ? 'Use layer 1, 2 or 3 to edit keys.' : ''}</p>}
       {perLayer && shownLayer === 'mac'
         ? <p className="hint" role="status">Mac layer can't be read yet. It swaps Win and Alt.</p>
@@ -60,9 +66,11 @@ export function Keymap(props: WriteProps & { macroDraft: MacroDraft; setMacroDra
             {tab === 'assign' && <KeymapAssign {...props} page={page} position={position} setPosition={setPosition} onOpenMacros={() => setTab('macros')} />}
             {tab === 'macros' && <KeymapMacros {...props} page={page} position={position} setPosition={setPosition} draft={props.macroDraft} setDraft={props.setMacroDraft} />}
           </>}
+      </TabPanel>
       {perLayer && !dev && <Hint>Read the keyboard to see the layers.</Hint>}
       {tab === 'combos' && <KeymapCombos {...props} />}
       {tab === 'strafe' && <CounterStrafe {...props} />}
+      </TabPanel>
     </div>
   );
 }

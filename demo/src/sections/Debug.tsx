@@ -1,11 +1,11 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { lightEffects } from '../../../tools/encode_j2w68_remap';
 import { j2w68ComboPageSelector } from '../../../tools/decode_j2w68';
 import { J2W68_KEY_MODE, decodeJ2w68ProgrammingPage } from '../../../tools/j2w68_protocol';
 import type { J2w68ImageKey, LiveScene } from '../liveReadSession';
 import type { LivePageSummary } from '../useLiveRead';
 import { exportSnapshot, type BankSnapshot } from '../snapshotProfile';
-import { Tabs, downloadJson, keyLabel } from '../ui';
+import { TabPanel, Tabs, downloadJson, keyLabel } from '../ui';
 import { programmingKeys } from './types';
 import { positionId } from './KeyTravel';
 
@@ -34,14 +34,16 @@ type DebugTab = 'reads' | 'transcript' | 'matrix' | 'macros' | 'capabilities';
 
 export function Debug(props: DebugProps) {
   const [tab, setTab] = useState<DebugTab>('reads');
+  const tabs = useId();
   return (
     <div className="section-body">
       <div className="section-toolbar">
-        <Tabs label="Debug" value={tab} onChange={setTab} options={[
+        <Tabs id={tabs} label="Debug" value={tab} onChange={setTab} options={[
           { id: 'reads', label: 'Page reads' }, { id: 'transcript', label: `Transcript (${props.trace.length})` },
           { id: 'matrix', label: 'Raw matrix' }, { id: 'macros', label: 'Macro descriptors' }, { id: 'capabilities', label: 'Capabilities' },
         ]} />
       </div>
+      <TabPanel tabs={tabs} value={tab}>
       {tab === 'reads' && <Reads {...props} />}
       {tab === 'transcript' && <section className="card" aria-label="Protocol transcript card">
         <div className="card-body">
@@ -57,6 +59,7 @@ export function Debug(props: DebugProps) {
         <div className="card-body"><MacroDescriptors scene={props.scene} /></div>
       </section>}
       {tab === 'capabilities' && <Capabilities />}
+      </TabPanel>
     </div>
   );
 }

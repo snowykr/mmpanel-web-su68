@@ -1,10 +1,10 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { su68Labels, su68Matrix } from '../su68Matrix';
 import { Su68Board } from '../Su68Board';
 import type { Su68BatchChange } from '../liveReadSession';
 import { su68BatchValueMax, type LiveBatchSummary } from '../useLiveRead';
 import type { BankSnapshot } from '../snapshotProfile';
-import { Hint, RefreshButton, Tabs, Workbench } from '../ui';
+import { Hint, RefreshButton, TabPanel, Tabs, Workbench } from '../ui';
 
 // Key travel (AP/RT): the magnetic records of one bank (M1, M2 or M3).
 
@@ -69,6 +69,8 @@ export function KeyTravel(props: KeyTravelProps) {
   const selected = props.selected ?? ownSelected;
   const setSelected = props.setSelected ?? setOwnSelected;
   const [mode, setMode] = useState<'single' | 'multi'>('single');
+  const bankTabs = useId();
+  const selectionTabs = useId();
   const writingBlocked = status === 'reading';
   const activeBank = snapshot?.activeMagneticLayer;
   const canActivate = snapshot?.configuration !== undefined;
@@ -79,9 +81,9 @@ export function KeyTravel(props: KeyTravelProps) {
   return (
     <div className="section-body">
       <div className="section-toolbar">
-        <Tabs label="Magnetic bank" value={bank} disabled={status === 'reading'} onChange={setBank}
+        <Tabs id={bankTabs} label="Magnetic bank" value={bank} disabled={status === 'reading'} onChange={setBank}
           options={([1, 2, 3] as const).map(value => ({ id: value, label: `M${value}`, marker: activeBank === value - 1 ? 'Active' : undefined }))} />
-        <Tabs label="Selection" size="small" value={mode} onChange={setMode}
+        <Tabs id={selectionTabs} label="Selection" size="small" value={mode} onChange={setMode}
           options={[{ id: 'single', label: 'One key' }, { id: 'multi', label: 'Several keys' }]} />
         {canActivate && magneticTargets.includes(bank) && <button className="quiet" type="button" disabled={writingBlocked}
           onClick={() => onActivateMagneticBank(bank)}>Activate M{bank}</button>}
@@ -90,14 +92,16 @@ export function KeyTravel(props: KeyTravelProps) {
           ? `Active bank: M${activeBank + 1}.` : ''}</span>
         {shown && <RefreshButton label={`Read M${bank}`} disabled={status === 'reading'} onClick={onRead} />}
       </div>
+      <TabPanel tabs={bankTabs} value={bank}>
       {!shown && <div className="empty-state" role="status">
         <span>M{bank} is not loaded.{snapshot ? ` Last read: M${snapshot.bank}.` : ''}</span>
         <button className="primary" type="button" disabled={status === 'reading'} onClick={onRead}>Read M{bank}</button>
       </div>}
-      {mode === 'single'
+      <TabPanel tabs={selectionTabs} value={mode}>{mode === 'single'
         ? <SingleKey {...props} snapshot={shown} selected={selected} setSelected={setSelected} />
-        : <MultiKey status={status} snapshot={shown} batch={batch} onApplyMagneticBatch={props.onApplyMagneticBatch} />}
+        : <MultiKey status={status} snapshot={shown} batch={batch} onApplyMagneticBatch={props.onApplyMagneticBatch} />}</TabPanel>
       {batch?.failure && <BatchReadback {...batch} />}
+      </TabPanel>
       {debug && <p className="hint">Values are raw protocol integers.</p>}
     </div>
   );

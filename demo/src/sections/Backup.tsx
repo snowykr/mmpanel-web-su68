@@ -12,7 +12,7 @@ import { Hint } from '../ui';
 
 export type ImportedBackup = { name: string; data: DeviceBackup };
 
-function downloadBackup(file: DeviceBackupFile) {
+export function downloadBackup(file: DeviceBackupFile) {
   const blob = new Blob([JSON.stringify(file, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');

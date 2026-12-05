@@ -9,7 +9,7 @@ import {
 } from './liveReadSession.ts';
 import {
   J2W68_DRIVER_SAVE_KEYS, J2w68FirmwareError, J2w68StaleError, isJ2w68RunStepConfirmed, j2w68BankKey, j2w68ProgrammingKey,
-  j2w68WriteTarget, type J2w68KnownMacroSteps, type J2w68DevRebootResult, type J2w68RunResult, type J2w68RunStep, type J2w68StepCheck,
+  j2w68WriteTarget, type J2w68KnownMacroSteps, type J2w68CalibrationResult, type J2w68DevRebootResult, type J2w68RunResult, type J2w68RunStep, type J2w68StepCheck,
 } from '../../tools/j2w68_transaction.ts';
 import {
   J2W68_DEV_CFG_FIELDS, J2W68_MB_LIGHTS, J2W68_MB_MODE, J2W68_MC_LIGHTS, decodeJ2w68MixButtom, decodeJ2w68MixCircle,
@@ -632,6 +632,39 @@ export function afterDevReboot(state: LiveState, result: J2w68DevRebootResult, v
   }
   return { state: forget(state, ['dev']), note: { tone: 'alert', text: `${label} was not confirmed: ${result.problems.join(' ')} Read the keyboard again.`,
     detail: `${label} was not confirmed. ${result.problems.join(' ')} The frame was sent once; the keyboard may still reboot or may hold a changed DEV_INIT in RAM. Nothing was retried; read the keyboard again before another write.` } };
+}
+
+// ---------------------------------------------------------------------------
+// Manual calibration (`08 30 01`, the key stream, `08 30 02`; the keyboard saves
+// page 0x18 and re-enumerates, which discards every unsaved RAM edit).
+
+export const calibrationInterruptedNote = 'Calibration may still be running on the keyboard; reconnect and finish or calibrate again.';
+// The UI Disconnect after the end frame, while the keyboard restarts.
+export const calibrationEndUnknownNote = 'Calibration: the end frame was sent, then Studio disconnected; the outcome is unknown. Read the keyboard again.';
+
+export function calibrationConfirmation(state: LiveState) {
+  const owner = state.snapshot ?? state.scene;
+  const own = owner && state.unsavedDevice && isSameLiveDevice(state.unsavedDevice, owner);
+  const lost = own ? state.unsaved.map(entry => `${unsavedFamilyLabels[entry.family]}: ${entry.changes.join('; ')}`) : [];
+  const unknown = own ? state.selfSavedUnknown.map(entry => entry.text) : [];
+  return { lost, unknown };
+}
+
+export function afterCalibration(state: LiveState, result: J2w68CalibrationResult): { state: LiveState; note: LiveNote } {
+  const keys = `${result.keys.length} of 68 keys pressed`;
+  if (result.outcome === 'applied') {
+    return { state: adoptScene(rebootedState(state), result.after!), note: { tone: 'status',
+      text: 'Calibration · saved; keyboard restarted, unsaved edits discarded',
+      detail: `Calibration (${keys}): the keyboard saved page 0x18 and re-enumerated; after it reconnected (firmware ${result.after!.firmware}) every labelled key held a new calibration record and the unbound positions were zero. The restart discarded the unsaved RAM edits, unless the Fn press during calibration saved device settings and lighting first (an ordinary Fn release does; during calibration the captures show no SAVE_END, and whether it saves is not measured). Read the keyboard again to see what was kept.` } };
+  }
+  const problems = result.problems.join(' ');
+  if (result.disconnected) {
+    const next = result.after && result.reconnected ? adoptScene(rebootedState(state), result.after) : rebootedState(state);
+    return { state: next, note: { tone: 'alert', text: `Calibration was not confirmed: ${problems} Read the keyboard again.`,
+      detail: `Calibration (${keys}) was not confirmed. ${problems} Both frames were sent once and the keyboard left the bus, so its unsaved RAM edits are gone. Nothing was retried; calibrate again if needed.` } };
+  }
+  return { state: forget(state, ['dev', 'cal']), note: { tone: 'alert', text: `Calibration was not confirmed: ${problems} ${calibrationInterruptedNote}`,
+    detail: `Calibration (${keys}) was not confirmed. ${problems} The end frame was sent once; the keyboard may still be calibrating. Nothing was retried.` } };
 }
 
 // ---------------------------------------------------------------------------

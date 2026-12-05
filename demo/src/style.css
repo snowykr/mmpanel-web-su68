@@ -341,3 +341,20 @@ progress { width: 100%; }
 .toggle-row .hint { flex: 1; min-width: 0; }
 .workbench .tabs-small button { padding: .26rem .5rem; }
 .key-cell .key-value { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Windows / Mac layout toggle (Keymap) */
+.layout-toggle { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2) var(--space-3); padding: .35rem 0; }
+.layout-label { font-size: .8rem; color: var(--muted, #9aa3b5); text-transform: uppercase; letter-spacing: .04em; }
+.segmented { display: inline-flex; border: 1px solid var(--line); border-radius: .5rem; overflow: hidden; }
+.segmented button { border: 0; border-radius: 0; padding: .28rem .8rem; background: transparent; font-size: .85rem; }
+.segmented button + button { border-left: 1px solid var(--line); }
+.segmented button[aria-pressed="true"] { background: var(--accent-soft, #2a3150); color: #fff; font-weight: 600; }
+.pill.warn { color: #f2c17a; border-color: #6b5226; }
+.layout-toggle .hint { font-size: .8rem; }
+
+/* Calibration board */
+.board-calibration .key-cell { cursor: default; }
+.board-calibration .key-cell.cal-done { background: #1f3a2c; border-color: #3f8f62; color: #d7f5e3; }
+.board-calibration .key-cell.cal-done .key-value { color: #8fe0b0; }
+
+.tab-panel { display: contents; }

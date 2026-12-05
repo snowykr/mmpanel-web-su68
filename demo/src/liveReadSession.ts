@@ -2,8 +2,8 @@ import { readJ2w68Layer1MacroOnOpenHidDevice, readJ2w68M1OnOpenHidDevice, readJ2
 import { decodeJ2w68BankBytes, j2w68BankBytes, j2w68MagneticRecordBytes, j2w68PageCrcOpcodes } from '../../tools/decode_j2w68.ts';
 import type { J2w68Bank, J2w68Trace } from '../../tools/read_j2w68.ts';
 import {
-  J2W68_BANK_KEYS, j2w68BankKey, readJ2w68ImagesOnOpenHidDevice, runJ2w68DevRebootOnOpenHidDevice, runJ2w68MagBatchOnOpenHidDevice, runJ2w68SaveOnOpenHidDevice, runJ2w68StepsOnOpenHidDevice, runJ2w68WriteOnOpenHidDevice, runJ2w68WritesOnOpenHidDevice, type J2w68ImageKey, type J2w68Images, type J2w68MagFields,
-  type J2w68DevRebootResult, type J2w68FpsEnhanceResult, type J2w68RunResult, type J2w68RunStep, type J2w68SaveRequest, type J2w68SaveResult, type J2w68Scene, type J2w68WriteRequest, type J2w68WriteResult,
+  J2W68_BANK_KEYS, j2w68BankKey, readJ2w68ImagesOnOpenHidDevice, runJ2w68CalibrationOnOpenHidDevice, runJ2w68DevRebootOnOpenHidDevice, runJ2w68MagBatchOnOpenHidDevice, runJ2w68SaveOnOpenHidDevice, runJ2w68StepsOnOpenHidDevice, runJ2w68WriteOnOpenHidDevice, runJ2w68WritesOnOpenHidDevice, type J2w68ImageKey, type J2w68Images, type J2w68MagFields,
+  type J2w68CalibrationKey, type J2w68CalibrationResult, type J2w68DevRebootResult, type J2w68FpsEnhanceResult, type J2w68RunResult, type J2w68RunStep, type J2w68SaveRequest, type J2w68SaveResult, type J2w68Scene, type J2w68WriteRequest, type J2w68WriteResult,
 } from '../../tools/j2w68_transaction.ts';
 import type { J2w68RebootDevField } from '../../tools/j2w68_frames.ts';
 import { isSu68SettingsDevice, requestSu68Device, type HidChooser, type HidDeviceMetadata } from './hidIdentity.ts';
@@ -27,7 +27,7 @@ export type LiveScene = J2w68Scene;
 export type LivePage = Awaited<ReturnType<typeof readJ2w68PageOnOpenHidDevice>>;
 export type {
   J2w68WriteRequest, J2w68WriteResult, J2w68SaveRequest, J2w68SaveResult, J2w68ImageKey, J2w68Images, J2w68FpsEnhanceResult,
-  J2w68DevRebootResult, J2w68RebootDevField, J2w68RunStep, J2w68RunResult,
+  J2w68DevRebootResult, J2w68RebootDevField, J2w68RunStep, J2w68RunResult, J2w68CalibrationKey, J2w68CalibrationResult,
 };
 
 type OpenDevice = Parameters<typeof readJ2w68M1OnOpenHidDevice>[0];
@@ -647,6 +647,82 @@ export async function setOwnedSu68DevReboot(
         function finish(value: boolean) { clearTimeout(timer); wait.removeEventListener('abort', onAbort); onLeft = undefined; resolve(value); }
         function onAbort() { clearTimeout(timer); onLeft = undefined; reject(wait.reason); }
         onLeft = () => finish(true);
+        wait.addEventListener('abort', onAbort, { once: true });
+      }),
+      async reconnect(wait, timeoutMs) {
+        const next = await findReturningSu68(hid, device, wait, timeoutMs);
+        if (!next) return null;
+        if (ownedDevices.has(next) || next.opened) throw new Error('The returning SU68 interface is already in use.');
+        ownedDevices.add(next);
+        reopened = next;
+        await untilAborted(next.open(), wait);
+        return next;
+      },
+    }, { signal: session, trace, disconnectTimeoutMs, reconnectTimeoutMs });
+    bind(result.before, device);
+    if (result.after && result.reconnected) bind(result.after, result.reconnected as LiveHidDevice);
+    return result;
+  } finally {
+    hid.removeEventListener('disconnect', onDisconnect);
+    if (!left && device.opened) await device.close().catch(() => undefined);
+    ownedDevices.delete(device);
+    const next = reopened as LiveHidDevice | null;
+    if (next) {
+      if (next.opened) await next.close().catch(() => undefined);
+      ownedDevices.delete(next);
+    }
+  }
+}
+
+type CalibrationSessionOptions = {
+  trace?: J2w68Trace;
+  // Right before the start frame, every stream frame of a labelled key, right before the end frame.
+  onStarted?: () => void; onKey?: (key: J2w68CalibrationKey) => void; onSent?: () => void;
+  // Resolves when the user finishes; the end frame follows.
+  finish: Promise<void>;
+  disconnectTimeoutMs?: number; reconnectTimeoutMs?: number;
+};
+
+// Manual calibration on the bound keyboard (`08 30 01`, the key stream, `08 30 02`):
+// one open handle from the pre-read to the end frame, then the expected
+// re-enumeration as for FPS Enhance. A disconnect before the end frame aborts
+// the session (the keyboard may still be calibrating); after it, it is expected.
+// There is no deadline while keys are pressed: only `finish`, `signal` or a
+// disconnect end it.
+export async function calibrateOwnedSu68(
+  hid: LiveHid, signal: AbortSignal, base: J2w68Images, bound: object, options: CalibrationSessionOptions,
+): Promise<J2w68CalibrationResult> {
+  const { trace, onStarted, onKey, onSent, finish, disconnectTimeoutMs, reconnectTimeoutMs } = options;
+  signal.throwIfAborted();
+  const device = boundDevice(bound);
+  if (ownedDevices.has(device)) throw new Error('A SU68 session is still in flight on this device.');
+  if (device.opened) throw new Error('The SU68 interface is already open; close the other session first.');
+  const beforeSend = new AbortController();
+  const session = AbortSignal.any([signal, beforeSend.signal]);
+  let sent = false;
+  let left = false;
+  let onLeft: (() => void) | undefined;
+  const onDisconnect = (event: Event) => {
+    if ((event as Event & { device?: LiveHidDevice }).device !== device) return;
+    left = true;
+    onLeft?.();
+    if (!sent) beforeSend.abort(new DOMException('SU68 disconnected during calibration', 'NetworkError'));
+  };
+  let reopened: LiveHidDevice | null = null;
+  ownedDevices.add(device);
+  hid.addEventListener('disconnect', onDisconnect);
+  try {
+    await untilAborted(device.open(), session);
+    const result = await runJ2w68CalibrationOnOpenHidDevice(device, base, {
+      finish,
+      started: onStarted,
+      key: onKey,
+      sent() { sent = true; onSent?.(); },
+      waitForDisconnect: (wait, timeoutMs) => left ? Promise.resolve(true) : new Promise<boolean>((resolve, reject) => {
+        const timer = setTimeout(() => done(false), timeoutMs);
+        function done(value: boolean) { clearTimeout(timer); wait.removeEventListener('abort', onAbort); onLeft = undefined; resolve(value); }
+        function onAbort() { clearTimeout(timer); onLeft = undefined; reject(wait.reason); }
+        onLeft = () => done(true);
         wait.addEventListener('abort', onAbort, { once: true });
       }),
       async reconnect(wait, timeoutMs) {

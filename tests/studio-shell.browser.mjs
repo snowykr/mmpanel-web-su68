@@ -16,10 +16,22 @@ import { createFakeSu68 } from './fixtures/fake-su68-hid.mjs';
 //          Save M1 and the 08 f2 save in order and empties the unsaved list.
 // saveStop: the same, but Save M1 is not confirmed (a bank byte changes during
 //          the save): the queue stops there and the 08 f2 save is never sent.
+// layout: Keymap's Windows / Mac toggle on layer 1: Mac sends the two LWin/LAlt
+//          remaps, Windows the two single resets, each a verified KEY write.
+// tabs:    the shared Tabs control (WAI-ARIA tabs pattern): roving tabIndex,
+//          ArrowLeft/ArrowRight with wrap-around, Home and End, the hidden Raw
+//          fields tab skipped, every tab's aria-controls naming the tabpanel
+//          that is labelled by the selected tab; no frame is sent.
 // keepBank: M1 is active; the user reads M2, edits a key there, then presses
 //          Read keyboard: the M2 tab, its snapshot and "Restore previous" stay.
 export async function verifyMacLayer(page, url) {
   return run(page, url, 'mac');
+}
+export async function verifyLayoutToggle(page, url) {
+  return run(page, url, 'layout');
+}
+export async function verifyTabs(page, url) {
+  return run(page, url, 'tabs');
 }
 export async function verifyReadKeepsBank(page, url) {
   return run(page, url, 'keepBank');
@@ -98,6 +110,10 @@ async function run(page, url, scenario) {
         notes.push(await note("Mac layer active: edits can't be verified."));
         notes.push(await note("Mac layer can't be read yet"));
         const macActive = !!document.querySelector('[role="tab"][data-tab="mac"] .tab-marker');
+        await tab('Layer 1');
+        const layoutDisabled = [...document.querySelectorAll('.segmented button')].length === 2
+          && [...document.querySelectorAll('.segmented button')].every(el => el.disabled);
+        const layoutWhy = document.querySelector('.layout-toggle [role="status"]')?.textContent;
         await tab('Macros');
         const macroOffered = buttons('Set macro').some(el => !el.disabled);
         await tab('Counter-strafe');
@@ -158,10 +174,75 @@ async function run(page, url, scenario) {
         await idle();
         const layerAfter = await poll('Mac again', () => [...document.querySelectorAll('.status-item')]
           .find(el => el.textContent.startsWith('Layer') && el.textContent.includes('Mac'))?.textContent);
-        return { scenario, layer, layerAfter, refusedWrites, fpsConfirm, pfmConfirm, notes, macActive, macroOffered, strafeDisabled, layerSaveDisabled, backupNote, restoreRefusal,
+        return { scenario, layer, layerAfter, refusedWrites, fpsConfirm, pfmConfirm, layoutDisabled, layoutWhy, notes, macActive, macroOffered, strafeDisabled, layerSaveDisabled, backupNote, restoreRefusal,
           writes: [...fake.log.writes], opened: fake.device.opened, viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
 
+      if (scenario === 'tabs') {
+        const list = label => document.querySelector(`[role="tablist"][aria-label="${label}"]`);
+        const tabsOf = label => [...list(label).querySelectorAll('[role="tab"]')];
+        const selected = label => tabsOf(label).find(el => el.getAttribute('aria-selected') === 'true')?.dataset.tab;
+        const press = key => document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+        const step = async (label, key, expected) => {
+          press(key);
+          await poll(`${label} ${key} → ${expected}`, () => selected(label) === expected && document.activeElement?.dataset.tab === expected);
+          return [key, expected, tabsOf(label).map(el => el.tabIndex).join(',')];
+        };
+        // Every tablist on the page: labelled; every tab with an id and aria-controls naming a tabpanel labelled by the selected tab.
+        const wiring = () => [...document.querySelectorAll('[role="tablist"]')].map(tablist => {
+          const tabs = [...tablist.querySelectorAll('[role="tab"]')];
+          const chosen = tabs.find(el => el.getAttribute('aria-selected') === 'true');
+          const panel = chosen && document.getElementById(chosen.getAttribute('aria-controls'));
+          return { label: tablist.getAttribute('aria-label'), ids: tabs.every(el => el.id && el.getAttribute('aria-controls')),
+            roving: tabs.filter(el => el.tabIndex === 0).length === 1 && chosen?.tabIndex === 0,
+            panel: panel?.getAttribute('role') === 'tabpanel' && panel.getAttribute('aria-labelledby') === chosen.id };
+        });
+        await nav('Keymap');
+        await poll('Keymap tabs', () => list('Keymap'));
+        const keymapWiring = wiring();
+        tabsOf('Keymap')[0].focus();
+        const keymapSteps = [
+          await step('Keymap', 'ArrowRight', 'macros'),
+          await step('Keymap', 'ArrowLeft', 'assign'),
+          await step('Keymap', 'ArrowLeft', 'strafe'),
+          await step('Keymap', 'ArrowRight', 'assign'),
+          await step('Keymap', 'End', 'strafe'),
+          await step('Keymap', 'Home', 'assign'),
+        ];
+        await nav('Lighting');
+        await poll('Lighting tabs', () => list('Lighting zone'));
+        const lightingWiring = wiring();
+        const rawHidden = !tabsOf('Lighting zone').some(el => el.dataset.tab === 'raw');
+        tabsOf('Lighting zone')[0].focus();
+        const lightingSteps = [await step('Lighting zone', 'ArrowLeft', 'press'), await step('Lighting zone', 'ArrowRight', 'backlight')];
+        const panelText = document.querySelector('[role="tabpanel"][aria-labelledby$="-tab-backlight"]')?.textContent.slice(0, 40) ?? '';
+        const otherWiring = [];
+        for (const [section, label] of [['Key travel', 'Magnetic bank'], ['Profiles & backup', 'Profiles and backup']]) {
+          await nav(section);
+          await poll(`${label} tabs`, () => list(label));
+          otherWiring.push(...wiring());
+        }
+        return { scenario, keymapWiring, keymapSteps, lightingWiring, lightingSteps, rawHidden, panelText, otherWiring,
+          writes: [...fake.log.writes], opened: fake.device.opened, viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
+      }
+
+      if (scenario === 'layout') {
+        const segment = name => [...document.querySelectorAll('.segmented button')].find(el => el.textContent === name);
+        await nav('Keymap');
+        await poll('Windows shown', () => segment('Windows')?.getAttribute('aria-pressed') === 'true');
+        segment('Mac').click();
+        notes.push(await note('Layer 1: Mac layout'));
+        await idle();
+        const macShown = await poll('Mac shown', () => segment('Mac')?.getAttribute('aria-pressed') === 'true');
+        const tags = [...document.querySelectorAll('button[aria-label^="WIN, row 4"], button[aria-label^="ALT, row 4, column 2"]')].map(el => el.textContent);
+        const pending = unsaved();
+        segment('Windows').click();
+        notes.push(await note('Layer 1: Windows layout'));
+        await idle();
+        const windowsShown = await poll('Windows shown', () => segment('Windows')?.getAttribute('aria-pressed') === 'true');
+        return { scenario, notes, macShown, windowsShown, tags, pending, writes: [...fake.log.writes], opened: fake.device.opened,
+          viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
+      }
       const editor = () => document.querySelector('section[aria-label="Key editor"]');
       const setField = async (label, value) => {
         const field = await poll(label, () => [...editor().querySelectorAll('label')]
@@ -234,8 +315,36 @@ async function run(page, url, scenario) {
       assert.match(result.fpsConfirm, /The Mac layer stays selected after the reboot\./);
       assert.match(result.pfmConfirm, /The Mac layer stays selected after the reboot\./);
       assert.match(result.layerAfter, /Mac/);
+      assert.equal(result.layoutDisabled, true, 'the Windows / Mac toggle is refused while the Mac layer is active');
+      assert.match(result.layoutWhy, /Mac layer active/);
       assert.deepEqual(result.writes.map(frame => [frame.slice(0, 4), frame.slice(8, 10)]), [['0802', '01'], ['0802', '03']],
         'Use layer 2 then Use Mac layer: two one-field DEV writes of key_layer');
+    } else if (scenario === 'tabs') {
+      assert.deepEqual(result.otherWiring.map(entry => entry.label), ['Magnetic bank', 'Selection', 'Profiles and backup']);
+      for (const entry of [...result.keymapWiring, ...result.lightingWiring, ...result.otherWiring]) {
+        assert.ok(entry.label, 'every tablist has an aria-label');
+        assert.deepEqual(entry, { label: entry.label, ids: true, roving: true, panel: true }, entry.label);
+      }
+      assert.deepEqual(result.keymapSteps, [
+        ['ArrowRight', 'macros', '-1,0,-1,-1'], ['ArrowLeft', 'assign', '0,-1,-1,-1'], ['ArrowLeft', 'strafe', '-1,-1,-1,0'],
+        ['ArrowRight', 'assign', '0,-1,-1,-1'], ['End', 'strafe', '-1,-1,-1,0'], ['Home', 'assign', '0,-1,-1,-1'],
+      ]);
+      assert.equal(result.rawHidden, true);
+      assert.deepEqual(result.lightingSteps, [['ArrowLeft', 'press', '-1,-1,-1,0'], ['ArrowRight', 'backlight', '0,-1,-1,-1']],
+        'wraps over the hidden Raw fields tab');
+      assert.ok(result.panelText.length > 0, 'the Backlight content is inside its tabpanel');
+      assert.deepEqual(result.writes, []);
+    } else if (scenario === 'layout') {
+      assert.equal(result.macShown, true);
+      assert.equal(result.windowsShown, true);
+      assert.deepEqual(result.tags, ['WIN→ ALT', 'ALT→ WIN']);
+      assert.match(result.pending, /Layer 1:/);
+      assert.deepEqual(result.writes, [
+        '0803010000000401000005020000000001000000', // LWin (4,1) → row 5, column 2 (LAlt cell)
+        '0803010000000402000005010000000001000000', // LAlt (4,2) → row 5, column 1 (LWin cell)
+        '0803020000000401000000000000000000000000', // single reset of LWin
+        '0803020000000402000000000000000000000000', // single reset of LAlt
+      ]);
     } else if (scenario === 'keepBank') {
       assert.equal(result.restoreBefore, true);
       assert.equal(result.selected, true, 'the M2 tab stays selected');

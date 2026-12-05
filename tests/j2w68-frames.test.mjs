@@ -246,7 +246,9 @@ test('KEY encoders reject out-of-range addresses and fields instead of wrapping'
   assert.throws(() => encodeJ2w68MacroSteps({ ...macro, steps: [{ row: 3, col: 1, down: 1, interval: 1 }] }), RangeError);
 });
 
-test('no encoder exists for calibration, firmware, reset, lag test or apply-to-all, and the guard refuses them', () => {
+// The manual calibration start and end are the one exception, encoded without arguments in
+// tools/j2w68_calibration.ts (tests/calibration.test.mjs); the settings guard still refuses 08 30 and 08 33.
+test('no settings encoder exists for calibration, firmware, reset, lag test or apply-to-all, and the guard refuses them', () => {
   for (const name of Object.keys(frames)) {
     assert.doesNotMatch(name, /Factory|Iap|LagTest|MagCal|Calibrat|Model|ApplyToAll|AllSet|AllReset/, name);
   }

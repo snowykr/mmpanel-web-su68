@@ -3,7 +3,6 @@ import { FunctionControls, KeymapControls, LightingControls, PerformanceControls
 import { rows } from './fixture';
 import { Keyboard } from './Keyboard';
 import { Shell, StatusItem, sectionList, type SectionId } from './Shell';
-import { Calibration } from './DeviceStudio';
 import { freshProfile, getTrigger, isImportedProfile, layers, presets, setTrigger, type Layer, type Profile } from './profile';
 
 // Test mode: an offline draft with no keyboard. Nothing here is sent anywhere.
@@ -107,7 +106,7 @@ export function DraftStudio() {
               </div>
             </>}
             {section === 'calibration' && <>
-              <Calibration />
+              <section className="card" aria-label="Calibration"><div className="card-body"><p>Calibration runs on a connected keyboard: connect it and open Calibration there.</p></div></section>
               <p className="hint">Manual key checklist for this session.</p>
               <progress aria-label="Keys checked" max={keys.length} value={checked.size} />
               <p className="count" role="status">{checked.size} / {keys.length} checked</p>

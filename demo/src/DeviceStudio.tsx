@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useId, useState } from 'react';
 import { useLiveRead } from './useLiveRead';
 import { useDebugMode } from './debugMode';
 import { decodeJ2w68DevConfig } from '../../tools/j2w68_protocol';
 import { su68Matrix } from './su68Matrix';
 import { ProgressLine } from './plan';
+import { Calibration } from './sections/Calibration';
 import { SaveBar } from './SaveBar';
 import { Shell, StatusItem, sectionList, type SectionId } from './Shell';
 import { isKeySave, isKeyWrite, keyEditsRefused, layerByte, layerName, macLayerReason, planHasKeySteps, type WriteProps } from './sections/types';
@@ -16,7 +17,7 @@ import { Device } from './sections/Device';
 import { LiveProfiles } from './sections/Profiles';
 import { Backup, type ImportedBackup } from './sections/Backup';
 import { Debug } from './sections/Debug';
-import { Tabs } from './ui';
+import { TabPanel, Tabs } from './ui';
 
 // Device mode: the live keyboard. useLiveRead() lives here, above the section
 // switch, so a section change never aborts a running task. Each section keeps
@@ -28,6 +29,7 @@ export function DeviceStudio() {
   const [debug, setDebug] = useDebugMode();
   const [section, setSection] = useState<SectionId>('travel');
   const [profilesTab, setProfilesTab] = useState<'profiles' | 'backup'>('profiles');
+  const profilesTabs = useId();
   const [selected, setSelected] = useState(positionId(su68Matrix[0]));
   const [macroDraft, setMacroDraftState] = useState<MacroDraft>(initialMacroDraft);
   const setMacroDraft = useCallback((update: (draft: MacroDraft) => MacroDraft) => setMacroDraftState(update), []);
@@ -112,24 +114,20 @@ export function DeviceStudio() {
       {shownSection === 'device' && <Device {...writes} />}
       {shownSection === 'profiles' && <div className="section-body">
         <div className="section-toolbar">
-          <Tabs label="Profiles and backup" value={profilesTab} onChange={setProfilesTab}
+          <Tabs id={profilesTabs} label="Profiles and backup" value={profilesTab} onChange={setProfilesTab}
             options={[{ id: 'profiles', label: 'Profiles' }, { id: 'backup', label: 'Backup & restore' }]} />
         </div>
-        {profilesTab === 'profiles'
+        <TabPanel tabs={profilesTabs} value={profilesTab}>{profilesTab === 'profiles'
           ? <LiveProfiles snapshot={live.snapshot} reading={busy} debug={debug} scene={live.scene} onReadScene={live.onReadScene} onRunPlan={writes.onRunPlan} progress={live.progress} />
           : <Backup busy={busy} debug={debug} scene={live.scene} firmware={live.fullFirmware} backupFile={live.backupFile}
-            onRunPlan={writes.onRunPlan} sessionMacroSteps={live.sessionMacroSteps} backup={backup} setBackup={setBackup} />}
+            onRunPlan={writes.onRunPlan} sessionMacroSteps={live.sessionMacroSteps} backup={backup} setBackup={setBackup} />}</TabPanel>
       </div>}
-      {shownSection === 'calibration' && <Calibration />}
+      {shownSection === 'calibration' && <Calibration busy={busy} debug={debug} scene={live.scene} firmware={live.fullFirmware}
+        calibration={live.calibration} confirmation={live.calibrationConfirmation} backupFile={live.backupFile}
+        onStart={live.onStartCalibration} onFinish={live.onFinishCalibration} onReadScene={live.onReadScene} />}
       {shownSection === 'debug' && <Debug status={live.status} snapshot={live.snapshot} scene={live.scene} firmware={live.firmware}
         pageCrcs={live.pageCrcs} page={live.page} trace={live.trace} onReadInfo={live.onReadInfo} onReadPageCrcs={live.onReadPageCrcs}
         onReadPage={live.onReadPage} onReadLayer1Macro={live.onReadLayer1Macro} onReadScene={live.onReadScene} />}
     </Shell>
   );
-}
-
-export function Calibration() {
-  return <section className="card" aria-label="Calibration"><div className="card-body">
-    <p>Calibrate the keys in the vendor app (MMPanel). Studio does not run calibration.</p>
-  </div></section>;
 }

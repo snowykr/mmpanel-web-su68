@@ -1,10 +1,10 @@
-import { memo, useCallback, useMemo, useState } from 'react';
+import { memo, useCallback, useId, useMemo, useState } from 'react';
 import { su68Matrix } from '../su68Matrix';
 import { J2W68_MACRO_INTERVAL_MAX, J2W68_MACRO_MAX_STEPS, decodeJ2w68KeyRecord } from '../../../tools/j2w68_protocol';
 import { isJ2w68KeyRecordDefault, isJ2w68KeyRecordMacro, isJ2w68KeyRecordResettable } from '../../../tools/j2w68_expect';
 import { validateJ2w68MacroSteps } from '../../../tools/j2w68_transaction';
 import type { J2w68MacroStep } from '../../../tools/j2w68_frames';
-import { Hint, NumberField, SelectField, Tabs, Workbench, keyLabel, valid } from '../ui';
+import { Hint, NumberField, SelectField, TabPanel, Tabs, Workbench, keyLabel, valid } from '../ui';
 import { activeLayerOf, keyEditsRefused, macLayerReason, programmingKeys, type WriteProps } from './types';
 import { KeymapBoard, keyIndexOf, macroKeyOptions, macroKeys, modeNames } from './keymapShared';
 
@@ -48,6 +48,7 @@ export function KeymapMacros({ busy, debug, scene, macroSteps, onWrite, position
 }) {
   // The board either selects the macro key or adds steps (a press and a release per click).
   const [boardMode, setBoardMode] = useState<'source' | 'steps'>('source');
+  const boardTabs = useId();
   const source = su68Matrix[position];
   const macroIndex = keyIndexOf(source.row, source.column);
   const { steps, playback, rollDelay } = draft;
@@ -87,10 +88,10 @@ export function KeymapMacros({ busy, debug, scene, macroSteps, onWrite, position
     const key = keyIndexOf(entry.row, entry.column);
     if (key >= 0) addTap(key);
   };
-  const board = <KeymapBoard page={page} selected={position} onSelect={onBoard} mode={boardMode}
-    label={boardMode === 'steps' ? 'Add macro steps' : 'Keymap keys'} allowed={(r, c) => keyIndexOf(r, c) >= 0} />;
+  const board = <TabPanel tabs={boardTabs} value={boardMode}><KeymapBoard page={page} selected={position} onSelect={onBoard} mode={boardMode}
+    label={boardMode === 'steps' ? 'Add macro steps' : 'Keymap keys'} allowed={(r, c) => keyIndexOf(r, c) >= 0} /></TabPanel>;
   const boardHead = <div className={`board-head${boardMode === 'steps' ? ' picking' : ''}`}>
-    <Tabs label="Board" size="small" value={boardMode} onChange={setBoardMode}
+    <Tabs id={boardTabs} label="Board" size="small" value={boardMode} onChange={setBoardMode}
       options={[{ id: 'source', label: 'Choose key' }, { id: 'steps', label: 'Add steps' }]} />
     {boardMode === 'steps' && <>
       <span>Click a key: press + release.</span>

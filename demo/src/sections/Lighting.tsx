@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import {
   backlightModeOnlyPresets, mixCircleModeOnlyModes, offeredMixCircleModes, pickedOrDevice, shownBacklightPreset, shownMixCircleMode, type DevicePick,
 } from '../liveState';
@@ -8,7 +8,7 @@ import {
 } from '../../../tools/j2w68_protocol';
 import { J2W68_MB_STORED_FIELDS, J2W68_MC_STORED_FIELDS } from '../../../tools/j2w68_expect';
 import { J2W68_LIGHT_SWITCH_FIELDS } from '../../../tools/j2w68_transaction';
-import { ColourInput, Hint, NumberField, RefreshButton, SelectField, Tabs, valid } from '../ui';
+import { ColourInput, Hint, NumberField, RefreshButton, SelectField, TabPanel, Tabs, valid } from '../ui';
 import type { WriteProps } from './types';
 import { PerKeyColours, PressEffects, usePerKeyState } from './LightingPerKey';
 import { LightNumber, LightSwitch, lightLabels } from './lightingShared';
@@ -38,6 +38,7 @@ type LightingTab = 'backlight' | 'underglow' | 'perKey' | 'press' | 'raw';
 export function Lighting(props: WriteProps) {
   const { busy, debug, onReadScene, scene } = props;
   const [tab, setTab] = useState<LightingTab>('backlight');
+  const tabs = useId();
   // The per-key key, colours and checked keys are shared by the two per-key tabs.
   const perKey = usePerKeyState();
   const shownTab = tab === 'raw' && !debug ? 'backlight' : tab;
@@ -45,7 +46,7 @@ export function Lighting(props: WriteProps) {
   return (
     <div className="section-body">
       <div className="section-toolbar">
-        <Tabs label="Lighting zone" value={shownTab} onChange={setTab} options={[
+        <Tabs id={tabs} label="Lighting zone" value={shownTab} onChange={setTab} options={[
           { id: 'backlight', label: 'Backlight' }, { id: 'underglow', label: 'Underglow' },
           { id: 'perKey', label: <>Per-key colours <span className="tab-sub">(Single Light)</span></> },
           { id: 'press', label: <>Press effects <span className="tab-sub">(Enter Light)</span></> },
@@ -60,11 +61,13 @@ export function Lighting(props: WriteProps) {
             ? <RefreshButton label="Read lighting" disabled={busy} onClick={() => onReadScene(['light', 'mb', 'mc'])} />
             : <button className="primary" type="button" disabled={busy} onClick={() => onReadScene(['light', 'mb', 'mc'])}>Read lighting</button>}
       </div>
+      <TabPanel tabs={tabs} value={shownTab}>
       {shownTab === 'backlight' && <Backlight {...props} />}
       {shownTab === 'underglow' && <Underglow {...props} />}
       {shownTab === 'perKey' && <PerKeyColours {...props} state={perKey} />}
       {shownTab === 'press' && <PressEffects {...props} state={perKey} />}
       {shownTab === 'raw' && <RawLightFields {...props} />}
+      </TabPanel>
     </div>
   );
 }

@@ -60,6 +60,8 @@ const candidateProfiles = new Map<number, PageProfile>([
   [j2w68ComboPageSelector, j2w68ComboPageProfile],
   [0x0f, j2w68WirelessConfigPageProfile],
   [0x11, { fragments: 2, advertised: 6 }],
+  // MAG_CAL_INIT: 75 calibration records of 6 bytes (450 bytes), read-only.
+  [0x18, { fragments: 38, advertised: 6 }],
 ]);
 const candidateFragmentBytes = 12;
 type PageReadOptions = ReadOptions & { randomTail: () => Uint8Array };
@@ -249,13 +251,19 @@ export async function readJ2w68MagneticState(
   }
 
   const configuration = new Uint8Array(14);
+  // Page 0x18 (calibration), which the stock prefix reads anyway: 12 payload
+  // bytes of each nonfinal fragment and the 6 advertised bytes of the last.
+  const calibration = new Uint8Array(450);
   for (const { opcode, count, advertisedLength } of startup) {
     await send(encodeJ2w68Startup(opcode), true);
-    const configFragments = opcode === 0x01 ? [] as Uint8Array[] : undefined;
-    await receiveFragments(opcode, count, advertisedLength, configFragments);
-    if (configFragments) {
-      configuration.set(configFragments[0].subarray(8), 0);
-      configuration.set(configFragments[1].subarray(8, 10), 12);
+    const fragments = opcode === 0x01 || opcode === 0x18 ? [] as Uint8Array[] : undefined;
+    await receiveFragments(opcode, count, advertisedLength, fragments);
+    if (fragments && opcode === 0x01) {
+      configuration.set(fragments[0].subarray(8), 0);
+      configuration.set(fragments[1].subarray(8, 10), 12);
+    }
+    if (fragments && opcode === 0x18) {
+      fragments.forEach((logical, i) => calibration.set(logical.subarray(8, 8 + (i === count - 1 ? advertisedLength : 12)), i * 12));
     }
   }
   // The stock client walks the banks in order c7/19, c8/1a, c9/1b after the
@@ -275,7 +283,7 @@ export async function readJ2w68MagneticState(
     await receiveFragments(currentBank, j2w68BankFragmentCount, j2w68BankAdvertisedFragmentBytes, fragments);
     banks.push({ crc, rawBank: assembleJ2w68Bank(current, fragments) });
   }
-  return { configuration, banks };
+  return { configuration, banks, calibration };
 }
 
 export async function readJ2w68M1(transport: J2w68Transport, { bank = 1, ...options }: MagneticReadOptions) {

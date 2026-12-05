@@ -1,5 +1,6 @@
-import type { ReactNode } from 'react';
+import type { KeyboardEvent, ReactNode } from 'react';
 import { su68Labels } from './su68Matrix';
+import { focusableTab, tabForKey } from './tabsKeys';
 
 // Small presentation helpers shared by the Studio sections.
 
@@ -33,20 +34,50 @@ export function SelectField({ label, value, options, disabled, onChange }: {
 }
 
 // A segmented control. Tabs only switch what is shown; they never write.
-export function Tabs<T extends string | number>({ label, value, options, onChange, disabled, size = 'normal' }: {
-  label: string; value: T | null; options: readonly { id: T; label: ReactNode; marker?: string; hidden?: boolean }[];
+// The WAI-ARIA tabs pattern: a labelled tablist with a roving tabIndex (the
+// selected tab is 0, the others -1), ArrowLeft/ArrowRight (wrapping), Home and
+// End move focus and select, skipping disabled tabs. Each tab has an id and
+// aria-controls; the content it shows goes in <TabPanel tabs={id} value={…}>.
+// `id` ties the two together (React's useId() in the caller).
+export const tabElementId = (tabs: string, value: string | number) => `${tabs}-tab-${String(value)}`;
+export const tabPanelId = (tabs: string) => `${tabs}-panel`;
+
+export function Tabs<T extends string | number>({ id, label, value, options, onChange, disabled, size = 'normal' }: {
+  id: string; label: string; value: T | null;
+  options: readonly { id: T; label: ReactNode; marker?: string; hidden?: boolean; disabled?: boolean }[];
   onChange: (value: T) => void; disabled?: boolean; size?: 'normal' | 'small';
 }) {
+  const shown = options.filter(option => !option.hidden);
+  const focusable = focusableTab(options, value, disabled);
+  function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    const current = (event.target as HTMLElement).closest('[role="tab"]')?.getAttribute('data-tab') ?? null;
+    const target = tabForKey(options, current, event.key, disabled);
+    if (target === null) return;
+    event.preventDefault();
+    (event.currentTarget.querySelector(`[data-tab="${CSS.escape(String(target))}"]`) as HTMLElement | null)?.focus();
+    if (target !== value) onChange(target);
+  }
   return (
-    <div className={`tabs${size === 'small' ? ' tabs-small' : ''}`} role="tablist" aria-label={label}>
-      {options.filter(option => !option.hidden).map(option => (
-        <button key={String(option.id)} type="button" role="tab" aria-selected={option.id === value} disabled={disabled}
+    <div className={`tabs${size === 'small' ? ' tabs-small' : ''}`} role="tablist" aria-label={label} onKeyDown={onKeyDown}>
+      {shown.map(option => (
+        <button key={String(option.id)} type="button" role="tab" id={tabElementId(id, option.id)} aria-controls={tabPanelId(id)}
+          aria-selected={option.id === value} tabIndex={option.id === focusable ? 0 : -1} disabled={disabled || option.disabled}
           data-tab={String(option.id)} onClick={() => onChange(option.id)}>
           {option.label}{option.marker && <span className="tab-marker">{option.marker}</span>}
         </button>
       ))}
     </div>
   );
+}
+
+// The content shown by the selected tab of <Tabs id={tabs}>. It adds no box
+// (display: contents), so the layout around it is unchanged. With value null
+// (the tablist is not shown) the wrapper stays, without the tabpanel role, so
+// its content is not remounted.
+export function TabPanel({ tabs, value, children }: { tabs: string; value: string | number | null; children: ReactNode }) {
+  return value === null
+    ? <div className="tab-panel">{children}</div>
+    : <div className="tab-panel" role="tabpanel" id={tabPanelId(tabs)} aria-labelledby={tabElementId(tabs, value)}>{children}</div>;
 }
 
 // An on/off control that sends its write on click (the caller owns the guard).

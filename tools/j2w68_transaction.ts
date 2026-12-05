@@ -41,6 +41,10 @@
 // itself (so it also saves MixTop), but not ME CRC.
 import { decodeJ2w68Input } from './decode_j2w68.ts';
 import {
+  decodeJ2w68CalibrationInput, encodeJ2w68CalibrationEnd, encodeJ2w68CalibrationStart, isJ2w68CalibrationStream, j2w68CalibrationProblems,
+  J2W68_CAL_PAGE_BYTES,
+} from './j2w68_calibration.ts';
+import {
   readJ2w68MagneticState, readJ2w68Page, readJ2w68SequencePage, readJ2w68Version, type J2w68Trace, type J2w68Transport,
 } from './read_j2w68.ts';
 import {
@@ -78,14 +82,15 @@ export const J2W68_VERIFIED_FIRMWARE = '1.5.7';
 
 export type J2w68BankKey = 'm1' | 'm2' | 'm3';
 export type J2w68ProgrammingKey = 'p1' | 'p2' | 'p3';
-export type J2w68ImageKey = 'dev' | J2w68BankKey | J2w68ProgrammingKey | 'mb' | 'light' | 'mc' | 'mt' | 'me' | 'g24' | 'combo';
+// 'cal' is page 0x18 (calibration): read only, never written by a settings write.
+export type J2w68ImageKey = 'dev' | J2w68BankKey | J2w68ProgrammingKey | 'mb' | 'light' | 'mc' | 'mt' | 'me' | 'g24' | 'combo' | 'cal';
 
 export const J2W68_BANK_KEYS: readonly J2w68BankKey[] = ['m1', 'm2', 'm3'];
 export const J2W68_PROGRAMMING_KEYS: readonly J2w68ProgrammingKey[] = ['p1', 'p2', 'p3'];
 
 // Generic INIT read selectors of the page images (banks use the bank walk).
 export const J2W68_IMAGE_SELECTORS: Readonly<Record<Exclude<J2w68ImageKey, J2w68BankKey>, number>> = {
-  dev: 0x01, p1: 0x02, p2: 0x04, p3: 0x13, mb: 0x06, mt: 0x07, me: 0x08, mc: 0x09, combo: 0x0d, g24: 0x0f, light: 0x11,
+  dev: 0x01, p1: 0x02, p2: 0x04, p3: 0x13, mb: 0x06, mt: 0x07, me: 0x08, mc: 0x09, combo: 0x0d, g24: 0x0f, light: 0x11, cal: 0x18,
 };
 
 export const J2W68_IMAGE_LENGTHS: Readonly<Record<J2w68ImageKey, number>> = {
@@ -93,7 +98,7 @@ export const J2W68_IMAGE_LENGTHS: Readonly<Record<J2w68ImageKey, number>> = {
   m3: J2W68_IMAGE_BYTES.MAG_BANK, p1: J2W68_IMAGE_BYTES.PROGRAMMING, p2: J2W68_IMAGE_BYTES.PROGRAMMING,
   p3: J2W68_IMAGE_BYTES.PROGRAMMING, mb: J2W68_IMAGE_BYTES.MB, light: J2W68_IMAGE_BYTES.LIGHT_CFG,
   mc: J2W68_IMAGE_BYTES.MC, mt: J2W68_IMAGE_BYTES.MT, me: J2W68_IMAGE_BYTES.ME, g24: J2W68_IMAGE_BYTES.G24,
-  combo: J2W68_IMAGE_BYTES.CBK,
+  combo: J2W68_IMAGE_BYTES.CBK, cal: J2W68_CAL_PAGE_BYTES,
 };
 
 // The five images DRIVER_ED (`08 f2`) persists together.
@@ -274,6 +279,8 @@ export async function readJ2w68Scene(
     // The stock walk reads the startup prefix (including DEV_INIT) and all three banks with their tokens.
     const state = await readJ2w68MagneticState(transport, { signal, trace, randomTail, bank: 3 });
     images.dev = Uint8Array.from(state.configuration);
+    // Page 0x18 comes with the startup prefix; it is kept only when asked for.
+    if (keys.includes('cal')) images.cal = Uint8Array.from(state.calibration);
     state.banks.forEach(({ crc, rawBank }, i) => {
       images[J2W68_BANK_KEYS[i]] = Uint8Array.from(rawBank);
       bankTokens[J2W68_BANK_KEYS[i]] = crc;
@@ -1678,6 +1685,160 @@ export function runJ2w68FpsEnhanceOnOpenHidDevice(
   device: J2w68HidDevice, value: 0 | 1, base: Uint8Array, hooks: J2w68RebootHooks, options: J2w68RebootOptions,
 ) {
   return runJ2w68DevRebootOnOpenHidDevice(device, 'fpsEnhance', value, base, hooks, options);
+}
+
+// ---------------------------------------------------------------------------
+// Manual calibration (j2w68_calibration.ts): `08 30 01`, the key stream while
+// the operator presses every key, `08 30 02`, then the keyboard saves page 0x18
+// and re-enumerates. Each frame is sent at most once; cancel and reset are never
+// sent. There is no deadline between start and end: only `finish` (the user),
+// an abort (UI Disconnect) or the caller's disconnect handling ends the press
+// phase. The outcome is applied only when the keyboard left the bus, the same
+// keyboard returned, passed the firmware gate, and its page 0x18 differs from
+// the page read before the start and is a complete calibration.
+
+export const J2W68_CAL_DISCONNECT_TIMEOUT_MS = 3000;
+export const J2W68_CAL_RECONNECT_TIMEOUT_MS = 15_000;
+
+export type J2w68CalibrationKey = NonNullable<ReturnType<typeof decodeJ2w68CalibrationInput>>;
+export type J2w68CalibrationHooks = J2w68RebootHooks & {
+  // Right before the start frame.
+  started?(): void;
+  // Every stream frame of a labelled key (the caller dedupes by index).
+  key?(key: J2w68CalibrationKey): void;
+  // Resolves when the user finishes; the end frame follows.
+  finish: Promise<void>;
+};
+export type J2w68CalibrationResult = {
+  // applied: see above; unconfirmed: anything else after the start frame. Never retried.
+  outcome: 'applied' | 'unconfirmed';
+  framesSent: number;
+  frames: Uint8Array[];
+  before: J2w68Scene; // DEV_INIT and page 0x18 before the start (with firmware)
+  after: J2w68Scene | null; // DEV_INIT and page 0x18 of the returning keyboard
+  keys: number[]; // distinct key indices seen in the stream, in first-seen order
+  streamFrames: number;
+  ended: boolean; // the end frame was sent
+  disconnected: boolean;
+  reconnected: J2w68HidDevice | null;
+  statuses: J2w68Status[];
+  problems: string[];
+};
+export type J2w68CalibrationOptions = Omit<J2w68TransactionOptions, 'signal'> & {
+  signal: AbortSignal; disconnectTimeoutMs?: number; reconnectTimeoutMs?: number;
+};
+
+export async function runJ2w68CalibrationOnOpenHidDevice(
+  device: J2w68HidDevice, base: J2w68Images, hooks: J2w68CalibrationHooks, options: J2w68CalibrationOptions,
+): Promise<J2w68CalibrationResult> {
+  const {
+    signal, trace, disconnectTimeoutMs = J2W68_CAL_DISCONNECT_TIMEOUT_MS, reconnectTimeoutMs = J2W68_CAL_RECONNECT_TIMEOUT_MS,
+  } = options;
+  const start = encodeJ2w68CalibrationStart();
+  const end = encodeJ2w68CalibrationEnd();
+  const result = await withJ2w68HidChannel(device, signal, async channel => {
+    const before = await preRead(channel, ['dev', 'cal'], { signal, trace });
+    assertBase(before, base.dev!, 'dev');
+    assertBase(before, base.cal!, 'cal');
+    const outcome: J2w68CalibrationResult = {
+      outcome: 'unconfirmed', framesSent: 0, frames: [j2w68FrameLogical(start), j2w68FrameLogical(end)], before, after: null,
+      keys: [], streamFrames: 0, ended: false, disconnected: false, reconnected: null, statuses: [], problems: [],
+    };
+    await flushPending(channel, signal, trace);
+    // From here on the keyboard may be calibrating: never throw past the end frame, never retry.
+    hooks.started?.();
+    trace?.('tx', start.data);
+    outcome.framesSent = 1;
+    await channel.send(start.reportId, start.data, signal);
+    const finished = new AbortController();
+    void hooks.finish.then(() => finished.abort(new DOMException('Calibration finished', 'AbortError')));
+    const seen = new Set<number>();
+    const take = (input: J2w68Input) => {
+      const logical = decodeJ2w68Input(input.reportId, input.data);
+      if (isJ2w68CalibrationStream(logical)) {
+        outcome.streamFrames++;
+        const key = decodeJ2w68CalibrationInput(logical);
+        if (!key) return;
+        if (!seen.has(key.index)) { seen.add(key.index); outcome.keys.push(key.index); }
+        hooks.key?.(key);
+        return;
+      }
+      trace?.('rx', wireOf(input));
+      const status = classifyJ2w68Status(logical);
+      if (status) outcome.statuses.push(status);
+      else outcome.problems.push('The keyboard sent an unrecognized report during calibration.');
+    };
+    // The press phase: no deadline, no frame sent; an abort of `signal` throws out.
+    for (;;) {
+      let input: J2w68Input | null;
+      try {
+        input = await channel.next(AbortSignal.any([signal, finished.signal]));
+      } catch (failure) {
+        // Only Finish leads to the end frame; anything else (an abort, a channel failure) ends the run without it.
+        if (signal.aborted || !finished.signal.aborted) throw failure;
+        break;
+      }
+      if (input) take(input);
+    }
+    for (;;) { const input = await channel.next(signal, 0); if (!input) break; take(input); }
+    try {
+      signal.throwIfAborted();
+      hooks.sent?.();
+      trace?.('tx', end.data);
+      outcome.framesSent = 2;
+      outcome.ended = true;
+      await channel.send(end.reportId, end.data, signal);
+    } catch (failure) {
+      outcome.problems.push(`The end frame may not have been sent completely: ${reason(failure)}`);
+    }
+    try {
+      outcome.disconnected = await hooks.waitForDisconnect(signal, disconnectTimeoutMs);
+    } catch (failure) {
+      outcome.problems.push(`Waiting for the keyboard to leave the bus failed: ${reason(failure)}`);
+    }
+    for (;;) {
+      let input: J2w68Input | null = null;
+      try { input = await channel.next(signal, 0); } catch { break; }
+      if (!input) break;
+      take(input);
+    }
+    if (!outcome.disconnected) {
+      outcome.problems.push(`The keyboard did not leave the bus within ${disconnectTimeoutMs} ms after the end frame, so it did not save and restart as measured.`);
+    }
+    return outcome;
+  });
+  if (!result.disconnected) return result;
+  let next: J2w68HidDevice | null = null;
+  try {
+    next = await hooks.reconnect(signal, reconnectTimeoutMs);
+  } catch (failure) {
+    result.problems.push(`Finding the keyboard again failed: ${reason(failure)}`);
+  }
+  if (!next) {
+    if (!result.problems.some(text => text.startsWith('Finding'))) {
+      result.problems.push(`The keyboard did not come back within ${reconnectTimeoutMs} ms.`);
+    }
+    return result;
+  }
+  result.reconnected = next;
+  try {
+    const after = await withJ2w68HidChannel(next, signal, async channel => {
+      await flushPending(channel, signal, trace);
+      return readJ2w68Scene(channel, ['dev', 'cal'], { signal, trace }, null, { firmware: true });
+    });
+    result.after = after;
+    if (after.firmware !== J2W68_VERIFIED_FIRMWARE) {
+      result.problems.push(`After the calibration the keyboard reports firmware ${after.firmware ?? 'none'}, not ${J2W68_VERIFIED_FIRMWARE}.`);
+    } else {
+      const cal = after.images.cal!;
+      if (sameBytes(cal, result.before.images.cal)) result.problems.push('Page 0x18 is unchanged: the keyboard did not store a new calibration.');
+      else result.problems.push(...j2w68CalibrationProblems(cal));
+    }
+  } catch (failure) {
+    result.problems.push(`Reading DEV_INIT and page 0x18 after the calibration failed: ${reason(failure)}`);
+  }
+  if (result.problems.length === 0) result.outcome = 'applied';
+  return result;
 }
 
 // ---------------------------------------------------------------------------
