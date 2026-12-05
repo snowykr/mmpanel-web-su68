@@ -98,6 +98,8 @@ These writes are stored and verified; what the keyboard then does was not observ
 - **Mouse output.** Mouse remap targets (buttons, wheel, ±8 moves), DKS mouse buttons and mouse macro steps: stored as sent, physical output not observed.
 - **Rapid fire** (remap mode 2). Interval stored as sent; the click rate and the stock "500 / clicks − 1" model are not measured.
 - **The key lock flag** (`key_t.locked`, stock "disable"). Stored, physical effect not observed.
+- **Calibration.** Stock calibration is `08 30 01`, a key stream, `08 30 02` and a re-enumeration ([2026-12-05 captures](docs/PROTOCOL.md#calibration-and-fn--o)); Fn + O resets it together with every other setting. Not implemented in Studio yet; the first field of page `0x18` records (0 now, 1 on 2026-11-23) is unexplained.
+- **The Mac layer** (`key_layer` 3, Fn + RAlt + M). It swaps LWin and LAlt and holds its own RAM key records ([2026-12-05 session](docs/PROTOCOL.md#fn-layer-keys-and-the-mac-layer)); its read, its save and whether its edits persist are unknown, so Studio neither selects it nor edits it. Whether an arbitrary usage such as Right GUI can be stored in a key record is open: no known record type carries one ([unbound positions](docs/PROTOCOL.md#unbound-positions-emit-nothing)).
 - **`is_roll` together with `is_combo`.** Stored as sent, playback not observed.
 - **A disabled Combo slot** (`is_actived` 0). Stored, playback not observed.
 - **MixEnter.** CUSTOM and the `locked` flag (the stock "disable" flag; set, not observed; the operator declined further per-mode observation), and the unify header with `enter_unify` on (stored, effect not observed).
