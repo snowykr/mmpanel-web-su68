@@ -1,0 +1,649 @@
+import { startTransition, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  activateOwnedSu68MagneticBank, applyOwnedSu68Edit, applyOwnedSu68MagneticBatch, resetOwnedSu68MagneticRecord, readOwnedSu68Info,
+  readOwnedSu68Layer1Macro, readOwnedSu68Page, readOwnedSu68PageCrcs, readOwnedSu68Scene, readOwnedSu68Session,
+  calibrateOwnedSu68, runOwnedSu68Steps, saveOwnedSu68, setOwnedSu68DevReboot, Su68BatchEditError, writeOwnedSu68, writeOwnedSu68Steps,
+  type J2w68ImageKey, type J2w68SaveRequest, type J2w68WriteRequest, type LiveHid, type LiveScene, type MagneticRecord, type Su68BatchChange,
+} from './liveReadSession';
+import {
+  adoptFullRead, adoptScene, adoptSnapshot, afterBatch, afterRun, saveReads, afterBatchFailure, afterFailure, afterDevReboot, afterMagneticEdit, afterSave, afterWrite, afterWriteBatch,
+  disconnectedNote, driverRamOnlyNote, emptyLiveState, forgetMacroSteps, hidDisconnected, isPreSendFailure, knownMacroSteps, ramOnlyNote, saveBase, savedFamilyOf, sessionDisconnected,
+  afterCalibration, calibrationConfirmation, calibrationEndUnknownNote, calibrationInterruptedNote, rebootConfirmation, rebootSettingLabel, rebootedState, unsavedFamilyOf, writeBase, type InFlightTask, type LiveNote, type LiveState, type WriteBatchStep,
+} from './liveState';
+import { lightPageSelector, readCounterStrakeMode, readProgrammingBindings } from '../../protocol/encode_j2w68_remap';
+import { j2w68ComboPageSelector, readJ2w68ComboBaseline, readJ2w68DeviceConfig, readJ2w68MacroDescriptor } from '../../protocol/decode_j2w68';
+import { j2w68BankKey, j2w68WriteTarget, type J2w68CalibrationRun } from '../../protocol/j2w68_transaction';
+import { j2w68CalibrationCheckText, verifyJ2w68CalibrationRun, type J2w68CalibrationCheck } from '../../protocol/j2w68_calibration';
+import { isSameLiveDevice } from './liveReadSession';
+import { afterCounterStrafe, planCounterStrafe, runCounterStrafe, type CounterStrafeOutcome } from './liveCounterStrafe';
+import { buildDeviceBackup, deviceBackupKeys, missingBackupImages } from './deviceBackup';
+import type { RestorePlan } from './restorePlan';
+import type { J2w68CounterStrafeMode, J2w68RebootDevField } from '../../protocol/j2w68_frames';
+import type { J2w68Bank } from '../../protocol/read_j2w68';
+import { createTraceBuffer, type TraceBuffer } from './traceBuffer';
+
+export { ramOnlyNote };
+const traceLimit = 120;
+function hex(wire: Uint8Array) {
+  return Array.from(wire, value => value.toString(16).padStart(2, '0')).join(' ');
+}
+
+export function su68BatchValueMax(field: Su68BatchChange['field']) {
+  return field === 'rtFlag' ? 1 : 65535;
+}
+
+export type LivePageSummary = {
+  selector: number;
+  fragments: number;
+  head: string;
+  bytes: number;
+  candidateBytes: number | null;
+  mode: ReturnType<typeof readCounterStrakeMode>;
+  bindings: ReturnType<typeof readProgrammingBindings>;
+  macroDescriptor: ReturnType<typeof readJ2w68MacroDescriptor>;
+  macro?: Awaited<ReturnType<typeof readOwnedSu68Layer1Macro>>['macro'];
+  combo: ReturnType<typeof readJ2w68ComboBaseline>;
+  deviceConfig?: ReturnType<typeof readJ2w68DeviceConfig>;
+  wirelessAirRate?: number;
+  lightingPreset?: { activeIndex: number; normalCustom: number; normalRgb: string; eqConfig: string };
+};
+
+type BatchResult = Su68BatchChange & { applied: number; skipped: number; failure: Su68BatchEditError | null };
+export type LiveBatchSummary = BatchResult & { readback: ReturnType<Su68BatchEditError['compareReadback']> };
+export type LiveWriteNote = LiveNote;
+
+function message(failure: unknown) {
+  return failure instanceof Error ? failure.message : String(failure);
+}
+
+
+export function useLiveRead() {
+  const [status, setStatus] = useState<'idle' | 'reading' | 'ready' | 'error'>('idle');
+  const [error, setError] = useState<string | null>(null);
+  const [live, setLiveState] = useState<LiveState>(emptyLiveState);
+  const [bank, setBank] = useState<J2w68Bank>(1);
+  // Manual calibration in progress: 'running' between the start and end frames
+  // (the keys seen so far), 'finishing' after the end frame until the outcome.
+  const [calibration, setCalibration] = useState<{ phase: 'running' | 'finishing'; done: readonly number[] } | null>(null);
+  const calibratingRef = useRef(false);
+  // After the end frame, until the outcome (the keyboard restarts meanwhile).
+  const finishingRef = useRef(false);
+  // The last run whose end frame was sent (pre-read page 0x18 and streamed minima), and the
+  // check of the first read of page 0x18 after it. Informational: it never picks a device.
+  const [calibrationRun, setCalibrationRun] = useState<J2w68CalibrationRun | null>(null);
+  // The page 0x18 image shown when the run started: never the read that verifies it.
+  const calibrationStale = useRef<Uint8Array | null>(null);
+  // The check with the page it was computed on: shown only while that page is the one shown.
+  const [calibrationCheck, setCalibrationCheck] = useState<{ check: J2w68CalibrationCheck; page: Uint8Array } | null>(null);
+  const calibrationFinish = useRef<(() => void) | null>(null);
+  // The Key travel bank tab, read when a full read finishes.
+  const bankRef = useRef(bank);
+  bankRef.current = bank;
+  const [firmware, setFirmware] = useState<string | null>(null);
+  const [pageCrcs, setPageCrcs] = useState<readonly { opcode: number; crc: number }[] | null>(null);
+  const [page, setPage] = useState<LivePageSummary | null>(null);
+  const [writeNote, setWriteNote] = useState<LiveWriteNote | null>(null);
+  const [trace, setTrace] = useState<readonly string[]>([]);
+  const [batch, setBatch] = useState<BatchResult | null>(null);
+  // A planned run in progress (profile apply, restore, cleaning stale words): steps done of all.
+  const [progress, setProgress] = useState<{ label: string; done: number; total: number } | null>(null);
+  // DEV_INFO of the last full read, bound to the scene object it came with.
+  const [fullRead, setFullRead] = useState<{ firmware: string; scene: object } | null>(null);
+  const liveRef = useRef<LiveState>(emptyLiveState);
+  const active = useRef<AbortController | null>(null);
+  // The write or save in progress, so the UI Disconnect can list it as "outcome unknown".
+  const inFlight = useRef<InFlightTask | null>(null);
+  // Set to the task label once a reboot frame (FPS Enhance, performance mode) is
+  // sent: the disconnect that follows is the expected reboot.
+  const expectingReboot = useRef<string | null>(null);
+  const mounted = useRef(true);
+  // Every transition goes through the pure module; the ref lets a task read the
+  // state it started from without waiting for a render.
+  function setLive(update: (state: LiveState) => LiveState) {
+    liveRef.current = update(liveRef.current);
+    setLiveState(liveRef.current);
+  }
+  // The transcript is buffered and shown at most four times a second as a
+  // transition, so no HID frame waits for a render (traceBuffer.ts).
+  const traceBuffer = useRef<TraceBuffer | null>(null);
+  traceBuffer.current ??= createTraceBuffer(lines => {
+    if (mounted.current) startTransition(() => setTrace(old => [...old, ...lines].slice(-traceLimit)));
+  }, { limit: traceLimit });
+  function record(direction: 'tx' | 'rx', wire: Uint8Array) {
+    if (mounted.current) traceBuffer.current!.push(`${direction === 'tx' ? '→' : '←'} ${hex(wire)}`);
+  }
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      traceBuffer.current?.clear();
+      active.current?.abort(new DOMException('Studio closed', 'AbortError'));
+    };
+  }, []);
+  useEffect(() => {
+    const hid = (navigator as Navigator & { hid?: LiveHid }).hid;
+    if (!hid) return;
+    // A disconnect discards the keyboard's RAM edits: drop the images, the
+    // snapshot, the restore handle and the unsaved list of that device.
+    const onDisconnect = (event: Event) => {
+      const rebooting = expectingReboot.current;
+      if (rebooting && hidDisconnected(liveRef.current, event) !== liveRef.current) {
+        // Like a restart, without dropping the reboot task that caused it.
+        expectingReboot.current = null;
+        setLive(rebootedState);
+        setWriteNote({ tone: 'status', text: rebooting === 'Calibration'
+          ? 'Calibration: the keyboard left the bus as expected and is restarting.'
+          : `${rebooting}: the keyboard left the bus as expected and is rebooting; waiting up to 10 s for it to return…` });
+        return;
+      }
+      const before = liveRef.current;
+      setLive(state => hidDisconnected(state, event));
+      if (liveRef.current !== before) {
+        // Calibration started and not ended: the keyboard may still be calibrating.
+        setWriteNote({ tone: 'alert', text: calibratingRef.current ? calibrationInterruptedNote : disconnectedNote });
+      }
+    };
+    hid.addEventListener('disconnect', onDisconnect);
+    return () => hid.removeEventListener('disconnect', onDisconnect);
+  }, []);
+
+  const bound = () => liveRef.current.snapshot ?? liveRef.current.scene ?? undefined;
+  // The disconnect notice has done its job once the keyboard has been read again.
+  const clearDisconnectedNote = () => setWriteNote(note => note?.text === disconnectedNote ? null : note);
+
+  // One device task at a time. `done` and `failed` run only for a mounted task
+  // whose device has not disconnected (and no UI Disconnect happened) since it
+  // started; otherwise the outcome is dropped and the disconnect notice stays.
+  async function task<T>(work: (hid: LiveHid, signal: AbortSignal) => Promise<T>, done: (value: T) => void,
+    failed?: (failure: unknown) => string | void, flight: InFlightTask | null = null) {
+    if (active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    inFlight.current = flight;
+    const generation = liveRef.current.generation;
+    const current = () => mounted.current && liveRef.current.generation === generation;
+    setStatus('reading');
+    setError(null);
+    const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
+    let failedNow = false;
+    try {
+      if (!hid) throw new Error('Use desktop Chromium on HTTPS or localhost.');
+      const value = await work(hid, controller.signal);
+      controller.signal.throwIfAborted();
+      if (current()) done(value);
+    } catch (failure) {
+      if (current()) {
+        failedNow = true;
+        const replaced = failed?.(failure);
+        setError(replaced ?? message(failure));
+      }
+    } finally {
+      if (active.current === controller) { active.current = null; inFlight.current = null; }
+      if (mounted.current) setStatus(liveRef.current.snapshot ? 'ready' : failedNow ? 'error' : 'idle');
+    }
+  }
+
+  function disconnect() {
+    const flight = active.current ? inFlight.current : null;
+    const wasCalibrating = calibratingRef.current;
+    const wasFinishing = finishingRef.current && active.current !== null;
+    active.current?.abort(new DOMException('Session disconnected', 'AbortError'));
+    active.current = null;
+    inFlight.current = null;
+    setLive(state => sessionDisconnected(state, flight));
+    setBatch(current => current?.failure ? current : null);
+    setFirmware(null);
+    setFullRead(null);
+    setProgress(null);
+    setPageCrcs(null);
+    setPage(null);
+    setWriteNote(wasCalibrating ? { tone: 'alert', text: calibrationInterruptedNote }
+      : wasFinishing ? { tone: 'alert', text: calibrationEndUnknownNote } : null);
+    traceBuffer.current!.clear();
+    setTrace([]);
+    setError(null);
+    setStatus('idle');
+  }
+
+  function read() {
+    return task(
+      (hid, signal) => readOwnedSu68Session(hid, signal, bound(), { bank, trace: record }),
+      result => { setLive(state => adoptSnapshot(state, result)); clearDisconnectedNote(); },
+      () => { setLive(state => ({ ...state, snapshot: null, previous: null })); },
+    );
+  }
+
+  function readScene(keys: readonly J2w68ImageKey[]) {
+    return task((hid, signal) => readOwnedSu68Scene(hid, signal, keys, bound(), { trace: record }),
+      scene => { setLive(state => adoptScene(state, scene)); clearDisconnectedNote(); });
+  }
+
+  // Every image a backup or a restore needs, with DEV_INFO first.
+  function readAll() {
+    return task((hid, signal) => readOwnedSu68Scene(hid, signal, [...deviceBackupKeys, 'cal'], bound(), { trace: record, firmware: true }),
+      scene => {
+        // Every section's images, plus the Key travel snapshot of the viewed bank
+        // (the active bank on the first read; the tab only moves then).
+        setLive(state => adoptFullRead(state, scene, bankRef.current));
+        if (liveRef.current.snapshot) setBank(liveRef.current.snapshot.bank);
+        clearDisconnectedNote();
+        if (scene.firmware) { setFirmware(scene.firmware); setFullRead({ firmware: scene.firmware, scene }); }
+      });
+  }
+
+  // The full-device backup of the shown images, or why there is none.
+  function backupFile() {
+    const state = liveRef.current;
+    const scene = state.scene;
+    const missing = missingBackupImages(scene?.images);
+    if (!scene || missing.length) throw new RangeError(`Read the whole keyboard first (missing ${missing.join(', ')}).`);
+    if (!fullRead || !isSameLiveDevice(fullRead.scene, scene)) throw new RangeError('Read the whole keyboard first: its firmware version is not known.');
+    const owner = state.snapshot ?? scene;
+    return buildDeviceBackup({
+      images: scene.images, bankTokens: scene.bankTokens, firmware: fullRead.firmware, createdAt: new Date(),
+      macroSteps: [0, 1, 2].map(layer => knownMacroSteps(state, layer, owner)),
+    });
+  }
+
+  // A planned run of verified writes and saves (restorePlan.ts) on one handle.
+  function runPlan(plan: RestorePlan, label: string) {
+    if (plan.refused || plan.steps.length === 0) { setError(plan.refused ?? `${label}: nothing to send.`); return; }
+    const owner = bound();
+    if (!owner) { setError(`Read the keyboard before ${label}. No settings frame was sent.`); return; }
+    setWriteNote(null);
+    const total = plan.steps.length;
+    setProgress({ label, done: 0, total });
+    const families = [...new Set(plan.steps.flatMap(step => step.kind === 'write'
+      ? [unsavedFamilyOf(step.request)].filter(f => f !== null) : [savedFamilyOf(step.request)]))];
+    const selfSaving = plan.steps.some(step => step.kind === 'write' && step.request.kind.startsWith('combo-')) ? 'combo' as const
+      : plan.steps.some(step => step.kind === 'write' && step.request.kind === 'g24') ? 'g24' as const : undefined;
+    let outcome: Awaited<ReturnType<typeof runOwnedSu68Steps>> | undefined;
+    return task(
+      async (hid, signal) => (outcome = await runOwnedSu68Steps(hid, signal, plan.steps, plan.shown, owner, {
+        trace: record, onResult: (_, index) => { if (mounted.current) setProgress({ label, done: index + 1, total }); },
+      })),
+      value => {
+        let note: LiveNote | undefined;
+        setLive(state => { const next = afterRun(state, plan, value, label); note = next.note; return next.state; });
+        setWriteNote(note ?? null);
+        setProgress(null);
+      },
+      failure => {
+        setProgress(null);
+        let error: string | undefined;
+        setLive(state => {
+          const next = afterRun(state, plan, { results: outcome?.results ?? [], failure }, label);
+          error = next.note.text;
+          return next.state;
+        });
+        return error;
+      },
+      { families, label, owner, macros: plan.macros, selfSaving },
+    );
+  }
+
+  // Generic verified write; `label` names the change for the status line.
+  function write(request: J2w68WriteRequest, label: string) {
+    let target: ReturnType<typeof j2w68WriteTarget>;
+    try { target = j2w68WriteTarget(request); } catch (failure) { setError(message(failure)); return; }
+    const owner = bound();
+    const base = writeBase(liveRef.current, request, target.target);
+    if (!owner || !base) { setError(`Read the keyboard before this write (${label}). No settings frame was sent.`); return; }
+    setWriteNote(null);
+    return task(
+      (hid, signal) => writeOwnedSu68(hid, signal, request, base, owner, { trace: record }),
+      result => {
+        let note: LiveNote | undefined;
+        setLive(state => { const next = afterWrite(state, request, result, label, target.reads); note = next.note; return next.state; });
+        setWriteNote(note ?? null);
+      },
+      failure => {
+        let error: string | undefined;
+        setLive(state => {
+          const next = afterFailure(state, failure, label, target.reads);
+          error = next.error;
+          return isPreSendFailure(failure) ? next.state : forgetMacroSteps(next.state, request, owner);
+        });
+        return error;
+      },
+      { families: [unsavedFamilyOf(request)].filter(f => f !== null), label, owner,
+        macro: request.kind === 'key-macro' || request.kind === 'key-reset' ? { layer: request.layer, row: request.row, col: request.col } : undefined,
+        // A self-saving write may already be saved when its outcome is lost.
+        selfSaving: request.kind.startsWith('combo-') ? 'combo' : request.kind === 'g24' ? 'g24' : undefined },
+    );
+  }
+
+  // Several one-record writes of one family (per-key lighting), each its own
+  // verified transaction on one handle: the first is verified against the shown
+  // image, each later one against the previous readback. Stops at the first
+  // result that is not applied or unchanged, or at the first refusal.
+  function writeBatch(steps: readonly WriteBatchStep[], label: string) {
+    if (steps.length === 0) { setError(`Check at least one key (${label}). No settings frame was sent.`); return; }
+    let targets: ReturnType<typeof j2w68WriteTarget>[];
+    try { targets = steps.map(step => j2w68WriteTarget(step.request)); } catch (failure) { setError(message(failure)); return; }
+    const target = targets[0].target;
+    if (targets.some(entry => entry.target !== target)) { setError('A batch writes one table only. No settings frame was sent.'); return; }
+    const owner = bound();
+    const base = writeBase(liveRef.current, steps[0].request, target);
+    if (!owner || !base) { setError(`Read the keyboard before this write (${label}). No settings frame was sent.`); return; }
+    setWriteNote(null);
+    const runs = steps.map((step, i) => ({
+      request: step.request,
+      base: i === 0 ? base : (scene: LiveScene | undefined) => scene!.images[target]!,
+    }));
+    return task(
+      (hid, signal) => writeOwnedSu68Steps(hid, signal, runs, owner, { trace: record }),
+      outcome => {
+        let note: LiveNote | undefined;
+        setLive(state => { const next = afterWriteBatch(state, steps, outcome, label); note = next.note; return next.state; });
+        setWriteNote(note ?? null);
+      },
+      undefined,
+      { families: [unsavedFamilyOf(steps[0].request)].filter(f => f !== null), label, owner },
+    );
+  }
+
+  // FPS Enhance or the performance mode (Beast/Eye): one DEV frame that saves
+  // DEV_INIT and reboots the keyboard. The caller has shown rebootConfirmation()
+  // and the user confirmed it.
+  function setRebootSetting(field: J2w68RebootDevField, value: 0 | 1) {
+    const owner = bound();
+    const base = liveRef.current.scene?.images.dev;
+    const label = rebootSettingLabel(field, value);
+    if (!owner || !base) { setError(`Read device settings before setting ${label}. No settings frame was sent.`); return; }
+    setWriteNote(null);
+    return task(
+      (hid, signal) => setOwnedSu68DevReboot(hid, signal, field, value, base, owner, {
+        trace: record, onSent: () => { expectingReboot.current = label; },
+      }).finally(() => { expectingReboot.current = null; }),
+      result => {
+        let note: LiveNote | undefined;
+        setLive(state => { const next = afterDevReboot(state, result, value); note = next.note; return next.state; });
+        setWriteNote(note ?? null);
+      },
+      failure => {
+        let error: string | undefined;
+        setLive(state => { const next = afterFailure(state, failure, label, ['dev']); error = next.error; return next.state; });
+        return error;
+      },
+      { families: ['driver'], label, owner },
+    );
+  }
+
+  // Manual calibration: `08 30 01`, the key stream, then `08 30 02` when the user
+  // finishes; the keyboard saves page 0x18 and re-enumerates. The caller has shown
+  // calibrationConfirmation() and the user confirmed it. While it runs the task
+  // is active, so no other read or write can start.
+  function startCalibration() {
+    const owner = bound();
+    const dev = liveRef.current.scene?.images.dev;
+    const cal = liveRef.current.scene?.images.cal;
+    if (!owner || !dev || !cal) { setError('Read the keyboard before calibrating. No frame was sent.'); return; }
+    setWriteNote(null);
+    setCalibrationRun(null);
+    setCalibrationCheck(null);
+    calibrationStale.current = cal;
+    const done = new Set<number>();
+    let started = false;
+    const finish = new Promise<void>(resolve => { calibrationFinish.current = resolve; });
+    return task(
+      (hid, signal) => calibrateOwnedSu68(hid, signal, { dev, cal }, owner, {
+        trace: record, finish,
+        onStarted: () => { started = true; calibratingRef.current = true; setCalibration({ phase: 'running', done: [] }); },
+        // Only a new key index re-renders (a run streams about 2,000 frames).
+        onKey: key => {
+          if (done.has(key.index)) return;
+          done.add(key.index);
+          if (mounted.current) setCalibration(current => current && { ...current, done: [...current.done, key.index] });
+        },
+        onSent: run => {
+          // Kept until the next calibration, a page reload, or the check of the next read is shown.
+          if (mounted.current) setCalibrationRun(run);
+          calibratingRef.current = false;
+          finishingRef.current = true;
+          expectingReboot.current = 'Calibration';
+          if (mounted.current) setCalibration(current => current && { ...current, phase: 'finishing' });
+        },
+      }).finally(() => {
+        expectingReboot.current = null;
+        calibratingRef.current = false;
+        finishingRef.current = false;
+        calibrationFinish.current = null;
+        if (mounted.current) setCalibration(null);
+      }),
+      result => {
+        let note: LiveNote | undefined;
+        setLive(state => { const next = afterCalibration(state, result); note = next.note; return next.state; });
+        if (result.disconnected || result.startFailed) {
+          // Studio has no keyboard after the restart, or cannot trust what it showed after a failed
+          // start frame: clear the rest as the UI Disconnect does.
+          setFirmware(null);
+          setFullRead(null);
+          setProgress(null);
+          setPageCrcs(null);
+          setPage(null);
+        }
+        setWriteNote(note ?? null);
+      },
+      failure => started ? `${message(failure)} ${calibrationInterruptedNote}` : undefined,
+      { families: [], label: 'Calibration', owner },
+    );
+  }
+  function finishCalibration() { calibrationFinish.current?.(); }
+  // The first page 0x18 read after a run (Read keyboard, or Read calibration) is checked against it.
+  const shownCal = live.scene?.images.cal;
+  useEffect(() => {
+    if (!calibrationRun || !shownCal || shownCal === calibrationStale.current) return;
+    const check = verifyJ2w68CalibrationRun(calibrationRun, shownCal);
+    setCalibrationCheck({ check, page: shownCal });
+    setCalibrationRun(null);
+    setWriteNote({ tone: check.kind === 'mismatch' ? 'alert' : 'status', text: j2w68CalibrationCheckText(check) });
+  }, [calibrationRun, shownCal]);
+
+  // Counter-strafe: planned from the shown images before any I/O (liveCounterStrafe.ts).
+  function writeCounterStrafe(mode: J2w68CounterStrafeMode) {
+    const plan = planCounterStrafe(liveRef.current, mode);
+    if (plan.kind === 'refused') { setError(plan.error); return; }
+    setWriteNote(null);
+    if (plan.kind === 'nothing') { setWriteNote(plan.note); return; }
+    let outcome: CounterStrafeOutcome | undefined;
+    const settle = (value: CounterStrafeOutcome) => {
+      let note: LiveNote | undefined;
+      setLive(state => { const next = afterCounterStrafe(state, plan, value); note = next.note; return next.state; });
+      return note!;
+    };
+    return task(
+      async (hid, signal) => (outcome = await runCounterStrafe(hid, signal, plan, { trace: record })),
+      value => setWriteNote(settle(value)),
+      // An abort or another failure after the steps ran still reports every step.
+      failure => { setWriteNote(settle({ results: outcome?.results ?? [], failure })); return ''; },
+      { families: plan.families, label: `Counter-strafe ${mode}`, owner: plan.owner },
+    );
+  }
+
+  function save(shown: J2w68SaveRequest, label: string) {
+    const owner = bound();
+    // A Programming save also checks the steps of the macros this session wrote on that layer.
+    const request: J2w68SaveRequest = shown.kind === 'key'
+      ? { ...shown, macroSteps: knownMacroSteps(liveRef.current, shown.layer, owner) } : shown;
+    const { base, missing } = saveBase(liveRef.current, request);
+    if (!owner || missing.length) {
+      setError(`Read ${missing.join(', ') || 'the keyboard'} before saving (${label}). Nothing was sent.`);
+      return;
+    }
+    const reads: J2w68ImageKey[] = saveReads(request);
+    setWriteNote(null);
+    return task(
+      (hid, signal) => saveOwnedSu68(hid, signal, request, base, owner, { trace: record }),
+      result => {
+        let note: LiveNote | undefined;
+        setLive(state => { const next = afterSave(state, request, result, label, reads); note = next.note; return next.state; });
+        setWriteNote(note ?? null);
+      },
+      failure => {
+        let error: string | undefined;
+        setLive(state => { const next = afterFailure(state, failure, label, reads); error = next.error; return next.state; });
+        return error;
+      },
+      { families: [savedFamilyOf(request)], label, owner },
+    );
+  }
+
+  function apply(updated: MagneticRecord, restoring: boolean) {
+    const baseline = liveRef.current.snapshot;
+    if (!baseline) return;
+    setWriteNote(null);
+    const where = `M${baseline.bank} row ${updated.row}, column ${updated.column}`;
+    const reads: J2w68ImageKey[] = ['dev', 'm1', 'm2', 'm3'];
+    return task(
+      (hid, signal) => applyOwnedSu68Edit(hid, baseline, updated, signal, { trace: record }),
+      outcome => {
+        let note: LiveNote | undefined;
+        setLive(state => { const next = afterMagneticEdit(state, outcome, baseline.bank, where, restoring); note = next.note; return next.state; });
+        setWriteNote(note ?? null);
+      },
+      failure => {
+        let error: string | undefined;
+        setLive(state => { const next = afterFailure(state, failure, `The ${where} edit`, reads); error = next.error; return next.state; });
+        return error;
+      },
+      { families: [j2w68BankKey(baseline.bank - 1)], label: where, owner: baseline },
+    );
+  }
+
+  // MAG_CFG single reset of one record: the firmware default, not a restoration.
+  function resetMagnetic(row: number, column: number) {
+    const baseline = liveRef.current.snapshot;
+    if (!baseline) return;
+    setWriteNote(null);
+    const where = `M${baseline.bank} row ${row}, column ${column} reset to the firmware default`;
+    const reads: J2w68ImageKey[] = ['dev', 'm1', 'm2', 'm3'];
+    return task(
+      (hid, signal) => resetOwnedSu68MagneticRecord(hid, baseline, row, column, signal, { trace: record }),
+      outcome => {
+        let note: LiveNote | undefined;
+        setLive(state => { const next = afterMagneticEdit(state, outcome, baseline.bank, where, false); note = next.note; return next.state; });
+        setWriteNote(note ?? null);
+      },
+      failure => {
+        let error: string | undefined;
+        setLive(state => { const next = afterFailure(state, failure, `The ${where}`, reads); error = next.error; return next.state; });
+        return error;
+      },
+      { families: [j2w68BankKey(baseline.bank - 1)], label: where, owner: baseline },
+    );
+  }
+
+  function applyMagneticBatch(positions: readonly { row: number; column: number }[], change: Su68BatchChange) {
+    const baseline = liveRef.current.snapshot;
+    if (!baseline) return;
+    const { field, value } = change;
+    if (!Number.isInteger(value) || value < 0 || value > su68BatchValueMax(field)) return;
+    setBatch(null);
+    setLive(state => ({ ...state, previous: null }));
+    setWriteNote(null);
+    const label = `Batch ${field} ${value} on M${baseline.bank}`;
+    return task(
+      (hid, signal) => applyOwnedSu68MagneticBatch(hid, baseline, positions, change, signal, { trace: record }),
+      result => {
+        setLive(state => afterBatch(state, result, label, baseline.bank).state);
+        setBatch({ ...change, applied: result.applied.length, skipped: result.skipped, failure: null });
+        if (result.applied.length) setWriteNote({ tone: 'status', text: `Batch on M${baseline.bank}: ${result.applied.length} record(s) verified. ${ramOnlyNote}` });
+      },
+      failure => {
+        if (failure instanceof Su68BatchEditError) setBatch({ ...change, applied: failure.applied.length, skipped: failure.skipped, failure });
+        let error: string | undefined;
+        setLive(state => { const next = afterBatchFailure(state, failure, label, baseline.bank); error = next.error; return next.state; });
+        return failure instanceof Su68BatchEditError ? undefined : error;
+      },
+      { families: [j2w68BankKey(baseline.bank - 1)], label, owner: baseline },
+    );
+  }
+
+  function activateMagneticBank(target: J2w68Bank) {
+    const baseline = liveRef.current.snapshot;
+    if (!baseline) return;
+    setWriteNote(null);
+    const request: J2w68WriteRequest = { kind: 'dev', field: 'magCfgLayer', value: target - 1 };
+    const label = `Activate M${target}`;
+    const reads: J2w68ImageKey[] = ['dev', 'm1', 'm2', 'm3'];
+    return task(
+      (hid, signal) => activateOwnedSu68MagneticBank(hid, baseline, target, signal, { trace: record }),
+      ({ result, snapshot: next }) => {
+        let note: LiveNote | undefined;
+        setLive(state => {
+          const outcome = afterWrite(state, request, result, label, reads);
+          note = outcome.note;
+          return next && result.outcome !== 'unconfirmed' ? { ...outcome.state, snapshot: next, previous: null } : outcome.state;
+        });
+        if (next && result.outcome !== 'unconfirmed') setBank(target);
+        setWriteNote(result.outcome === 'applied'
+          ? { tone: 'status', text: `M${target} is active (only DEV_INIT byte 11 changed; all three banks unchanged). ${driverRamOnlyNote}` }
+          : note ?? null);
+      },
+      failure => {
+        let error: string | undefined;
+        setLive(state => { const next = afterFailure(state, failure, label, reads); error = next.error; return next.state; });
+        return error;
+      },
+      { families: ['driver'], label, owner: baseline },
+    );
+  }
+
+  function readInfo() {
+    return task((hid, signal) => readOwnedSu68Info(hid, signal, bound(), { trace: record }), info => setFirmware(info.firmware));
+  }
+  function readPageCrcs() {
+    return task((hid, signal) => readOwnedSu68PageCrcs(hid, signal, bound(), { trace: record }), setPageCrcs);
+  }
+  function readPage(selector: number, readMacro = false) {
+    setPage(null);
+    return task(async (hid, signal) => {
+      const options = { trace: record };
+      return readMacro
+        ? await readOwnedSu68Layer1Macro(hid, signal, bound(), options)
+        : { page: await readOwnedSu68Page(hid, signal, selector, bound(), options), macro: undefined };
+    }, ({ page: result, macro }) => {
+      const full = result.candidateFullBytes;
+      // Read the retained MB_INIT bytes, not the short advertised projection.
+      const lightingPreset = result.selector === lightPageSelector && full?.length === 218 ? {
+        activeIndex: full[0], normalCustom: full[10], normalRgb: hex(full.subarray(11, 14)),
+        eqConfig: hex(full.subarray(2, 8)),
+      } : undefined;
+      setPage({ selector: result.selector, fragments: result.fragments, bytes: result.bytes.length,
+        candidateBytes: result.candidateFullBytes?.length ?? null,
+        head: Array.from(result.bytes.slice(0, 32), value => value.toString(16).padStart(2, '0')).join(' '),
+        mode: readCounterStrakeMode(result.selector, full), bindings: readProgrammingBindings(result),
+        macroDescriptor: readJ2w68MacroDescriptor(result.selector, result.candidateFullBytes), macro,
+        combo: result.selector === j2w68ComboPageSelector ? readJ2w68ComboBaseline(result.candidateFullBytes) : null,
+        deviceConfig: result.selector === 0x01 ? readJ2w68DeviceConfig(result.candidateFullBytes) : undefined,
+        wirelessAirRate: result.selector === 0x0f ? result.candidateFullBytes?.[0] : undefined, lightingPreset });
+    });
+  }
+  function onApply(row: number, column: number, patch: Omit<MagneticRecord, 'row' | 'column'>) {
+    void apply({ ...patch, row, column }, false);
+  }
+  const { snapshot, scene, previous, unsaved, macroSteps, selfSavedUnknown } = live;
+  const canRestore = previous !== null && snapshot !== null && previous.snapshot === snapshot;
+  function onRestore() { if (previous && canRestore) void apply(previous.record, true); }
+  const batchSummary: LiveBatchSummary | null = batch && { ...batch,
+    readback: status !== 'reading' && snapshot && batch.failure ? batch.failure.compareReadback(snapshot) : null,
+  };
+  // Steps of the macros this page session wrote on each layer of the shown keyboard.
+  const sessionMacroSteps = useMemo(() => [0, 1, 2].map(layer => knownMacroSteps(live, layer, live.snapshot ?? live.scene ?? undefined)),
+    [live.macroSteps, live.macroDevice, live.snapshot, live.scene]);
+  const fullFirmware = fullRead && scene && isSameLiveDevice(fullRead.scene, scene) ? fullRead.firmware : null;
+  return { status, error, snapshot, scene, unsaved, macroSteps, selfSavedUnknown, writeNote, batch: batchSummary, bank, setBank, firmware, pageCrcs, page, trace,
+    progress, fullFirmware, onReadAll: readAll, backupFile, onRunPlan: runPlan,
+    sessionMacroSteps,
+    restorePosition: canRestore && previous ? { row: previous.record.row, column: previous.record.column } : null,
+    onRead: read, onActivateMagneticBank: activateMagneticBank, onReadInfo: readInfo, onReadPageCrcs: readPageCrcs,
+    onReadPage: readPage, onReadLayer1Macro: () => readPage(0x02, true), onReadScene: readScene, onWrite: write,
+    onSave: save, onWriteBatch: writeBatch, onSetRebootSetting: setRebootSetting, rebootConfirmation: (field: J2w68RebootDevField, value: 0 | 1) => rebootConfirmation(live, field, value), onWriteCounterStrafe: writeCounterStrafe, onDisconnect: disconnect, onApply, onResetMagnetic: resetMagnetic, onRestore, canRestore,
+    onApplyMagneticBatch: applyMagneticBatch,
+    calibration, calibrationRun,
+    calibrationCheck: calibrationCheck && calibrationCheck.page === shownCal ? calibrationCheck.check : null,
+    onStartCalibration: startCalibration, onFinishCalibration: finishCalibration,
+    calibrationConfirmation: () => calibrationConfirmation(live) };
+}
+
