@@ -9,7 +9,7 @@ import {
   decodeJ2w68CalibrationInput, decodeJ2w68CalibrationPage, encodeJ2w68CalibrationEnd, encodeJ2w68CalibrationStart,
   j2w68CalibrationProblems, j2w68CalibrationState, J2W68_CAL_KEYS,
 } from '../tools/j2w68_calibration.ts';
-import { J2w68FirmwareError, j2w68CalibrationMismatchProblem, withJ2w68HidChannel } from '../tools/j2w68_transaction.ts';
+import { J2w68FirmwareError, j2w68CalibrationMismatchProblem, j2w68CalibrationPartialProblem, withJ2w68HidChannel } from '../tools/j2w68_transaction.ts';
 import { calibrateOwnedSu68, isSameLiveDevice, readOwnedSu68Scene, writeOwnedSu68 } from '../demo/src/liveReadSession.ts';
 import {
   adoptScene, afterCalibration, afterWrite, calibrationConfirmation, calibrationEndUnknownNote, calibrationInterruptedNote, emptyLiveState,
@@ -145,7 +145,9 @@ test('unconfirmed: page 0x18 unchanged (from an uncalibrated and from a calibrat
   const fake = rig();
   const { result } = await calibrate(fake, { press: [0, 1, 2] });
   assert.equal(result.outcome, 'unconfirmed');
-  assert.match(result.problems[0], /^65 labelled key\(s\) still hold the uncalibrated record/);
+  assert.equal(result.identity, 'partial');
+  assert.equal(result.problems[0], j2w68CalibrationPartialProblem);
+  assert.match(result.problems[1], /^65 labelled key\(s\) still hold the uncalibrated record/);
 });
 
 test('unconfirmed: no disconnect after the end frame, or no return', async () => {
@@ -285,12 +287,31 @@ test('foreign reports in the press phase are counted with at most 32 samples; th
   assert.deepEqual(dropped, { dropped: 76, first: 76 }, 'the oldest reports are dropped and counted');
 });
 
-test('a run without any pressed key has no fingerprint: unconfirmed and not adopted, even with a complete new calibration', async () => {
-  const fake = rig(uncalibrated(), { calibrationOtherUnit: true });
-  const { result } = await calibrate(fake, { press: [] });
-  assert.equal(result.outcome, 'unconfirmed');
-  assert.equal(result.identity, 'unchecked');
-  assert.equal(j2w68CalibrationState(result.after.images.cal), 'calibrated');
-  assert.deepEqual(result.problems, ['No key was pressed, so the returning keyboard cannot be matched to this run.']);
-  assert.equal(isSameLiveDevice(result.after, result.after), false);
+test('fewer than 68 keys establish no identity: unconfirmed and not adopted, on another unit or the same one', async () => {
+  // A sole other SU68 whose min for the one pressed key coincides with this run's.
+  const other = rig(uncalibrated(), { calibrationOtherUnit: 'coincide' });
+  const coincide = (await calibrate(other, { press: [5] })).result;
+  assert.equal(coincide.outcome, 'unconfirmed');
+  assert.equal(coincide.identity, 'partial', 'the pressed key matches, by coincidence');
+  assert.equal(j2w68CalibrationState(coincide.after.images.cal), 'calibrated');
+  assert.deepEqual(coincide.problems, [j2w68CalibrationPartialProblem]);
+  assert.equal(isSameLiveDevice(coincide.after, coincide.after), false);
+  assert.deepEqual(other.log.writes, ['0830010000000000000000000000000000000000', '0830020000000000000000000000000000000000'], 'the end frame is still sent');
+  const note = afterCalibration(emptyLiveState, coincide);
+  assert.equal(note.note.text, `Calibration was not confirmed: ${j2w68CalibrationPartialProblem}`);
+  assert.equal(note.state.scene, null, 'the session is cleared as for a mismatch');
+
+  // The same keyboard, already calibrated, one key again: the page is complete and matches, still unconfirmed.
+  const same = rig(calibratedPage());
+  const partial = (await calibrate(same, { press: [0] })).result;
+  assert.equal(partial.outcome, 'unconfirmed');
+  assert.equal(partial.identity, 'partial');
+  assert.deepEqual(partial.problems, [j2w68CalibrationPartialProblem]);
+  assert.equal(isSameLiveDevice(partial.after, partial.after), false);
+
+  // No key at all, with a complete calibration of another unit.
+  const none = (await calibrate(rig(uncalibrated(), { calibrationOtherUnit: true }), { press: [] })).result;
+  assert.equal(none.outcome, 'unconfirmed');
+  assert.deepEqual(none.problems, [j2w68CalibrationPartialProblem]);
+  assert.equal(isSameLiveDevice(none.after, none.after), false);
 });

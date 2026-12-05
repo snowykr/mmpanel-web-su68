@@ -1730,9 +1730,11 @@ export type J2w68CalibrationResult = {
   // The firmware stores exactly this as the record's min (claude-mmpanel-calcancel-…), so it
   // identifies the keyboard that returns: see `identity`.
   minima: (number | null)[];
-  // matched: every pressed key's new min equals its streamed minimum; mismatch: one does not
-  // (it may be a different keyboard); unchecked: no new page 0x18 was read.
-  identity: 'matched' | 'mismatch' | 'unchecked';
+  // matched: all 68 keys were pressed and every new min equals its streamed minimum;
+  // mismatch: a pressed key's does not (it may be a different keyboard); partial: fewer than
+  // 68 keys were pressed, so a match could be a coincidence and identity is not established;
+  // unchecked: no new page 0x18 was read.
+  identity: 'matched' | 'mismatch' | 'partial' | 'unchecked';
   streamFrames: number;
   ended: boolean; // the end frame was sent
   disconnected: boolean;
@@ -1744,6 +1746,7 @@ export type J2w68CalibrationResult = {
 export const J2W68_CAL_SAMPLES = 32;
 export const J2W68_CAL_MAX_QUEUED = 1024;
 export const j2w68CalibrationMismatchProblem = "The reconnected keyboard's calibration does not match this run; it may be a different keyboard.";
+export const j2w68CalibrationPartialProblem = 'Fewer than 68 keys were pressed, so Studio cannot confirm the returning keyboard is this one. Read the keyboard to check.';
 export type J2w68CalibrationOptions = Omit<J2w68TransactionOptions, 'signal'> & {
   signal: AbortSignal; disconnectTimeoutMs?: number; reconnectTimeoutMs?: number;
 };
@@ -1870,13 +1873,12 @@ export async function runJ2w68CalibrationOnOpenHidDevice(
           const { row, col } = J2W68_CAL_KEYS[index];
           return records[row * 15 + col].min === low ? [] : [index];
         });
-        // No pressed key, no fingerprint: the run cannot be tied to the keyboard that returned.
-        result.identity = result.keys.length === 0 ? 'unchecked' : mismatched.length ? 'mismatch' : 'matched';
-        if (result.keys.length === 0) {
-          result.problems.push('No key was pressed, so the returning keyboard cannot be matched to this run.');
-        }
+        // Identity needs all 68 keys: a few minima can match another keyboard by coincidence.
+        result.identity = mismatched.length ? 'mismatch' : result.keys.length < J2W68_CAL_KEYS.length ? 'partial' : 'matched';
         if (mismatched.length) {
           result.problems.push(`${j2w68CalibrationMismatchProblem} ${mismatched.length} of ${result.keys.length} pressed key(s) differ, the first at index ${mismatched[0]}.`);
+        } else if (result.identity === 'partial') {
+          result.problems.push(j2w68CalibrationPartialProblem);
         }
         result.problems.push(...j2w68CalibrationProblems(cal));
       }

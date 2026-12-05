@@ -57,7 +57,8 @@
 // reboot (no DEV change). The stored min of a pressed key is the lowest reading
 // it streamed, as on the real keyboard (claude-mmpanel-calcancel-…).
 // calibrationNoStore leaves page 0x18 unchanged; calibrationOtherUnit models a
-// different SU68 coming back: a complete calibration whose minima are its own.
+// different SU68 coming back: a complete calibration whose minima are its own
+// ('coincide': except the pressed keys, whose min equals what this run streamed).
 // `08 30 03`/`04` (cancel, reset) and `08 33` (MAG_MODEL) throw: never sent.
 // log.calibration records 'start', 'end' and the pressed indices. api.unplug() is a
 // cable unplug (disconnect, no return).
@@ -637,7 +638,9 @@ export function createFakeSu68(init = {}, options = {}) {
       const page = pages[0x18];
       const view = new DataView(page.buffer, page.byteOffset, page.byteLength);
       for (let position = 0; position < 75; position++) {
-        const pressed = options.calibrationOtherUnit ? calKeys.includes(position) && [1401 + position * 5, 2700 + position] : calPressed.get(position);
+        const own = calKeys.includes(position) && [1401 + position * 5, 2700 + position];
+        const pressed = !options.calibrationOtherUnit ? calPressed.get(position)
+          : options.calibrationOtherUnit === 'coincide' && calPressed.has(position) ? [calPressed.get(position)[0], 2700 + position] : own;
         if (!calKeys.includes(position)) page.fill(0, position * 6, position * 6 + 6);
         else if (pressed) { view.setUint16(position * 6, 0, true); view.setUint16(position * 6 + 2, pressed[0], true); view.setUint16(position * 6 + 4, pressed[1], true); }
       }

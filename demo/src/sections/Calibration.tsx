@@ -83,7 +83,7 @@ export function Calibration({ busy, debug, scene, firmware, calibration, confirm
                 <div className="button-row">
                   <button className="primary" type="button" disabled={done.size === 0} onClick={onFinish}>Finish calibration</button>
                 </div>
-                {done.size > 0 && missing > 0 && <Hint>{missing} key{missing === 1 ? '' : 's'} not pressed yet; all {J2W68_CAL_KEYS.length} are recommended.</Hint>}
+                {done.size > 0 && missing > 0 && <Hint>{missing} key{missing === 1 ? '' : 's'} not pressed yet. Finish now: Studio won't reconnect automatically.</Hint>}
                 <Hint>Nothing else is sent while calibrating. Disconnect leaves the keyboard calibrating.</Hint>
               </>}
               {running && calibration.phase === 'finishing' && <p className="status" role="status">Finishing: the keyboard saves the calibration and restarts…</p>}

@@ -105,7 +105,7 @@ async function run(page, url, scenario) {
       for (let i = 0; i < pressed; i++) fake.pressCalibrationKey(i);
       const count = await note(`${pressed} of 68 done`);
       await poll('done keys', () => doneKeys() === pressed);
-      const missingHint = document.body.textContent.match(/\d+ keys? not pressed yet[^.]*/)?.[0] ?? '';
+      const missingHint = document.body.textContent.match(/\d+ keys? not pressed yet\.[^.]*\./)?.[0] ?? '';
       const quiet = fake.log.requests.length - requestsAtStart;
       if (scenario === 'unplug' || scenario === 'disconnect') {
         if (scenario === 'unplug') fake.unplug(); else await click('Disconnect');
@@ -152,7 +152,7 @@ async function run(page, url, scenario) {
       assert.deepEqual(result.writes, [START, END]);
       assert.match(result.unsaved, /No unsaved changes recorded/, 'the restart discarded the unsaved edit');
     } else if (scenario === 'unconfirmed') {
-      assert.match(result.missingHint, /^65 keys not pressed yet/);
+      assert.equal(result.missingHint, "65 keys not pressed yet. Finish now: Studio won't reconnect automatically.");
       assert.deepEqual(result.writes, [START, END], 'never retried');
       assert.match(result.notes[0], /Page 0x18 is unchanged/);
     } else if (scenario === 'otherUnit') {
