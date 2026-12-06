@@ -10,7 +10,7 @@ import { importSpecifiers as specifiersOf } from '../support/import-specifiers.m
 const root = path.resolve(import.meta.dirname, '..', '..');
 const specifiers = file => specifiersOf(readFileSync(file, 'utf8'));
 const sources = dir => readdirSync(dir, { recursive: true, withFileTypes: true })
-  .filter(entry => entry.isFile() && /\.tsx?$/.test(entry.name))
+  .filter(entry => entry.isFile() && /\.(?:[cm]?[jt]s|[jt]sx)$/.test(entry.name))
   .map(entry => path.join(entry.parentPath, entry.name));
 
 test('the specifier scan sees every import form', () => {
