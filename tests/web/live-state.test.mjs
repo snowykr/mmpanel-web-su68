@@ -6,7 +6,7 @@ import {
   readOwnedSu68Scene, readOwnedSu68Session, saveOwnedSu68, writeOwnedSu68, applyOwnedSu68Edit, applyOwnedSu68MagneticBatch,
 } from '../../web/src/liveReadSession.ts';
 import {
-  adoptScene, adoptSnapshot, afterBatch, afterFailure, afterMagneticEdit, afterSave, afterWrite,
+  adoptScene, adoptSnapshot, afterBatch, afterBatchFailure, afterFailure, afterMagneticEdit, afterSave, afterWrite,
   clearUnsaved, emptyLiveState, hidDisconnected, markUnsaved, saveBase, sessionDisconnected,
   knownMacroSteps, stepCheckNote, unconfirmedMacroRecords, unsavedFamilyOf, writeBase,
 } from '../../web/src/liveState.ts';
@@ -72,11 +72,17 @@ test('a verified edit stays saveable after another bank is read and after activa
 });
 
 test('an unconfirmed write forgets the images it read and the snapshot of an affected bank', async () => {
-  const { hid } = rig({ onWrite(logical, f) { if (logical[1] === 0x31) f.pages[0x19][0] ^= 1; return undefined; } });
+  // The second magnetic write reaches the keyboard and another bank changes with it.
+  let writes = 0;
+  const { hid } = rig({ onWrite(logical, f) { if (logical[1] === 0x31 && ++writes === 2) f.pages[0x19][0] ^= 1; return undefined; } });
   let state = adoptSnapshot(emptyLiveState, await readOwnedSu68Session(hid, signal(), undefined, { bank: 3 }));
   state = adoptScene(state, await readOwnedSu68Scene(hid, signal(), ['light'], state.snapshot));
+  const first = { kind: 'mag', bank: 2, row: 4, col: 4, patch: { fixDownValue: 185 } };
+  const confirmed = await writeOwnedSu68(hid, signal(), first, writeBase(state, first, 'm3'), state.snapshot);
+  assert.equal(confirmed.outcome, 'applied');
+  state = afterWrite(state, first, confirmed, 'Right Alt', ['dev', 'm1', 'm2', 'm3']).state;
   const request = { kind: 'mag', bank: 2, row: 4, col: 5, patch: { fixDownValue: 190 } };
-  const result = await writeOwnedSu68(hid, signal(), request, writeBase(state, request, 'm3'), state.snapshot);
+  const result = await writeOwnedSu68(hid, signal(), request, writeBase(state, request, 'm3'), state.scene);
   const next = afterWrite(state, request, result, 'Space', ['dev', 'm1', 'm2', 'm3']);
   assert.equal(result.outcome, 'unconfirmed');
   assert.equal(next.note.tone, 'alert');
@@ -85,7 +91,8 @@ test('an unconfirmed write forgets the images it read and the snapshot of an aff
   assert.deepEqual(Object.keys(next.state.scene.images), ['light']);
   // The frame was sent, so the bank may hold the edit: it is listed as "outcome unknown", which
   // auto-save leaves to the Save button.
-  assert.deepEqual(next.state.unsaved, [{ family: 'm3', changes: ['Space: outcome unknown (not confirmed)'] }]);
+  // The confirmed edit's entry stays beside it.
+  assert.deepEqual(next.state.unsaved, [{ family: 'm3', changes: ['Right Alt', 'Space: outcome unknown (not confirmed)'] }]);
 });
 
 test('outcome wording: unverifiable EQ is never "verified"; AirRate is self-saving; tokens that do not change rest on SAVE_END', () => {
@@ -134,6 +141,16 @@ test('a pre-send failure changes nothing; any other failure forgets the images',
   const other = afterFailure(state, new Error('session lost'), 'Write', ['dev', 'm1', 'm2', 'm3']);
   assert.equal(other.state.snapshot, null);
   assert.match(other.error, /did not complete: session lost/);
+  assert.deepEqual(other.state.unsaved, []);
+  // With the table the write may have changed: a failure after the pre-send checks lists it as
+  // "outcome unknown"; a pre-send failure still changes nothing.
+  const table = { family: 'm1', owner: state.snapshot };
+  assert.equal(afterFailure(state, new J2w68StaleError('x'), 'Write', ['dev', 'm1', 'm2', 'm3'], table).state, state);
+  const listed = afterFailure(state, new Error('session lost'), 'Write', ['dev', 'm1', 'm2', 'm3'], table);
+  assert.deepEqual(listed.state.unsaved, [{ family: 'm1', changes: ['Write: outcome unknown (not confirmed)'] }]);
+  // A magnetic batch that stopped: the verified records and then the unknown one.
+  const stopped = afterBatchFailure(state, Object.assign(new Error('record 2 was not confirmed'), { applied: [1], baseline: state.snapshot }), 'Batch', 1);
+  assert.deepEqual(stopped.state.unsaved, [{ family: 'm1', changes: ['Batch (1 record(s), then stopped)', 'Batch: outcome unknown (not confirmed)'] }]);
 });
 
 test('a HID disconnect of the bound device clears images, snapshot, restore handle and unsaved list', async () => {
