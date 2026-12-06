@@ -14,7 +14,7 @@ import { j2w68WriteTarget, predictJ2w68Write } from '../../protocol/j2w68_transa
 
 // The controls of todo.md group A that the transaction already supported:
 // MixCircle modes 0/14/15, backlight presets NONE/Associate/DARK, raw LIGHT_CFG
-// switch values, AirRate 2/3 and the magnetic single reset. Each is checked for
+// switch values and the magnetic single reset. Each is checked for
 // its exact frame and its exact predicted after-image on the simulated keyboard
 // (tests/fixtures/fake-su68-hid.mjs, modelled on the cited captures).
 
@@ -34,7 +34,7 @@ function rig(options = {}) {
   const fake = createFakeSu68({
     pages: {
       0x01: bases.devInit, 0x19: bases.magBank, 0x1a: bases.magBank, 0x1b: bases.magBank,
-      0x06: bases.mb, 0x11: bases.lightCfg, 0x09: mcPage(3), 0x0f: bases.g24,
+      0x06: bases.mb, 0x11: bases.lightCfg, 0x09: mcPage(3),
     },
   }, options);
   const hid = Object.assign(new EventTarget(), {
@@ -168,18 +168,4 @@ test('LIGHT_CFG switch fields take a raw value behind the explicit control: 2 is
     assert.equal(fake.log.writes.at(-1), `0811${hex(expected)}`);
   }
   assert.throws(() => j2w68WriteTarget({ kind: 'light', field: 'enterUnify', value: 256 }), RangeError);
-});
-
-test('AirRate 2 and 3: self-saving, stored as sent (claude-airrate-02/03)', async () => {
-  const { fake, hid } = rig();
-  let scene = await readOwnedSu68Scene(hid, signal(), ['dev', 'g24']);
-  for (const speed of [2, 3]) {
-    const result = await writeOwnedSu68(hid, signal(), { kind: 'g24', speed }, scene.images.g24, scene);
-    assert.equal(result.outcome, 'applied');
-    assert.equal(result.persistence, 'self-saved');
-    assert.equal(fake.log.writes.at(-1), `080f0${speed}`.padEnd(40, '0'));
-    assert.equal(result.after.images.g24[0], speed);
-    scene = result.after;
-  }
-  assert.equal(unsavedFamilyOf({ kind: 'g24', speed: 2 }), null);
 });

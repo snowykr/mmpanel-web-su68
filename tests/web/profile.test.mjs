@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { freshProfile, getTrigger, normalizeTravel, presets, setTrigger } from '../../web/src/profile.ts';
+import { freshProfile, getTrigger, isImportedProfile, normalizeTravel, presets, setTrigger } from '../../web/src/profile.ts';
 
 test('editing a trigger preserves the profile baseline and other keys', () => {
   const original = freshProfile();
@@ -29,4 +29,22 @@ test('a preset snapshot has independent settings and overrides', () => {
   assert.equal(getTrigger(updated, 'key-0-0').actuationMm, 4);
   assert.equal(getTrigger(preset, 'key-0-0').actuationMm, 0.8);
   assert.equal(preset.lighting.brightness, freshProfile().lighting.brightness);
+});
+
+test('draft import accepts a freshly generated draft export', () => {
+  assert.equal(isImportedProfile(freshProfile()), true);
+});
+
+test('draft import accepts a draft after the trigger and lighting change', () => {
+  const draft = freshProfile();
+  draft.trigger = { actuationMm: 0.5, enabled: false, pressMm: 0.1, releaseMm: 0.2 };
+  draft.lighting = { mode: 'solid', color: '#ffffff', brightness: 10, speed: 90 };
+  assert.equal(isImportedProfile(draft), true);
+});
+
+test('draft import rejects unrelated or incomplete JSON', () => {
+  for (const value of [null, {}, { hello: 'world' }, [], { trigger: { actuationMm: 1 } },
+    { ...freshProfile(), lighting: { mode: 'nope' } }, { ...freshProfile(), response: 'Turbo' }]) {
+    assert.equal(isImportedProfile(value), false, JSON.stringify(value));
+  }
 });

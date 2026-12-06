@@ -4,7 +4,6 @@ import { readJ2w68MacroDescriptor } from '../../protocol/decode_j2w68.ts';
 import { readJ2w68PageOnOpenHidDevice } from '../../protocol/read_j2w68_webhid.ts';
 import { readCounterStrakeMode, readProgrammingBindings } from '../../protocol/j2w68_page_probe.ts';
 
-
 const txMask = Buffer.from('8e96ce6af272994858612758e89a7f0195eeed2f', 'hex');
 const rxMask = Buffer.from('6a6d64663f2ef0430a41ea8f2bfce0e7d5527ba5', 'hex');
 
@@ -211,23 +210,6 @@ test('does not mistake stale target bytes for an advanced Programming assignment
   }
 });
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 test('identifies counter-strafe only from consistent markers in a complete layer-3 image', () => {
   const body = new Uint8Array(4808);
   assert.equal(readCounterStrakeMode(0x13, body), 'off');
@@ -242,11 +224,3 @@ test('identifies counter-strafe only from consistent markers in a complete layer
   assert.equal(readCounterStrakeMode(0x02, body), null, 'a layer-1 marker does not identify the mode');
   assert.equal(readCounterStrakeMode(0x13, new Uint8Array(3208)), null, 'the advertised projection is not a full page');
 });
-
-
-
-
-
-
-
-
