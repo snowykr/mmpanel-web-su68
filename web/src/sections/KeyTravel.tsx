@@ -32,13 +32,14 @@ type KeyPatch = Record<MagneticField, number>;
 // typing the raw 180 (180 mm) is refused; debug mode takes any value of the 16-bit field. A
 // stored value beyond a range is shown exactly while the slider rests at its end.
 const sliderStep = 10;
-const sliders: Record<TravelKey, { min: number; max: number }> = {
+const sliders: Record<TravelKey, { min: number; max: number; floor?: number }> = {
   fixedPress: { min: 10, max: 400 },
   fixedRelease: { min: 0, max: 400 },
   fixedDead: { min: 0, max: 400 },
   rtPress: { min: 10, max: RT_TRAVEL_RAW },
   rtRelease: { min: 10, max: RT_TRAVEL_RAW },
-  rtHead: { min: 0, max: RT_HEAD_RAW_MAX },
+  // 0 is off; the stock slider's lowest head above that is 0.050 mm.
+  rtHead: { min: 0, max: RT_HEAD_RAW_MAX, floor: sliderStep },
 };
 const isRtPair = (key: MagneticField): key is RtPairField => key === 'rtHead' || key === 'rtPress';
 type RtField = RtPairField | 'rtRelease';
@@ -139,7 +140,7 @@ function LiveKeyMap({ snapshot, selected, onSelect }: { snapshot: Snapshot | nul
 // values. `raw` is the stored value. `onCommit` is called once per finished change (the slider
 // released, the field left or Enter), never while dragging or typing.
 function TravelField({ label, raw, slider, disabled, debug, onCommit, onPreview, zeroLabel }: {
-  label: string; raw: number | undefined; slider: { min: number; max: number }; disabled: boolean; debug: boolean;
+  label: string; raw: number | undefined; slider: { min: number; max: number; floor?: number }; disabled: boolean; debug: boolean;
   onCommit: (raw: number) => void;
   // The value being dragged or typed before it is committed (null when there is none).
   onPreview?: (raw: number | null) => void;
@@ -151,7 +152,9 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit, onPreview,
   // An edit in progress is dropped when another task disables the field: it was never written.
   if (disabled && (text !== null || drag !== null)) { setText(null); setDrag(null); }
   const limit = debug ? { min: 0, max: TRAVEL_RAW_MAX } : slider;
-  const typed = text === null ? null : travelRaw(text, limit.min, limit.max);
+  const inRange = text === null ? null : travelRaw(text, limit.min, limit.max);
+  // `floor`: the lowest value above zero the field takes outside debug mode.
+  const typed = inRange !== null && !debug && slider.floor !== undefined && inRange > 0 && inRange < slider.floor ? null : inRange;
   // The slider follows a valid typed value, as the other field of an RT pair follows its preview.
   const shown = drag ?? typed ?? raw;
   const commit = (value: number | null) => { if (value !== null && raw !== undefined && value !== raw) onCommit(value); };
@@ -214,9 +217,10 @@ function SingleKey({ status, debug, snapshot, restorePosition, onApply, onRestor
   const resetBlocked = editDisabled || !record || reserved !== 0 || isResetDefault;
   const [row, column] = selected.split(':').map(Number);
   const keyName = su68Labels[row]?.[column] ?? 'Key';
-  // As in the stock RT view: RT head and RT press share the travel (setting one pulls the other
-  // back when together they would exceed 3.400 mm), and changing an RT value turns rapid trigger
-  // on. Debug mode writes exactly what is entered.
+  // As the stock RT view: RT head and RT press share the travel (setting one pulls the other back
+  // when together they would exceed 3.400 mm; seen on the stock screen), and changing an RT value
+  // turns rapid trigger on (stock's RT view forces the flag in the copy it saves; read from its
+  // code, a stock save was not captured). Debug mode writes exactly what is entered.
   const [preview, setPreview] = useState<{ key: RtField; raw: number } | null>(null);
   const changeOf = (key: MagneticField, raw: number): Partial<KeyPatch> => {
     if (debug || !record || !isRtField(key)) return { [key]: raw };
