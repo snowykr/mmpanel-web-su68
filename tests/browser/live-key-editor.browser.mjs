@@ -165,7 +165,9 @@ export async function verifyLiveKeyEditor(page) {
       const storedOver = [rt('RT head').value, rt('RT press').value, patches.length - beforeOver];
       // Several keys writes one field per key: a value that would need a key's other field to give
       // way is refused with the key named, and nothing is sent.
-      await render(matrix(180), { debug: false });
+      const many = matrix(180);
+      many.records.push(...[2, 3, 4].map(column => ({ ...many.records[0], column })));
+      await render(many, { debug: false });
       await act(() => [...host.querySelectorAll('[role="tab"]')].find(el => el.textContent.trim() === 'Several keys').click());
       const several = () => host.querySelector('section[aria-label="Several keys"]');
       await act(() => {
@@ -184,11 +186,26 @@ export async function verifyLiveKeyEditor(page) {
       await act(() => host.querySelector('[aria-label="Keys to edit together"] button[aria-label^="A, row 2, column 1"]').click());
       const applyButton = () => [...several().querySelectorAll('button')].find(el => el.textContent.trim().startsWith('Apply RT press'));
       await setNew('3.4');
+      // Four keys over the limit: three are named, the rest counted.
+      const others = async () => { for (const name of ['S', 'D', 'F']) await act(() => host.querySelector(`[aria-label="Keys to edit together"] button[aria-label^="${name}, row 2"]`).click()); };
+      await others();
+      const batchMany = several().querySelector('p.status')?.textContent.replace(/\s+/g, ' ').trim() ?? '';
+      await others();
       const batchRefused = [applyButton().disabled, several().querySelector('p.status')?.textContent.replace(/\s+/g, ' ').trim() ?? '', batches.length];
       await setNew('3.15');
       const batchAllowed = [applyButton().disabled, several().querySelector('p.status') === null];
       await act(() => applyButton().click());
       const batchSent = batches.at(-1);
+      // RT head 0 reads Off in this editor too.
+      await act(() => {
+        const setting = several().querySelector('select');
+        setting.value = 'rtHead';
+        setting.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      const newHead = several().querySelector('input[type="number"][aria-label="New RT head (mm)"]');
+      await act(() => { setValue(newHead, '0'); newHead.dispatchEvent(new Event('input', { bubbles: true })); });
+      await act(() => { newHead.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); });
+      const batchHeadOff = [several().querySelector('.travel-zero')?.textContent ?? '', applyButton()?.textContent ?? [...several().querySelectorAll('button')].find(el => el.textContent.trim().startsWith('Apply'))?.textContent.trim()];
       const outcomes = [{ row: 2, column: 1, state: 'verified' }, { row: 4, column: 5, state: 'stopped' },
         { row: 0, column: 0, state: 'skipped' }, { row: 0, column: 1, state: 'not-attempted' }];
       const batch = { field: 'fixedPress', value: 220, applied: 1, skipped: 1, failure: { message: 'Stopped', outcomes }, readback: null };
@@ -201,7 +218,7 @@ export async function verifyLiveKeyEditor(page) {
       const collateral = host.textContent.includes('2 changed byte(s) outside the selected records.');
       return { initial, typing, escaped, committed, refusedTexts, writing, written, dragging, released, grid, offGrid, lastApplied, boardValue,
         droppedOnDisable, debugBeyond, storedBeyond, refusedOutside, insideRange, ranges, pressPreview, pressToTop, releaseToTop, headFits, headOff,
-        headPreview, headSmall, headToTop, debugPair, storedOver, batchRefused, batchAllowed, batchSent, applied: applied.slice(0, 4), unresolved, reconciliation, collateral, width: innerWidth, height: innerHeight };
+        headPreview, headSmall, headToTop, debugPair, storedOver, batchMany, batchRefused, batchAllowed, batchSent, batchHeadOff, applied: applied.slice(0, 4), unresolved, reconciliation, collateral, width: innerWidth, height: innerHeight };
     } finally {
       await act(() => root.unmount());
       globalThis.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;
@@ -221,7 +238,8 @@ export async function verifyLiveKeyEditor(page) {
     headOff: 'Off', headPreview: '3.350', headSmall: [10, 670, 30], headToTop: [300, 380, 30], debugPair: [300, 680, 30],
     storedOver: ['1.500', '3.400', 0],
     batchRefused: [true, 'Not sent: over 3.400 mm with the RT head of A.', 0],
-    batchAllowed: [false, true], batchSent: [1, 'rtPress', 630],
+    batchMany: 'Not sent: over 3.400 mm with the RT head of A, S, D and 1 more.',
+    batchAllowed: [false, true], batchSent: [1, 'rtPress', 630], batchHeadOff: ['Off', 'Apply RT head off to 1 selected'],
     applied: [[2, 1, 190, 0, 50], [2, 1, 200, 0, 50], [2, 1, 300, 0, 50], [2, 1, 185, 1, 50]],
     unresolved: Array(4).fill('Not compared'),
     reconciliation: [['Applied and verified', 'Matches verified edit'], ['Stopped here (edit unverified)', '1 byte(s) differ from pre-batch record'],

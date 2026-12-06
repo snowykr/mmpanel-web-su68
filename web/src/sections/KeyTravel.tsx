@@ -368,7 +368,8 @@ function MultiKey({ status, debug, snapshot, batch, onApplyMagneticBatch }: Pick
       <Su68Board label="Keys to edit together" className="matrix-grid" renderKey={({ row, column, label }, style) => {
         const position = eligibleByPosition.get(`${row}:${column}`);
         if (!position) return <span key={`${row}:${column}`} className="key-cell unbound" style={style} aria-hidden="true"><span className="key-label">{label}</span></span>;
-        const shown = field === 'rtFlag' ? (position.record.rtFlag === 1 ? 'On' : 'Off') : travelMm(position.record[field]);
+        const shown = field === 'rtFlag' ? (position.record.rtFlag === 1 ? 'On' : 'Off')
+          : field === 'rtHead' && position.record.rtHead === 0 ? 'Off' : travelMm(position.record[field]);
         return (
           <button key={position.id} type="button" className="key-cell" style={style} aria-pressed={selection.has(position.id)}
             disabled={interactionBlocked}
@@ -401,7 +402,8 @@ function MultiKey({ status, debug, snapshot, batch, onApplyMagneticBatch }: Pick
                   <span>Rapid trigger</span><span className="switch-state">{value === 1 ? 'On' : 'Off'}</span><span className="switch-track" aria-hidden="true" />
                 </button>
               </div>
-              : <TravelField label={`New ${fieldLabel}`} raw={value} slider={sliders[field]} disabled={busy} debug={debug} onCommit={setValue} />}
+              : <TravelField label={`New ${fieldLabel}`} raw={value} slider={sliders[field]} disabled={busy} debug={debug} onCommit={setValue}
+                zeroLabel={field === 'rtHead' ? 'Off' : undefined} />}
           </div>
           <div className="button-row">
             {eligible.length > 0 && <label className="check"><input type="checkbox" checked={allSelected} disabled={interactionBlocked}
@@ -417,7 +419,7 @@ function MultiKey({ status, debug, snapshot, batch, onApplyMagneticBatch }: Pick
             <span className="hint">{selected.length} selected · {changed} will change</span>
           </div>
           {overTravel.length > 0 && isRtPair(field) && <p className="status" role="status">
-            Not sent: over {travelMm(RT_TRAVEL_RAW)} mm with the {magneticFieldNames[rtPairOther(field)]} of {overTravel.map(position => position.label).join(', ')}.</p>}
+            Not sent: over {travelMm(RT_TRAVEL_RAW)} mm with the {magneticFieldNames[rtPairOther(field)]} of {overTravel.slice(0, 3).map(position => position.label).join(', ')}{overTravel.length > 3 ? ` and ${overTravel.length - 3} more` : ''}.</p>}
           {batch && <p className="status" role={batch.failure ? 'alert' : 'status'}>
             Last batch at {batchFieldLabel(batch.field)} {batchValueText(batch.field, batch.value)}: {batch.applied} applied, {batch.skipped} skipped (already at that value).{batch.failure ? ` ${batch.failure.message}` : ''}
           </p>}
