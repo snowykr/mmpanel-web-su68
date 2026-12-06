@@ -404,7 +404,7 @@ export function afterWrite(
     ? `${label}: applied and verified. ${isCombo ? comboSavedNote : 'G24_SET is self-saving: the keyboard saved it itself.'}`
     : result.persistence === 'unknown'
       ? `${label}: applied and verified, but the keyboard did not report its self-save; persistence is unknown.`
-      : `${label}: verified by complete readback. ${ramNote}`;
+      : `${label}: verified by complete readback.${request.kind === 'mb-eq' ? ' The EQ gains cannot be read back and were not checked.' : ''} ${ramNote}`;
   return { state: next, note: { tone: 'status', text, detail } };
 }
 
