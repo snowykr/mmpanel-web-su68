@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { su68Matrix } from '../su68Matrix';
 import {
   J2W68_COLUMNS, J2W68_MEDIA_COMMANDS, J2W68_MOUSE_ACTIONS, J2W68_RAPID_FIRE_DEFAULT_INTERVAL, J2W68_ROWS,
@@ -45,8 +45,10 @@ function TargetKey({ label, row, col, picking, onPick }: { label: string; row: n
   );
 }
 
-export function KeymapAssign({ busy, debug, scene, onWrite, onRunPlan, position, setPosition, onOpenMacros }: WriteProps & {
+export function KeymapAssign({ busy, debug, scene, onWrite, onRunPlan, position, setPosition, onOpenMacros, boardControls }: WriteProps & {
   page: Uint8Array | undefined; position: number; setPosition: (index: number) => void; onOpenMacros: () => void;
+  // Shown in the row above the board (the layer's layout control).
+  boardControls?: ReactNode;
 }) {
   const { row, column: col } = su68Matrix[position];
   const [type, setType] = useState<AssignType>('key');
@@ -121,11 +123,21 @@ export function KeymapAssign({ busy, debug, scene, onWrite, onRunPlan, position,
     : null;
 
   return (
-    <Workbench board={board} above={boardHead}>
+    <Workbench board={board} above={(boardHead || boardControls) && <div className="board-above">{boardHead}{boardControls}</div>}>
     <section className="card inspector" aria-label="Assign">
       <div className="card-head">
         <h3>{target}{layerName ? ` · ${layerName[0].toUpperCase()}${layerName.slice(1)}` : ''}</h3>
         {record && <span className="pill" role="status">{assignmentText(record, isDefault)}</span>}
+        <div className="card-actions" role="group" aria-label="Key actions">
+          {locked
+            ? <button className="quiet" type="button" disabled={lockBlocked || !locked}
+              onClick={() => key && onWrite({ kind: 'key-lock', ...key, locked: 0 }, `Unlock ${target}`)}>Unlock key</button>
+            : <button className="quiet" type="button" disabled={lockBlocked || locked}
+              title="Disabling keeps the key's assignment; a disabled key takes no other change until it is unlocked."
+              onClick={() => key && onWrite({ kind: 'key-lock', ...key, locked: 1 }, `Lock ${target}`)}>Disable key</button>}
+          <button className="quiet" type="button" disabled={blocked || locked || !resettable}
+            onClick={() => key && onWrite({ kind: 'key-reset', ...key }, `Reset ${target}`)}>Reset key to default</button>
+        </div>
       </div>
       <div className="card-body">
         {keyEditsRefused(scene) && <p className="hint" role="status">{macLayerReason}</p>}
@@ -147,7 +159,7 @@ export function KeymapAssign({ busy, debug, scene, onWrite, onRunPlan, position,
         <Tabs id={typeTabs} label="Assignment type" size="small" value={type} onChange={value => { setType(value); setPicking(null); }} options={assignTypes} />
 
         <TabPanel tabs={typeTabs} value={type}>
-        {type === 'key' && <>
+        {type === 'key' && <div className="form-line">
           <div className="field-grid">
             <TargetKey label="Target key" row={desRow} col={desCol} picking={picking === 'remap'} onPick={() => setPicking(value => value === 'remap' ? null : 'remap')} />
             {rapidSelect}
@@ -160,9 +172,9 @@ export function KeymapAssign({ busy, debug, scene, onWrite, onRunPlan, position,
             <button className="primary" type="button" disabled={setBlocked} onClick={() => writeRemap('key')}>Assign key</button>
             {setHint}
           </div>
-        </>}
+        </div>}
 
-        {type === 'mouse' && <>
+        {type === 'mouse' && <div className="form-line">
           <div className="field-grid">
             <SelectField label="Mouse action" value={mouseAction} options={J2W68_MOUSE_ACTIONS.map(({ label }, i) => [i, label] as const)} onChange={setMouseAction} />
             {rapidSelect}
@@ -172,9 +184,9 @@ export function KeymapAssign({ busy, debug, scene, onWrite, onRunPlan, position,
             {setHint}
           </div>
           <Hint>To change a key remap to a mouse action, reset the key first.</Hint>
-        </>}
+        </div>}
 
-        {type === 'dks' && <>
+        {type === 'dks' && <div className="form-line">
           <Tabs id={dksTabs} label="DKS target" size="small" value={dksKind} onChange={setDksKind}
             options={[{ id: 'key', label: 'Key' }, { id: 'mouse', label: 'Mouse button' }]} />
           <TabPanel tabs={dksTabs} value={dksKind}>
@@ -200,9 +212,9 @@ export function KeymapAssign({ busy, debug, scene, onWrite, onRunPlan, position,
               `DKS on ${target}${dksKind === 'key' && dksToAll ? `, interval ${dksInterval} to all keys of ${layerName}` : ''}`)}>Assign DKS</button>
             {setHint}
           </div>
-        </>}
+        </div>}
 
-        {type === 'fn' && <>
+        {type === 'fn' && <div className="form-line">
           <div className="field-grid">
             <SelectField label="Fn layer" value={fnLayer} options={[[0, 'Layer 0'], [1, 'Layer 1'], [2, 'Layer 2'], [3, 'Layer 3']]} onChange={value => setFnLayer(value as 0 | 1 | 2 | 3)} />
           </div>
@@ -211,9 +223,9 @@ export function KeymapAssign({ busy, debug, scene, onWrite, onRunPlan, position,
               onClick={() => key && onWrite({ kind: 'key-fn', ...key, layerNum: fnLayer }, `FN on ${target}`)}>Assign Fn layer</button>
             {setHint}
           </div>
-        </>}
+        </div>}
 
-        {type === 'media' && <>
+        {type === 'media' && <div className="form-line">
           <div className="field-grid">
             <SelectField label="Media key" value={choice} onChange={setMediaChoice}
               options={[...J2W68_MEDIA_COMMANDS.map(({ index, data, label }, i) => [i, debug ? `${label} (index ${index === 0xff ? 'ff' : index}, data ${data})` : label] as const),
@@ -228,23 +240,12 @@ export function KeymapAssign({ busy, debug, scene, onWrite, onRunPlan, position,
               onClick={() => key && onWrite({ kind: 'key-media', ...key, index: media.index, data: media.data }, `Media on ${target}`)}>Assign media key</button>
             {setHint}
           </div>
-        </>}
+        </div>}
 
         {type === 'macro' && <div className="button-row">
           <button className="primary" type="button" onClick={onOpenMacros}>Edit macro for {target}</button>
         </div>}
         </TabPanel>
-
-        <div className="key-actions" role="group" aria-label="Key actions">
-          {locked
-            ? <button className="quiet" type="button" disabled={lockBlocked || !locked}
-              onClick={() => key && onWrite({ kind: 'key-lock', ...key, locked: 0 }, `Unlock ${target}`)}>Unlock key</button>
-            : <button className="quiet" type="button" disabled={lockBlocked || locked}
-              title="Disabling keeps the key's assignment; a disabled key takes no other change until it is unlocked."
-              onClick={() => key && onWrite({ kind: 'key-lock', ...key, locked: 1 }, `Lock ${target}`)}>Disable key</button>}
-          <button className="quiet" type="button" disabled={blocked || locked || !resettable}
-            onClick={() => key && onWrite({ kind: 'key-reset', ...key }, `Reset ${target}`)}>Reset key to default</button>
-        </div>
 
         {debug && <div className="debug-block">
           <p className="hint" role="status">{!page ? '' : stale.length === 0 ? `No record on ${layerName} holds stale macro RAM-address words.`

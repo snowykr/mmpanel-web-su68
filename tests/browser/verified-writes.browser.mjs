@@ -132,10 +132,10 @@ async function run(page, url, scenario) {
         return { scenario, notes, writes: [...fake.log.writes], opened: fake.device.opened,
           viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
-      const field = await poll('Actuation point field', () => [...document.querySelectorAll('label')]
-        .find(el => el.firstElementChild?.textContent === 'Actuation point')?.querySelector('input'));
-      setInput(field, 190);
-      await click('Apply');
+      // 0.950 mm is raw 190; leaving the field writes it.
+      const field = await poll('Actuation point field', () => document.querySelector('input[type="number"][aria-label="Actuation point (mm)"]:not([disabled])'));
+      setInput(field, '0.950');
+      field.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
       if (scenario === 'collateral') {
         notes.push(await note('was not confirmed'));
         await poll('snapshot dropped', () => [...document.querySelectorAll('[role="status"]')]

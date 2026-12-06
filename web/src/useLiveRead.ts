@@ -14,6 +14,7 @@ import { lightPageSelector, readCounterStrakeMode, readProgrammingBindings } fro
 import { j2w68ComboPageSelector, readJ2w68ComboBaseline, readJ2w68DeviceConfig, readJ2w68MacroDescriptor } from '../../protocol/decode_j2w68';
 import { j2w68BankKey, j2w68WriteTarget, type J2w68CalibrationRun } from '../../protocol/j2w68_transaction';
 import { j2w68CalibrationCheckText, verifyJ2w68CalibrationRun, type J2w68CalibrationCheck } from '../../protocol/j2w68_calibration';
+import { magneticFieldNames, magneticValueText } from './travelUnits';
 import { isSameLiveDevice } from './liveReadSession';
 import { afterCounterStrafe, planCounterStrafe, runCounterStrafe, type CounterStrafeOutcome } from './liveCounterStrafe';
 import { buildDeviceBackup, deviceBackupKeys, missingBackupImages } from './deviceBackup';
@@ -63,7 +64,7 @@ export function useLiveRead() {
   const [bank, setBank] = useState<J2w68Bank>(1);
   // Manual calibration in progress: 'running' between the start and end frames
   // (the keys seen so far), 'finishing' after the end frame until the outcome.
-  const [calibration, setCalibration] = useState<{ phase: 'running' | 'finishing'; done: readonly number[] } | null>(null);
+  const [calibration, setCalibration] = useState<{ phase: 'running' | 'finishing'; done: readonly number[]; lows: ReadonlyMap<number, number> } | null>(null);
   const calibratingRef = useRef(false);
   // After the end frame, until the outcome (the keyboard restarts meanwhile).
   const finishingRef = useRef(false);
@@ -382,18 +383,27 @@ export function useLiveRead() {
     setCalibrationRun(null);
     setCalibrationCheck(null);
     calibrationStale.current = cal;
-    const done = new Set<number>();
+    // Each key's lowest streamed reading (its fully pressed value), by stream index in first-seen order.
+    const lows = new Map<number, number>();
+    let flush: ReturnType<typeof setTimeout> | null = null;
+    const publish = () => {
+      if (flush !== null) clearTimeout(flush);
+      flush = null;
+      if (mounted.current) setCalibration(current => current && { ...current, done: [...lows.keys()], lows: new Map(lows) });
+    };
     let started = false;
     const finish = new Promise<void>(resolve => { calibrationFinish.current = resolve; });
     return task(
       (hid, signal) => calibrateOwnedSu68(hid, signal, { dev, cal }, owner, {
         trace: record, finish,
-        onStarted: () => { started = true; calibratingRef.current = true; setCalibration({ phase: 'running', done: [] }); },
-        // Only a new key index re-renders (a run streams about 2,000 frames).
+        onStarted: () => { started = true; calibratingRef.current = true; setCalibration({ phase: 'running', done: [], lows: new Map() }); },
+        // A new key shows at once; a lower reading of a known key at most every 150 ms (a run streams about 2,000 frames).
         onKey: key => {
-          if (done.has(key.index)) return;
-          done.add(key.index);
-          if (mounted.current) setCalibration(current => current && { ...current, done: [...current.done, key.index] });
+          const low = lows.get(key.index);
+          if (low !== undefined && key.reading >= low) return;
+          lows.set(key.index, key.reading);
+          if (low === undefined) publish();
+          else flush ??= setTimeout(publish, 150);
         },
         onSent: run => {
           // Kept until the next calibration, a page reload, or the check of the next read is shown.
@@ -404,6 +414,7 @@ export function useLiveRead() {
           if (mounted.current) setCalibration(current => current && { ...current, phase: 'finishing' });
         },
       }).finally(() => {
+        if (flush !== null) clearTimeout(flush);
         expectingReboot.current = null;
         calibratingRef.current = false;
         finishingRef.current = false;
@@ -541,7 +552,7 @@ export function useLiveRead() {
     setBatch(null);
     setLive(state => ({ ...state, previous: null }));
     setWriteNote(null);
-    const label = `Batch ${field} ${value} on M${baseline.bank}`;
+    const label = `Batch ${magneticFieldNames[field]} ${magneticValueText(field, value)} on M${baseline.bank}`;
     return task(
       (hid, signal) => applyOwnedSu68MagneticBatch(hid, baseline, positions, change, signal, { trace: record }),
       result => {

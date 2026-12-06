@@ -14,7 +14,8 @@ const stateText = { calibrated: 'Calibrated', uncalibrated: 'Not calibrated', ot
 // saves page 0x18 and restarts. Nothing else is sent while it runs.
 export function Calibration({ busy, debug, scene, firmware, calibration, run, check, confirmation, backupFile, onStart, onFinish, onReadScene }: {
   busy: boolean; debug: boolean; scene: LiveScene | null; firmware: string | null;
-  calibration: { phase: 'running' | 'finishing'; done: readonly number[] } | null;
+  // `lows`: each pressed key's lowest streamed reading so far, by stream index.
+  calibration: { phase: 'running' | 'finishing'; done: readonly number[]; lows: ReadonlyMap<number, number> } | null;
   // The last run not yet checked against a read, and the check of the first read after it.
   run: J2w68CalibrationRun | null; check: J2w68CalibrationCheck | null;
   confirmation: () => { lost: readonly string[]; unknown: readonly string[] };
@@ -44,14 +45,25 @@ export function Calibration({ busy, debug, scene, firmware, calibration, run, ch
       </div>
       <div className="workbench">
         <div className="workbench-board">
+          <div className="workbench-above board-head cal-legend">
+            {running ? <span><i className="cal-dot press" aria-hidden="true" /> Lowest reading of each pressed key in this run</span>
+              : <><span><i className="cal-dot rest" aria-hidden="true" /> Released (highest recorded)</span>
+                <span><i className="cal-dot press" aria-hidden="true" /> Fully pressed (lowest recorded)</span>
+                <span>Stored sensor readings per key; pressing a key lowers its reading.</span></>}
+          </div>
           <Su68Board label="Calibration keys" className="matrix-grid board-calibration" renderKey={({ row, column, label }, style) => {
             const index = indexOf.get(`${row},${column}`) ?? -1;
             const record = records?.[row * 15 + column];
             const isDone = done.has(index);
-            const value = running ? (isDone ? 'done' : '') : debug && record ? `${record.min}–${record.max}` : '';
+            // During a run only this run's streamed minimum is shown: the page read before it holds the old calibration.
+            const low = running ? calibration.lows.get(index) : undefined;
+            const stored = !running && record && index >= 0 && (record.min !== 0 || record.max !== 0) ? record : undefined;
             return <div key={`${row},${column}`} className={`key-cell${isDone ? ' cal-done' : ''}`} style={style}
-              data-done={isDone ? 'true' : undefined} aria-label={`${label}, row ${row}, column ${column}${isDone ? ', done' : ''}`}>
-              <span className="key-label">{label}</span>{value && <span className="key-value">{value}</span>}
+              data-done={isDone ? 'true' : undefined}
+              aria-label={`${label}, row ${row}, column ${column}${isDone ? `, done${low === undefined ? '' : `, pressed ${low}`}` : ''}${stored ? `, released ${stored.max}, pressed ${stored.min}` : ''}`}>
+              <span className="key-label">{label}</span>
+              {stored && <><span className="key-value cal-rest">{stored.max}</span><span className="key-value cal-press">{stored.min}</span></>}
+              {running && isDone && <span className="key-value cal-press">{low ?? 'done'}</span>}
             </div>;
           }} />
         </div>

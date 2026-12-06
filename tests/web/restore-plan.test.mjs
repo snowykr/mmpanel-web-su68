@@ -90,6 +90,11 @@ test('profile apply: one type-1 write per differing record with only its changed
   ]);
   assert.deepEqual(kinds(plan), ['mag', 'mag', 'save:mag']);
   assert.equal(plan.steps[2].request.bank, 1);
+  // Plan lines name the fields as the Key travel editor does and give millimetres.
+  assert.deepEqual(writes(plan).map(step => step.label), [
+    'M2 Q (row 1, column 1): actuation point 0.900 mm → 0.950 mm',
+    'M2 SPACE (row 4, column 5): rapid trigger off → on, RT head 0.250 mm → 0.385 mm',
+  ]);
   assert.match(reasonFor(plan, /^M2 S /), /reserved.*cannot set this byte/);
   assert.match(reasonFor(plan, /^M2 ALT \(row 4, column 9\)/), /RT flag 2/);
   assert.match(reasonFor(plan, /row 4, column 3/), /not a stock-labelled position/);

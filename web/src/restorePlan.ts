@@ -30,6 +30,7 @@ import {
   J2W68_MC_MODE_ONLY_MODES, hasJ2w68MacroLeftovers, isJ2w68CounterStrafeBaseDefault, isJ2w68KeyRecordDefault, readJ2w68CounterStrafe,
 } from '../../protocol/j2w68_expect.ts';
 import { J2W68_MB_MODE_ONLY, type J2w68CounterStrafeMode, type J2w68MacroStep } from '../../protocol/j2w68_frames.ts';
+import { magneticFieldNames, magneticValueText, type MagneticFieldKey } from './travelUnits.ts';
 
 // Families in the order a restore runs them.
 export type RestoreFamily = 'm1' | 'm2' | 'm3' | 'p1' | 'p2' | 'p3' | 'combo' | 'g24' | 'me' | 'light' | 'mb' | 'mc' | 'mt' | 'dev';
@@ -153,9 +154,10 @@ function refused(shown: J2w68Images, reason: string): RestorePlan {
 // ---------------------------------------------------------------------------
 // Magnetic banks (type-1 `08 31 01`): rt_on and six LE16 fields per record.
 
-const magFields: readonly [keyof J2w68MagFields, number, string][] = [
-  ['rtOn', 0, 'RT flag'], ['rtHeadValue', 2, 'RT head'], ['rtDownValue', 4, 'RT press'], ['rtUpValue', 6, 'RT release'],
-  ['fixDownValue', 8, 'fixed press'], ['fixUpValue', 10, 'fixed release'], ['fixDeadValue', 12, 'fixed dead'],
+// Each field of the type-1 frame, its offset in the record and the Key travel editor's name for it.
+const magFields: readonly [keyof J2w68MagFields, number, MagneticFieldKey][] = [
+  ['rtOn', 0, 'rtFlag'], ['rtHeadValue', 2, 'rtHead'], ['rtDownValue', 4, 'rtPress'], ['rtUpValue', 6, 'rtRelease'],
+  ['fixDownValue', 8, 'fixedPress'], ['fixUpValue', 10, 'fixedRelease'], ['fixDeadValue', 12, 'fixedDead'],
 ];
 
 function fieldValue(bytes: Uint8Array, offset: number, at: number) {
@@ -186,10 +188,10 @@ function planBank(sim: Simulation, bank: 0 | 1 | 2, target: Uint8Array, out: Not
     }
     const patch: Partial<J2w68MagFields> = {};
     const changes: string[] = [];
-    for (const [name, at, label] of magFields) {
+    for (const [name, at, field] of magFields) {
       const wanted = fieldValue(target, o, at);
       const now = fieldValue(current, o, at);
-      if (wanted !== now) { patch[name] = wanted; changes.push(`${label} ${now} → ${wanted}`); }
+      if (wanted !== now) { patch[name] = wanted; changes.push(`${magneticFieldNames[field]} ${magneticValueText(field, now)} → ${magneticValueText(field, wanted)}`); }
     }
     try {
       sim.write(family, { kind: 'mag', bank, row, col, patch }, `${item}: ${changes.join(', ')}`);

@@ -76,7 +76,8 @@ export function j2w68CalibrationProblems(page: Uint8Array): string[] {
 }
 
 // One `08 30 11 …` stream frame: key index (byte 5), a LE reading (6–7) and a LE
-// value of about 2,300–3,000 (8–9, probably the recorded extreme). Null for any
+// value of about 2,500–2,900 (8–9, which never decreases within a key; the saved
+// max is its last value or 1–3 above it). Null for any
 // other frame or an index outside 0–67.
 export function decodeJ2w68CalibrationInput(logical: Uint8Array) {
   if (logical.length < 10 || logical[0] !== 0x08 || logical[1] !== 0x30 || logical[2] !== 0x11) return null;

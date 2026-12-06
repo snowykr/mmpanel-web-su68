@@ -15,6 +15,7 @@ export async function verifyLiveKeyEditor(page) {
     const previousActEnvironment = globalThis.IS_REACT_ACT_ENVIRONMENT;
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
+    // A (2,1) with the given actuation point and SPACE (4,5) at 240.
     const matrix = fixedPress => ({
       bank: 1, activeMagneticLayer: 0, crc: 0, rawBank: new Uint8Array(1052),
       records: [
@@ -22,45 +23,100 @@ export async function verifyLiveKeyEditor(page) {
         { row: 4, column: 5, fixedPress: 240, fixedRelease: 30, fixedDead: 0, rtFlag: 0, rtHead: 60, rtPress: 31, rtRelease: 29 },
       ],
     });
-    let applyCalls = 0;
+    // Every onApply call: the position and the whole record to write.
+    const applied = [];
     // Debug mode shows the matrix-key select the test drives besides the board.
     const props = {
-      status: 'ready', debug: true, batch: null, restorePosition: null, bank: 1, canRestore: false, onApply: () => { applyCalls++; },
+      status: 'ready', debug: true, batch: null, restorePosition: null, bank: 1, canRestore: false,
+      onApply: (row, column, patch) => { applied.push([row, column, patch.fixedPress, patch.rtFlag, patch.rtHead]); },
     };
     const render = (snapshot, options = {}) => act(() => root.render(React.createElement(KeyTravel, { ...props, snapshot, ...options })));
     const select = () => [...host.querySelectorAll('label')].find(label => label.firstElementChild?.textContent === 'Matrix key').querySelector('select');
-    const field = () => [...host.querySelectorAll('label')].find(label => label.firstElementChild?.textContent === 'Actuation point').querySelector('input');
-    const apply = () => [...host.querySelectorAll('button')].find(button => button.textContent === 'Apply');
-    const capture = () => [select().value, Number(field().value), apply().disabled];
+    const field = () => host.querySelector('input[type="number"][aria-label="Actuation point (mm)"]');
+    const slider = () => host.querySelector('input[type="range"][aria-label="Actuation point"]');
+    const capture = () => [select().value, field().value, slider().getAttribute('aria-valuetext'), applied.length];
     const choose = value => act(() => {
       select().value = value;
       select().dispatchEvent(new Event('change', { bubbles: true }));
     });
-    const edit = value => act(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field(), String(value));
+    const setValue = (input, value) => Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, String(value));
+    const type = value => act(() => {
+      setValue(field(), value);
       field().dispatchEvent(new Event('input', { bubbles: true }));
     });
+    const leave = () => act(() => { field().dispatchEvent(new FocusEvent('focusout', { bubbles: true })); });
+    const escape = () => act(() => { field().dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    const drag = value => act(() => {
+      setValue(slider(), value);
+      slider().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const release = () => act(() => { slider().dispatchEvent(new Event('change', { bubbles: true })); });
     const byGrid = () => act(() => host.querySelector('button[aria-label="SPACE, row 4, column 5"]').click());
 
     try {
-      await render(matrix(180));
+      const first = matrix(180);
+      await render(first);
       await choose('2:1');
       const initial = capture();
-      await edit(190);
-      const draftBeforeGrid = capture();
+      // Typing writes nothing until the field is left; Escape drops the text.
+      await type('0.95');
+      const typing = capture();
+      await escape();
+      const escaped = capture();
+      // Leaving the field writes the whole record once, with only that field changed.
+      await type('0.95');
+      await leave();
+      const committed = capture();
+      // The same value, text that is not a value, and a value outside the field write nothing.
+      await type('0.900');
+      await leave();
+      await type('-1');
+      await leave();
+      await type('400');
+      await leave();
+      const refusedTexts = capture();
+      // While the write runs the committed value stays shown and the controls are disabled.
+      await type('1');
+      await leave();
+      await render(first, { status: 'reading' });
+      const writing = [...capture(), field().disabled, slider().disabled];
+      await render(matrix(200));
+      const written = capture();
+      // The slider shows the dragged value at once and writes on release, never while dragging.
+      await drag(300);
+      const dragging = capture();
+      await release();
+      const released = capture();
+      // The other key, by the board and by the select: its own stored values, no write.
       await byGrid();
       const grid = capture();
       await choose('2:1');
-      const returned = capture();
-      await edit(191);
-      const draftBeforeDropdown = capture();
-      await choose('4:5');
-      const dropdown = capture();
-      await choose('2:1');
-      await edit(192);
-      const draftBeforeRefresh = capture();
-      await render(matrix(220));
-      const refreshed = capture();
+      // A stored value off the 0.05 mm slider grid is shown exactly and is not rewritten by selecting the key.
+      await render(matrix(185));
+      const offGrid = capture();
+      // The rapid trigger switch writes at once.
+      await act(() => host.querySelector('[role="switch"][aria-label="Rapid trigger"]').click());
+      const lastApplied = applied.at(-1);
+      const boardValue = host.querySelector('button[aria-label="A, row 2, column 1"] .key-value').textContent;
+      // Typed text is dropped when another task disables the field: it was never written.
+      await type('1.1');
+      await render(matrix(185), { status: 'reading' });
+      await render(matrix(185));
+      const droppedOnDisable = [field().value, applied.length];
+      // Debug mode takes any value of the 16-bit field; otherwise a typed value must lie in the slider's
+      // range, so the raw number typed by habit (180 would be 180 mm) is refused. A stored value beyond
+      // the range is still shown exactly.
+      await type('5');
+      await leave();
+      const debugBeyond = applied.at(-1);
+      await render(matrix(1200), { debug: false });
+      const storedBeyond = [field().value, field().max, slider().value];
+      const before = applied.length;
+      for (const text of ['180', '5', '2.005', '0.01']) { await type(text); await leave(); }
+      const refusedOutside = applied.length - before;
+      await type('2');
+      await leave();
+      const insideRange = applied.at(-1);
       const outcomes = [{ row: 2, column: 1, state: 'verified' }, { row: 4, column: 5, state: 'stopped' },
         { row: 0, column: 0, state: 'skipped' }, { row: 0, column: 1, state: 'not-attempted' }];
       const batch = { field: 'fixedPress', value: 220, applied: 1, skipped: 1, failure: { message: 'Stopped', outcomes }, readback: null };
@@ -71,8 +127,8 @@ export async function verifyLiveKeyEditor(page) {
       await render(matrix(220), { batch: { ...batch, readback: { records: outcomes.map((outcome, i) => ({ ...outcome, changedBytes: i === 1 ? 1 : 0 })), outsideChangedBytes: 2 } } });
       const reconciliation = [...readbackRows()].map(row => [...row.cells].slice(1).map(cell => cell.textContent));
       const collateral = host.textContent.includes('2 changed byte(s) outside the selected records.');
-      return { initial, draftBeforeGrid, grid, returned, draftBeforeDropdown, dropdown, draftBeforeRefresh, refreshed, unresolved, reconciliation, collateral, applyCalls,
-        width: innerWidth, height: innerHeight };
+      return { initial, typing, escaped, committed, refusedTexts, writing, written, dragging, released, grid, offGrid, lastApplied, boardValue,
+        droppedOnDisable, debugBeyond, storedBeyond, refusedOutside, insideRange, applied: applied.slice(0, 4), unresolved, reconciliation, collateral, width: innerWidth, height: innerHeight };
     } finally {
       await act(() => root.unmount());
       globalThis.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;
@@ -80,12 +136,18 @@ export async function verifyLiveKeyEditor(page) {
     }
   });
   assert.deepEqual(result, {
-    initial: ['2:1', 180, true], draftBeforeGrid: ['2:1', 190, false], grid: ['4:5', 240, true],
-    returned: ['2:1', 180, true], draftBeforeDropdown: ['2:1', 191, false], dropdown: ['4:5', 240, true],
-    draftBeforeRefresh: ['2:1', 192, false], refreshed: ['2:1', 220, true],
+    initial: ['2:1', '0.900', '0.900 mm', 0], typing: ['2:1', '0.95', '0.900 mm', 0], escaped: ['2:1', '0.900', '0.900 mm', 0],
+    committed: ['2:1', '0.900', '0.900 mm', 1], refusedTexts: ['2:1', '0.900', '0.900 mm', 1],
+    writing: ['2:1', '1.000', '1.000 mm', 2, true, true], written: ['2:1', '1.000', '1.000 mm', 2],
+    dragging: ['2:1', '1.500', '1.500 mm', 2], released: ['2:1', '1.000', '1.000 mm', 3],
+    grid: ['4:5', '1.200', '1.200 mm', 3], offGrid: ['2:1', '0.925', '0.925 mm', 3],
+    lastApplied: [2, 1, 185, 1, 50], boardValue: '0.925',
+    droppedOnDisable: ['0.925', 4], debugBeyond: [2, 1, 1000, 0, 50],
+    storedBeyond: ['6.000', '2', '400'], refusedOutside: 0, insideRange: [2, 1, 400, 0, 50],
+    applied: [[2, 1, 190, 0, 50], [2, 1, 200, 0, 50], [2, 1, 300, 0, 50], [2, 1, 185, 1, 50]],
     unresolved: Array(4).fill('Not compared'),
     reconciliation: [['Applied and verified', 'Matches verified edit'], ['Stopped here (edit unverified)', '1 byte(s) differ from pre-batch record'],
-      ['Skipped (already at requested value)', 'Matches pre-batch record'], ['Not attempted', 'Matches pre-batch record']], collateral: true, applyCalls: 0,
+      ['Skipped (already at requested value)', 'Matches pre-batch record'], ['Not attempted', 'Matches pre-batch record']], collateral: true,
     width: 1280, height: 720,
   });
   return result;

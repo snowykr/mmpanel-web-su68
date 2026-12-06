@@ -1,0 +1,27 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { travelMm, travelRaw } from '../../web/src/travelUnits.ts';
+
+test('raw magnetic values are shown at the stock scale of 0.005 mm per unit', () => {
+  assert.equal(travelMm(180), '0.900');
+  assert.equal(travelMm(30), '0.150');
+  assert.equal(travelMm(0), '0.000');
+  assert.equal(travelMm(1), '0.005');
+  // Values off the slider grid or beyond the travel are shown exactly.
+  assert.equal(travelMm(185), '0.925');
+  assert.equal(travelMm(1200), '6.000');
+  assert.equal(travelMm(65535), '327.675');
+});
+
+test('typed millimetres map back to the raw value they display as', () => {
+  for (const raw of [0, 1, 20, 30, 50, 180, 185, 800, 1200, 65535]) assert.equal(travelRaw(travelMm(raw)), raw);
+  assert.equal(travelRaw('0.9'), 180);
+  assert.equal(travelRaw(' 1.5 '), 300);
+  // Between two raw units the nearer one is taken.
+  assert.equal(travelRaw('0.902'), 180);
+  assert.equal(travelRaw('0.903'), 181);
+});
+
+test('text that is not a value of the 16-bit field is refused', () => {
+  for (const text of ['', '  ', 'abc', '-0.005', '327.68', 'Infinity', 'NaN']) assert.equal(travelRaw(text), null, text);
+});

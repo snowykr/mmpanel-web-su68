@@ -161,6 +161,7 @@ export function PerKeyColours(props: WriteProps & { state: PerKeyState }) {
           {!several && <p className="hint" role="status">{!top ? 'Read the per-key lighting to edit this key.'
             : `${target}: ${top.active === 1 ? 'on' : top.active === 0 ? 'off' : `active ${top.active}`}, ${mtModeText(top.mode)}${debug
               ? `; record ${top.index} (page 0x07 bytes ${top.offset}–${top.offset + 9}); static A,R,G,B ${bytesText(top.normally.a, top.normally.r, top.normally.g, top.normally.b)}; breathing A,R,G,B ${bytesText(top.breath.a, top.breath.r, top.breath.g, top.breath.b)}` : ''}.${topMeasured ? '' : ' This key holds a value Studio cannot change.'}`}</p>}
+          <div className="form-line">
           <div className="field-grid">
             <ColourInput label="Static colour" r={argb.r} g={argb.g} b={argb.b} onChange={value => setArgb({ ...argb, ...value })} />
             <ColourInput label="Breathing colour" r={breath.r} g={breath.g} b={breath.b} onChange={value => setBreath({ ...breath, ...value })} />
@@ -185,6 +186,7 @@ export function PerKeyColours(props: WriteProps & { state: PerKeyState }) {
             <button className="primary" type="button" disabled={busy || checked.length === 0 || !k.actionReady(action)}
               onClick={() => k.runBatch(action)}>Apply to checked keys ({checked.length})</button>
           </BatchBar>}
+          </div>
         </div>
       </section>
       </TabPanel>
@@ -234,6 +236,7 @@ export function PressEffects(props: WriteProps & { state: PerKeyState }) {
           {!several && <p className="hint" role="status">{!enter ? 'Read the per-key lighting to edit this key.'
             : `${target}: ${meModeText(enter.mode)}, ${enter.custom ? `colour ${rgbHex(enter.r, enter.g, enter.b)}` : 'rainbow'}${enter.locked ? ', locked' : ''}${debug
               ? `; record ${enter.index} (page 0x08 bytes ${enter.offset}–${enter.offset + 7}); mode ${enter.mode}, custom ${enter.custom}, R,G,B ${bytesText(enter.r, enter.g, enter.b)}, locked ${enter.locked}, bytes 2–3 ${bytesText(enter.follow, enter.reserved)}` : ''}.${enterMeasured ? '' : ' This key holds a value Studio cannot change.'}`}</p>}
+          <div className="form-line">
           <div className="field-grid">
             <SelectField label="Press effect" value={effect.mode} options={meModes} onChange={mode => setEffect({ ...effect, mode })} />
             <label className="check"><input type="checkbox" checked={effect.custom === 1} onChange={event => setEffect({ ...effect, custom: event.currentTarget.checked ? 1 : 0 })} /> Use this colour (off: rainbow)</label>
@@ -250,6 +253,7 @@ export function PressEffects(props: WriteProps & { state: PerKeyState }) {
             <button className="primary" type="button" disabled={busy || checked.length === 0 || !k.actionReady('me-effect')}
               onClick={() => k.runBatch('me-effect')}>Apply to checked keys ({checked.length})</button>
           </BatchBar>}
+          </div>
         </div>
       </section>
       </TabPanel>
