@@ -276,11 +276,13 @@ async function run(page, url, scenario) {
         Object.assign(info, { focused: tipShown(), inside: tipRect.width > 100 && tipRect.left >= 0 && tipRect.right <= document.documentElement.clientWidth,
           widthFocused: document.documentElement.scrollWidth });
         // Escape closes the note while the focus stays on the icon; it opens again on the next focus.
-        await new Promise(resolve => setTimeout(resolve, 50));
-        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-        info.escaped = await poll('note closed by Escape', () => tipShown() === 'hidden' && document.activeElement === infoButton && 'hidden');
+        // (Sent on every poll: the control listens from the render after the focus.)
+        info.escaped = await poll('note closed by Escape', () => {
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          return tipShown() === 'hidden' && document.activeElement === infoButton && 'hidden';
+        });
         infoButton.blur();
-        await new Promise(resolve => setTimeout(resolve, 50));
+        await poll('note reset after blur', () => !infoButton.parentElement.classList.contains('info-closed'));
         infoButton.focus();
         info.again = await poll('note shown again', () => tipShown() === 'visible' && 'visible');
         infoButton.blur();
