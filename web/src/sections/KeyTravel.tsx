@@ -4,7 +4,8 @@ import { Su68Board } from '../Su68Board';
 import type { Su68BatchChange } from '../liveReadSession';
 import { su68BatchValueMax, type LiveBatchSummary } from '../useLiveRead';
 import type { BankSnapshot } from '../snapshotProfile';
-import { magneticFieldNames, magneticValueText, travelMm, travelRaw, TRAVEL_RAW_MAX, TRAVEL_RAW_PER_MM } from '../travelUnits';
+import { magneticFieldNames, magneticValueText, rtPairGivesWay, rtPairOther, RT_HEAD_RAW_MAX, RT_TRAVEL_RAW, travelMm, travelRaw, TRAVEL_RAW_MAX, TRAVEL_RAW_PER_MM,
+  type RtPairField } from '../travelUnits';
 import { Hint, RefreshButton, TabPanel, Tabs, Workbench } from '../ui';
 
 // Key travel (AP/RT): the magnetic records of one bank (M1, M2 or M3).
@@ -23,20 +24,23 @@ type MagneticField = typeof rawFields[number]['key'];
 type TravelKey = Exclude<MagneticField, 'rtFlag'>;
 type KeyPatch = Record<MagneticField, number>;
 
-// Slider ranges in raw units, in steps of 10 (0.05 mm, the stock slider step). They are Studio's
-// choice, not firmware limits; actuation, release and deadzone end at raw 400, the top of the stock
-// Fixed Trigger sliders (40 units). The number field takes steps of 0.005 mm within the same range, so a
-// slip such as typing the raw 180 (180 mm) is refused; debug mode takes any value of the 16-bit
-// field. A stored value beyond a range is shown exactly while the slider rests at its end.
+// Slider ranges in raw units, in steps of 10 (0.05 mm, the stock slider step). The rapid trigger
+// ranges are the stock RT view's (RT press and release to 3.400 mm, head to 1.500 mm with 0 as
+// off). Actuation, release and deadzone end at raw 400, the top of the stock Fixed Trigger
+// sliders (40 units); these three are Studio's choice, since that view was not seen on this
+// keyboard. The number field takes steps of 0.005 mm within the same range, so a slip such as
+// typing the raw 180 (180 mm) is refused; debug mode takes any value of the 16-bit field. A
+// stored value beyond a range is shown exactly while the slider rests at its end.
 const sliderStep = 10;
 const sliders: Record<TravelKey, { min: number; max: number }> = {
   fixedPress: { min: 10, max: 400 },
   fixedRelease: { min: 0, max: 400 },
   fixedDead: { min: 0, max: 400 },
-  rtPress: { min: 10, max: 200 },
-  rtRelease: { min: 10, max: 200 },
-  rtHead: { min: 0, max: 300 },
+  rtPress: { min: 10, max: RT_TRAVEL_RAW },
+  rtRelease: { min: 10, max: RT_TRAVEL_RAW },
+  rtHead: { min: 0, max: RT_HEAD_RAW_MAX },
 };
+const isRtPair = (key: MagneticField): key is RtPairField => key === 'rtHead' || key === 'rtPress';
 const labelOf = (key: MagneticField) => rawFields.find(entry => entry.key === key)!.label;
 type MatrixPosition = { row: number; column: number };
 type Snapshot = BankSnapshot;
@@ -132,9 +136,13 @@ function LiveKeyMap({ snapshot, selected, onSelect }: { snapshot: Snapshot | nul
 // One magnetic value in millimetres: a slider for 0.05 mm steps and a number field for exact
 // values. `raw` is the stored value. `onCommit` is called once per finished change (the slider
 // released, the field left or Enter), never while dragging or typing.
-function TravelField({ label, raw, slider, disabled, debug, onCommit }: {
+function TravelField({ label, raw, slider, disabled, debug, onCommit, onPreview, zeroLabel }: {
   label: string; raw: number | undefined; slider: { min: number; max: number }; disabled: boolean; debug: boolean;
   onCommit: (raw: number) => void;
+  // The value being dragged or typed before it is committed (null when there is none).
+  onPreview?: (raw: number | null) => void;
+  // What the value 0 means for this field ("Off" for the RT head).
+  zeroLabel?: string;
 }) {
   const [text, setText] = useState<string | null>(null);
   const [drag, setDrag] = useState<number | null>(null);
@@ -144,6 +152,10 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit }: {
   const limit = debug ? { min: 0, max: TRAVEL_RAW_MAX } : slider;
   const typed = text === null ? null : travelRaw(text, limit.min, limit.max);
   const commit = (value: number | null) => { if (value !== null && raw !== undefined && value !== raw) onCommit(value); };
+  const previewing = drag ?? typed;
+  const latestPreview = useRef(onPreview);
+  latestPreview.current = onPreview;
+  useEffect(() => { latestPreview.current?.(previewing); }, [previewing]);
   const endDrag = () => { if (drag !== null) { commit(drag); setDrag(null); } };
   // A drag ends with the native change event (wherever the pointer is released); arrow keys end
   // with the key release, so holding one moves several steps and commits once.
@@ -163,7 +175,7 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit }: {
       <span className="travel-label">{label}</span>
       <input ref={range} type="range" aria-label={label} min={slider.min} max={slider.max} step={sliderStep} disabled={disabled}
         value={Math.min(slider.max, Math.max(slider.min, shown ?? slider.min))}
-        aria-valuetext={shown === undefined ? undefined : `${travelMm(shown)} mm`}
+        aria-valuetext={shown === undefined ? undefined : shown === 0 && zeroLabel ? zeroLabel : `${travelMm(shown)} mm`}
         onChange={event => setDrag(event.currentTarget.valueAsNumber)} onBlur={() => { keyboard.current = false; endDrag(); }}
         onKeyDown={() => { keyboard.current = true; }} onKeyUp={() => { keyboard.current = false; endDrag(); }} />
       <span className="travel-number">
@@ -177,7 +189,7 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit }: {
             if (event.key === 'Enter') { if (text !== null) { commit(typed); setText(null); } }
             else if (event.key === 'Escape') setText(null);
           }} />
-        <span aria-hidden="true">mm</span>
+        {zeroLabel && shown === 0 && text === null ? <span className="travel-zero">{zeroLabel}</span> : <span aria-hidden="true">mm</span>}
       </span>
       {debug && <span className="travel-raw">{shown === undefined ? '' : `raw ${shown}`}</span>}
     </div>
@@ -199,16 +211,27 @@ function SingleKey({ status, debug, snapshot, restorePosition, onApply, onRestor
   const resetBlocked = editDisabled || !record || reserved !== 0 || isResetDefault;
   const [row, column] = selected.split(':').map(Number);
   const keyName = su68Labels[row]?.[column] ?? 'Key';
-  const value = (key: MagneticField) => pending[key] ?? record?.[key];
-  // Every change is one verified write of the whole record with that field changed.
+  // RT head and RT press share the travel, as in the stock RT view: setting one pulls the other
+  // back when together they would exceed 3.400 mm. Debug mode writes exactly what is entered.
+  const [preview, setPreview] = useState<{ key: RtPairField; raw: number } | null>(null);
+  const changeOf = (key: MagneticField, raw: number): Partial<KeyPatch> => {
+    const other = isRtPair(key) && !debug && record ? rtPairGivesWay(key, raw, record[rtPairOther(key)]) : null;
+    return other === null || !isRtPair(key) ? { [key]: raw } : { [key]: raw, [rtPairOther(key)]: other };
+  };
+  const previewed = preview && record && !reading ? changeOf(preview.key, preview.raw) : {};
+  const value = (key: MagneticField) => pending[key] ?? (preview?.key === key ? undefined : previewed[key]) ?? record?.[key];
+  // Every change is one verified write of the whole record with that field changed (and, for RT
+  // head or RT press, the other one when it has to give way).
   const commit = (key: MagneticField, raw: number) => {
     if (fieldsDisabled || !record || !Number.isInteger(raw) || raw < 0 || raw > TRAVEL_RAW_MAX || raw === record[key]) return;
     const { row: recordRow, column: recordColumn, ...fields } = record;
-    setSent({ snapshot, position: selected, values: { [key]: raw } });
-    onApply(recordRow, recordColumn, { ...fields, [key]: raw });
+    const values = changeOf(key, raw);
+    setSent({ snapshot, position: selected, values });
+    onApply(recordRow, recordColumn, { ...fields, ...values });
   };
   const field = (key: TravelKey) => <TravelField key={key} label={labelOf(key)} raw={value(key)} slider={sliders[key]}
-    disabled={fieldsDisabled} debug={debug} onCommit={raw => commit(key, raw)} />;
+    disabled={fieldsDisabled} debug={debug} onCommit={raw => commit(key, raw)} zeroLabel={key === 'rtHead' ? 'Off' : undefined}
+    onPreview={isRtPair(key) ? raw => setPreview(current => raw === null ? (current?.key === key ? null : current) : { key, raw }) : undefined} />;
   const rtOn = value('rtFlag') === 1;
 
   return (
@@ -224,8 +247,11 @@ function SingleKey({ status, debug, snapshot, restorePosition, onApply, onRestor
             </select>
           </label>}
           <div className="card-actions">
-            <button className="quiet" type="button" disabled={reading || !canRestore} onClick={onRestore}>Restore previous</button>
+            <button className="quiet" type="button" disabled={reading || !canRestore} onClick={onRestore}
+              title={restorePosition ? `Writes ${su68Labels[restorePosition.row]?.[restorePosition.column] ?? 'the last edited key'}${debug ? ` (row ${restorePosition.row}, column ${restorePosition.column})` : ''}` : undefined}>Restore previous</button>
             {onResetMagnetic && <button className="quiet" type="button" disabled={resetBlocked}
+              title={!record ? undefined : isResetDefault ? 'This key already holds the firmware default'
+                : reserved !== undefined && reserved !== 0 ? 'Not available for this key' : undefined}
               onClick={() => { if (record) onResetMagnetic(record.row, record.column); }}>{magResetLabel}</button>}
           </div>
         </div>
@@ -251,11 +277,7 @@ function SingleKey({ status, debug, snapshot, restorePosition, onApply, onRestor
               {field('rtHead')}
             </div>
           </div>
-          <Hint>A change is written to the keyboard when you release the slider, press Enter or leave the field.</Hint>
-          {restorePosition && <Hint>Restore previous writes {su68Labels[restorePosition.row]?.[restorePosition.column] ?? 'the last edited key'}{debug ? ` (row ${restorePosition.row}, column ${restorePosition.column})` : ''}.</Hint>}
-          {onResetMagnetic && record && (isResetDefault ? <Hint>This key already holds the firmware default.</Hint>
-            : reserved !== undefined && reserved !== 0 ? <Hint>Reset is not available for this key.</Hint>
-              : debug ? <Hint>Reset sets RT on, head 50, press 30, release 30, actuation 180, release 30, deadzone 0 (raw).</Hint> : null)}
+          {onResetMagnetic && record && !isResetDefault && !(reserved !== undefined && reserved !== 0) && (debug ? <Hint>Reset sets RT on, head 50, press 30, release 30, actuation 180, release 30, deadzone 0 (raw).</Hint> : null)}
         </div>
       </section>
     </Workbench>
@@ -328,6 +350,10 @@ function MultiKey({ status, debug, snapshot, batch, onApplyMagneticBatch }: Pick
   const valid = Number.isInteger(value) && value >= 0 && value <= su68BatchValueMax(field);
   const change: Su68BatchChange | null = !valid ? null : field === 'rtFlag' ? { field, value: value as 0 | 1 } : { field, value };
   const changed = change ? selected.filter(({ record }) => record[field] !== value).length : 0;
+  // A batch writes one field per key. Where RT head and RT press would together exceed the travel,
+  // the other field would have to give way too, so those keys are refused here (not in debug mode).
+  const overTravel = !debug && isRtPair(field) && valid
+    ? selected.filter(({ record }) => record[field] !== value && rtPairGivesWay(field, value, record[rtPairOther(field)]) !== null) : [];
   const interactionBlocked = busy || !hasBank;
   const allSelected = eligible.length > 0 && selected.length === eligible.length;
   function toggle(id: string) {
@@ -342,7 +368,8 @@ function MultiKey({ status, debug, snapshot, batch, onApplyMagneticBatch }: Pick
       <Su68Board label="Keys to edit together" className="matrix-grid" renderKey={({ row, column, label }, style) => {
         const position = eligibleByPosition.get(`${row}:${column}`);
         if (!position) return <span key={`${row}:${column}`} className="key-cell unbound" style={style} aria-hidden="true"><span className="key-label">{label}</span></span>;
-        const shown = field === 'rtFlag' ? (position.record.rtFlag === 1 ? 'On' : 'Off') : travelMm(position.record[field]);
+        const shown = field === 'rtFlag' ? (position.record.rtFlag === 1 ? 'On' : 'Off')
+          : field === 'rtHead' && position.record.rtHead === 0 ? 'Off' : travelMm(position.record[field]);
         return (
           <button key={position.id} type="button" className="key-cell" style={style} aria-pressed={selection.has(position.id)}
             disabled={interactionBlocked}
@@ -375,14 +402,15 @@ function MultiKey({ status, debug, snapshot, batch, onApplyMagneticBatch }: Pick
                   <span>Rapid trigger</span><span className="switch-state">{value === 1 ? 'On' : 'Off'}</span><span className="switch-track" aria-hidden="true" />
                 </button>
               </div>
-              : <TravelField label={`New ${fieldLabel}`} raw={value} slider={sliders[field]} disabled={busy} debug={debug} onCommit={setValue} />}
+              : <TravelField label={`New ${fieldLabel}`} raw={value} slider={sliders[field]} disabled={busy} debug={debug} onCommit={setValue}
+                zeroLabel={field === 'rtHead' ? 'Off' : undefined} />}
           </div>
           <div className="button-row">
             {eligible.length > 0 && <label className="check"><input type="checkbox" checked={allSelected} disabled={interactionBlocked}
               onChange={event => setSelection(event.currentTarget.checked ? new Set(eligible.map(position => position.id)) : new Set())} />{' '}
               {allSelected ? 'Clear selection' : `Select all (${eligible.length})`}
             </label>}
-            <button className="primary" type="button" disabled={!change || changed === 0 || interactionBlocked}
+            <button className="primary" type="button" disabled={!change || changed === 0 || interactionBlocked || overTravel.length > 0}
               onClick={() => {
                 if (change) onApplyMagneticBatch(selected.map(({ row, column }) => ({ row, column })), change);
               }}>
@@ -390,6 +418,8 @@ function MultiKey({ status, debug, snapshot, batch, onApplyMagneticBatch }: Pick
             </button>
             <span className="hint">{selected.length} selected · {changed} will change</span>
           </div>
+          {overTravel.length > 0 && isRtPair(field) && <p className="status" role="status">
+            Not sent: over {travelMm(RT_TRAVEL_RAW)} mm with the {magneticFieldNames[rtPairOther(field)]} of {overTravel.slice(0, 3).map(position => position.label).join(', ')}{overTravel.length > 3 ? ` and ${overTravel.length - 3} more` : ''}.</p>}
           {batch && <p className="status" role={batch.failure ? 'alert' : 'status'}>
             Last batch at {batchFieldLabel(batch.field)} {batchValueText(batch.field, batch.value)}: {batch.applied} applied, {batch.skipped} skipped (already at that value).{batch.failure ? ` ${batch.failure.message}` : ''}
           </p>}
