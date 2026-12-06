@@ -44,15 +44,20 @@ test('RT head and RT press share 3.400 mm of travel, as on the stock screen', ()
   assert.deepEqual([rtPairOther('rtHead'), rtPairOther('rtPress')], ['rtPress', 'rtHead']);
   // The three points seen in MMPanel: press 3.400 turns the head off, head 1.500 leaves press
   // 1.900, and head 0.050 leaves press 3.350.
-  assert.equal(rtPairGivesWay(680, 50), 0);
-  assert.equal(rtPairGivesWay(300, 680), 380);
-  assert.equal(rtPairGivesWay(10, 680), 670);
+  assert.equal(rtPairGivesWay('rtPress', 680, 50), 0);
+  assert.equal(rtPairGivesWay('rtHead', 300, 680), 380);
+  assert.equal(rtPairGivesWay('rtHead', 10, 680), 670);
   // A pair that fits is left alone, the limit itself included.
-  assert.equal(rtPairGivesWay(300, 30), null);
-  assert.equal(rtPairGivesWay(300, 380), null);
-  assert.equal(rtPairGivesWay(0, 680), null);
+  assert.equal(rtPairGivesWay('rtHead', 300, 30), null);
+  assert.equal(rtPairGivesWay('rtHead', 300, 380), null);
+  assert.equal(rtPairGivesWay('rtHead', 0, 680), null);
   // Never below zero, whatever is entered.
-  assert.equal(rtPairGivesWay(700, 50), 0);
+  assert.equal(rtPairGivesWay('rtPress', 700, 50), 0);
+  // A stored head beyond its own range (written in debug mode) that has to give way to the press
+  // lands on the head's top, not on a value above it; where the pair fits it is left alone.
+  assert.equal(rtPairGivesWay('rtPress', 300, 400), RT_HEAD_RAW_MAX);
+  assert.equal(rtPairGivesWay('rtPress', 100, 400), null);
+  assert.equal(rtPairGivesWay('rtHead', 300, 700), 380);
   // The head's zero reads as off, like the stock "OFF".
   assert.equal(magneticValueText('rtHead', 0), 'off');
   assert.equal(magneticValueText('rtHead', 50), '0.250 mm');

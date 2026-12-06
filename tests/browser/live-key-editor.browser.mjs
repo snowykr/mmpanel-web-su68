@@ -163,6 +163,14 @@ export async function verifyLiveKeyEditor(page) {
       const beforeOver = patches.length;
       await render(over, { debug: false });
       const storedOver = [rt('RT head').value, rt('RT press').value, patches.length - beforeOver];
+      // A stored head above its range gives way to the head's top at most, in the preview and in the write.
+      const high = matrix(180);
+      high.records[0] = { ...high.records[0], rtHead: 400, rtPress: 400 };
+      await render(high, { debug: false });
+      await typeIn('RT press', '1.5');
+      const highPreview = rt('RT head').value;
+      await leaveOf('RT press');
+      const highWritten = pairOf(patches.at(-1));
       // Several keys writes one field per key: a value that would need a key's other field to give
       // way is refused with the key named, and nothing is sent.
       const many = matrix(180);
@@ -218,7 +226,7 @@ export async function verifyLiveKeyEditor(page) {
       const collateral = host.textContent.includes('2 changed byte(s) outside the selected records.');
       return { initial, typing, escaped, committed, refusedTexts, writing, written, dragging, released, grid, offGrid, lastApplied, boardValue,
         droppedOnDisable, debugBeyond, storedBeyond, refusedOutside, insideRange, ranges, pressPreview, pressToTop, releaseToTop, headFits, headOff,
-        headPreview, headSmall, headToTop, debugPair, storedOver, batchMany, batchRefused, batchAllowed, batchSent, batchHeadOff, applied: applied.slice(0, 4), unresolved, reconciliation, collateral, width: innerWidth, height: innerHeight };
+        headPreview, headSmall, headToTop, debugPair, storedOver, highPreview, highWritten, batchMany, batchRefused, batchAllowed, batchSent, batchHeadOff, applied: applied.slice(0, 4), unresolved, reconciliation, collateral, width: innerWidth, height: innerHeight };
     } finally {
       await act(() => root.unmount());
       globalThis.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;
@@ -237,6 +245,7 @@ export async function verifyLiveKeyEditor(page) {
     ranges: ['680', '680', '300'], pressPreview: ['0.000', 'Off'], pressToTop: [0, 680, 30], releaseToTop: [50, 30, 680], headFits: [300, 30, 30],
     headOff: 'Off', headPreview: '3.350', headSmall: [10, 670, 30], headToTop: [300, 380, 30], debugPair: [300, 680, 30],
     storedOver: ['1.500', '3.400', 0],
+    highPreview: '1.500', highWritten: [300, 300, 30],
     batchRefused: [true, 'Not sent: over 3.400 mm with the RT head of A.', 0],
     batchMany: 'Not sent: over 3.400 mm with the RT head of A, S, D and 1 more.',
     batchAllowed: [false, true], batchSent: [1, 'rtPress', 630], batchHeadOff: ['Off', 'Apply RT head off to 1 selected'],
