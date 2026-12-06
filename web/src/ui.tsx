@@ -150,7 +150,7 @@ export function RefreshButton({ label, disabled, onClick }: { label: string; dis
   );
 }
 
-// Board on the left, the inspector for the selected key on the right.
+// The board on top, the inspector for the selected key below it.
 export function Workbench({ board, children, above }: { board: ReactNode; children: ReactNode; above?: ReactNode }) {
   return (
     <div className="workbench">

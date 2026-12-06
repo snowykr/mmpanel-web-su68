@@ -12,7 +12,7 @@ This is an independent project. It is not affiliated with or endorsed by the key
   - macro steps cannot be read back until the layer is saved;
   - calibration restarts the keyboard and is checked on the next **Read keyboard**.
 - **Edits:**
-  - actuation and rapid trigger per key;
+  - actuation and rapid trigger per key, in millimetres (the stock display scale);
   - remaps, DKS, Fn, media and mouse targets, macros and Combo;
   - counter-strafe (WASD DKS or SNAP) and a Windows/Mac layout per layer;
   - backlight, underglow, per-key colours and press effects;

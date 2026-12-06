@@ -94,7 +94,7 @@ Only the simulated keyboard (`tests/fixtures/fake-su68-hid.mjs`) and the Node an
 
 These writes are stored and verified; what the keyboard then does was not observed or measured:
 
-- **RT fields.** RT head, fixed release and deadzone meaning; physical units of the RT fields; firmware-accepted ranges beyond the 16-bit serialization bounds. `fix_down` fits the stock scale of 0.005 mm per raw unit by hand-pressed corroboration only.
+- **RT fields.** RT head, fixed release and deadzone meaning; physical units of the RT fields; firmware-accepted ranges beyond the 16-bit serialization bounds. `fix_down` fits the stock scale of 0.005 mm per raw unit by hand-pressed corroboration only. Studio shows all six travel fields in millimetres at that scale; this is a display convention, not a measurement of the other five.
 - **Magnetic coordinates.** Win, LAlt, RAlt and Fn (not touched by the coded passes), and separation of same-row-parity keys whose columns differ by a multiple of 4.
 - **FN `layer_num` 0–3.** Stored as sent natively (`claude-x-keyover-…`); 2, 0 and 3 verified through Studio on the real keyboard (`claude-studio-over-air-…`, `claude-studio-last-…`). What a key with each value does on the keyboard was not observed.
 - **Media codes.** Named commands of index 1, 2 and `ff` and raw codes are stored as sent ("Copy" through Studio); their host-side effect was not observed.

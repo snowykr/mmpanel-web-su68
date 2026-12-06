@@ -25,7 +25,8 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 //          has exactly one selected tab and its tabpanel (no Layer tablist
 //          until a layer is known); a real Tab key from the selected Debug ›
 //          Capabilities tab focuses its tabpanel; no frame is sent.
-// keepBank: M1 is active; the user reads M2, edits a key there, then presses
+// keepBank: the Key travel board is above the key editor and shows millimetres.
+//          M1 is active; the user reads M2, edits a key there, then presses
 //          Read keyboard: the M2 tab, its snapshot and "Restore previous" stay.
 export async function verifyMacLayer(page, url) {
   return run(page, url, 'mac');
@@ -277,21 +278,25 @@ async function run(page, url, scenario) {
           viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
       const editor = () => document.querySelector('section[aria-label="Key editor"]');
-      const setField = async (label, value) => {
-        const field = await poll(label, () => [...editor().querySelectorAll('label')]
-          .find(el => el.firstElementChild?.textContent === label)?.querySelector('input'));
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, value);
+      // Types a millimetre value into a Key travel field and leaves it, which writes the change.
+      const setTravel = async (label, mm) => {
+        const field = await poll(label, () => editor()?.querySelector(`input[type="number"][aria-label="${label} (mm)"]:not([disabled])`));
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, mm);
         field.dispatchEvent(new Event('input', { bubbles: true }));
+        field.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
       };
       if (scenario === 'keepBank') {
         await poll('M1 editor', () => editor()?.querySelector('h3')?.textContent.includes('M1'));
+        // The board sits above the key editor, which spans the content width and is in view at 1280 × 720.
+        const box = el => { const { top, bottom, left, right, width } = el.getBoundingClientRect(); return { top, bottom, left, right, width }; };
+        const layout = { board: box(document.querySelector('[aria-label="Live key map"]')), editor: box(editor()),
+          boardValue: document.querySelector('button[aria-label^="Q, row 1, column 1"] .key-value')?.textContent };
         await tab('M2');
         await click('Read M2');
         await idle();
         await poll('M2 editor', () => editor()?.querySelector('h3')?.textContent.includes('M2'));
         (await poll('Q key', () => document.querySelector('button[aria-label^="Q, row 1, column 1"]'))).click();
-        await setField('Actuation point', '170');
-        await click('Apply');
+        await setTravel('Actuation point', '0.850');
         notes.push(await note('M2 row 1, column 1'));
         const restoreBefore = buttons('Restore previous').some(el => !el.disabled);
         const writesBefore = fake.log.writes.length;
@@ -299,7 +304,7 @@ async function run(page, url, scenario) {
         await idle();
         await new Promise(resolve => setTimeout(resolve, 300));
         const selected = document.querySelector('[role="tab"][aria-selected="true"][data-tab="2"]') !== null;
-        return { scenario, notes, restoreBefore, selected, heading: editor()?.querySelector('h3')?.textContent,
+        return { scenario, notes, restoreBefore, selected, layout, heading: editor()?.querySelector('h3')?.textContent,
           restoreAfter: buttons('Restore previous').some(el => !el.disabled), readWrites: fake.log.writes.length - writesBefore,
           bankItem: [...document.querySelectorAll('.status-item')].find(el => el.textContent.startsWith('Bank'))?.textContent,
           writes: [...fake.log.writes], opened: fake.device.opened, viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
@@ -308,8 +313,7 @@ async function run(page, url, scenario) {
       // saveAll
       await poll('M1 editor', () => editor()?.querySelector('h3')?.textContent.includes('M1'));
       (await poll('Q key', () => document.querySelector('button[aria-label^="Q, row 1, column 1"]'))).click();
-      await setField('Actuation point', '170');
-      await click('Apply');
+      await setTravel('Actuation point', '0.850');
       notes.push(await note('M1 row 1, column 1'));
       await nav('Lighting');
       (await poll('Back Light', () => document.querySelector('[role="switch"][aria-label="Back Light"]:not([disabled])'))).click();
@@ -403,6 +407,11 @@ async function run(page, url, scenario) {
       assert.match(result.bankItem, /M1/, 'M1 stays the active bank');
       assert.equal(result.readWrites, 0);
       assert.deepEqual(result.writes.map(frame => frame.slice(0, 6)), ['083101'], 'one type-1 M2 edit');
+      const { board, editor, boardValue } = result.layout;
+      assert.ok(board.bottom <= editor.top, `the board (bottom ${board.bottom}) is above the key editor (top ${editor.top})`);
+      assert.ok(editor.width > board.width, `the key editor (${editor.width}) is wider than the board (${board.width})`);
+      assert.ok(editor.bottom <= 720, `the key editor ends in view (${editor.bottom})`);
+      assert.equal(boardValue, '0.900', 'the board shows each key\'s actuation point in millimetres');
     } else if (scenario === 'saveStop') {
       assert.match(result.notes[2], /Save M1 was not confirmed/);
       assert.match(result.notes[3], /Stopped at M1/);

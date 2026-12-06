@@ -87,6 +87,8 @@ async function run(page, url, scenario) {
       const idle = () => poll('idle', () => ![...document.querySelectorAll('.status-value')].some(el => el.textContent.includes('Working')));
       const unsaved = () => document.querySelector('section[aria-label="Unsaved changes"]')?.textContent ?? '';
       const doneKeys = () => document.querySelectorAll('[aria-label="Calibration keys"] [data-done="true"]').length;
+      // The readings shown inside a key of the calibration board, top to bottom.
+      const keyValues = name => [...document.querySelectorAll(`[aria-label="Calibration keys"] [aria-label^="${name},"] .key-value`)].map(el => el.textContent);
       const notes = [];
       await click('Request HID permission');
       await click('Read keyboard');
@@ -99,6 +101,8 @@ async function run(page, url, scenario) {
       }
       await nav('Calibration');
       const before = await note('Not calibrated');
+      // Before a run each key shows its stored rest reading above its fully pressed one (here the uncalibrated default).
+      const storedBefore = keyValues('ESC');
       await click('Calibrate…');
       const confirmation = await note('Calibrate the keys?');
       const lost = document.querySelector('ul[aria-label="Unsaved edits the restart discards"]')?.textContent ?? '';
@@ -115,13 +119,16 @@ async function run(page, url, scenario) {
       for (let i = 0; i < pressed; i++) fake.pressCalibrationKey(i);
       const count = await note(`${pressed} of 68 done`);
       await poll('done keys', () => doneKeys() === pressed);
+      // During the run a pressed key shows only its lowest streamed reading (ESC, index 0, falls to 1400 and rises again).
+      const runLow = pressed === 0 ? keyValues('ESC') : await poll('ESC lowest reading', () => keyValues('ESC').join() === '1400' && keyValues('ESC'));
+      const unpressedInRun = keyValues('SPACE');
       const missingHint = document.body.textContent.match(/\d+ keys? not pressed yet\.[^.]*\./)?.[0] ?? '';
       const quiet = fake.log.requests.length - requestsAtStart;
       if (scenario === 'unplug' || scenario === 'disconnect') {
         if (scenario === 'unplug') fake.unplug(); else await click('Disconnect');
         notes.push(await note(interrupted));
         await new Promise(resolve => setTimeout(resolve, 500));
-        return { scenario, notes, before, confirmation, lost, exportOffered, readButtons, finishBefore, zeroHint, count, quiet, missingHint,
+        return { scenario, notes, before, confirmation, lost, exportOffered, readButtons, finishBefore, zeroHint, count, quiet, missingHint, storedBefore, runLow, unpressedInRun,
           writes: fake.log.writes.slice(writesBefore), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
       await click('Finish calibration');
@@ -131,7 +138,7 @@ async function run(page, url, scenario) {
         notes.push(await note(endUnknown));
         await new Promise(resolve => setTimeout(resolve, 300));
         const stray = document.body.textContent.includes(interrupted);
-        return { scenario, notes, before, confirmation, lost, exportOffered, readButtons, finishBefore, zeroHint, count, quiet, missingHint, stray,
+        return { scenario, notes, before, confirmation, lost, exportOffered, readButtons, finishBefore, zeroHint, count, quiet, missingHint, storedBefore, runLow, unpressedInRun, stray,
           writes: fake.log.writes.slice(writesBefore), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
       notes.push(await note(sentNote));
@@ -149,6 +156,7 @@ async function run(page, url, scenario) {
       const sectionCheck = [...document.querySelectorAll('.inspector [role="status"]')].map(el => el.textContent).find(text => text.includes(checkText)) ?? '';
       const after = await note(scenario === 'applied' || scenario === 'otherUnit' ? 'Calibrated' : scenario === 'partial' || scenario === 'none' ? 'Incomplete calibration' : 'Not calibrated');
       const unsavedAfter = unsaved();
+      const storedAfter = keyValues('ESC');
       // The check belongs to the page it was computed on: after Disconnect and another read it is gone.
       let checkAfterReread = null;
       if (scenario === 'applied') {
@@ -160,8 +168,8 @@ async function run(page, url, scenario) {
         checkAfterReread = [...document.querySelectorAll('.inspector [role="status"]')].map(el => el.textContent)
           .filter(text => /Calibration verified|Does not match|not verifiable|Last run/.test(text));
       }
-      return { scenario, notes, before, after, confirmation, lost, exportOffered, readButtons, finishBefore, zeroHint, count, quiet, missingHint,
-        untouched, top, pending, sectionCheck, checkAfterReread, unsaved: unsavedAfter, writes: fake.log.writes.slice(writesBefore),
+      return { scenario, notes, before, after, confirmation, lost, exportOffered, readButtons, finishBefore, zeroHint, count, quiet, missingHint, storedBefore, runLow, unpressedInRun,
+        untouched, top, pending, sectionCheck, checkAfterReread, storedAfter, unsaved: unsavedAfter, writes: fake.log.writes.slice(writesBefore),
         viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
     }, { scenario, interrupted, endUnknown, sentNote });
 
@@ -173,6 +181,11 @@ async function run(page, url, scenario) {
     assert.equal(result.readButtons, true, 'reads are blocked while calibrating');
     assert.equal(result.finishBefore, true, 'Finish is offered before any key: the end frame is the only way out');
     assert.equal(result.zeroHint, "No key pressed yet. Finishing still saves and restarts; the result can't be verified.");
+    assert.deepEqual(result.storedBefore, ['2500', '2300'], 'a key shows its stored rest reading above its pressed one');
+    assert.deepEqual(result.runLow, scenario === 'none' ? [] : ['1400'], 'a pressed key shows its lowest streamed reading during the run');
+    if (!['applied', 'otherUnit', 'unconfirmed'].includes(scenario)) assert.deepEqual(result.unpressedInRun, [], 'an unpressed key shows no reading during the run');
+    if (scenario === 'applied') assert.deepEqual(result.storedAfter, ['2600', '1400'], 'the next read shows the saved rest and pressed readings');
+    if (scenario === 'unconfirmed') assert.deepEqual(result.storedAfter, ['2500', '2300'], 'an unchanged page still shows the old readings');
     assert.equal(result.quiet, 0, 'no read while keys are pressed');
     if (['applied', 'unconfirmed', 'otherUnit', 'partial', 'none'].includes(scenario)) {
       assert.deepEqual(result.writes, [START, END], 'each frame once, never retried');

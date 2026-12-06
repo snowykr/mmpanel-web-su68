@@ -92,7 +92,6 @@ main { min-width: 0; padding: var(--space-3) var(--space-5) 4rem; }
 .section-body { display: grid; gap: var(--space-3); }
 .section-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
 .toolbar-status { font-size: .8rem; color: var(--muted); }
-.slot-layout-toggle:empty { display: none; }
 
 /* Tabs (segmented) */
 .tabs { justify-self: start; align-self: start; display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px; background: var(--panel); border: 1px solid var(--line); border-radius: .55rem; }
@@ -262,17 +261,21 @@ progress { width: 100%; }
 .toolbar-spacer { flex: 1; }
 .quiet.small, .primary.small { padding: .26rem .55rem; font-size: .75rem; }
 
-.workbench { display: grid; grid-template-columns: minmax(0, 1fr) 22.5rem; gap: var(--space-3); align-items: start; }
-.workbench-board { display: grid; gap: var(--space-2); min-width: 0; align-content: start; }
+/* Editors: the board on top, centred, and the inspector for the selected key below it across the full width.
+   The board grows with the window but leaves room for the inspector on a short one (1280 × 720 is the minimum). */
+.workbench { container-type: inline-size; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); align-items: start; }
+.workbench-board { display: grid; gap: var(--space-2); min-width: 0; width: fit-content; max-width: 100%; margin-inline: auto; align-content: start; }
 .workbench-side { display: grid; gap: var(--space-3); min-width: 0; }
-.workbench .matrix-grid { max-width: none; width: calc(100% - 2 * var(--space-2) - 2px); padding: var(--space-2); margin: 0; }
+.workbench .matrix-grid { --board-pad: var(--space-2); max-width: none; padding: var(--board-pad); margin: 0;
+  width: clamp(34rem, calc((100dvh - 29rem) * 3.3), min(100cqi - 2 * var(--board-pad) - 2px, 62rem)); }
 .workbench .card-body { padding: var(--space-3); gap: .6rem; }
 .workbench .card-head { padding: .5rem var(--space-3); }
-.field-grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-2); }
-.workbench .field-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
-.workbench .field-grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.workbench .field-grid { grid-template-columns: repeat(auto-fill, minmax(11rem, 15rem)); gap: var(--space-2) var(--space-3); }
 .workbench .field > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .workbench .button-row .primary, .workbench .button-row .quiet { padding: .38rem .6rem; }
+/* Two groups of an inspector side by side. */
+.inspector-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3) var(--space-5); align-items: start; }
+.inspector-group { display: grid; gap: .55rem; min-width: 0; align-content: start; }
 .empty-state { display: flex; align-items: center; gap: var(--space-3); padding: .6rem var(--space-3); border: 1px dashed var(--line); border-radius: .55rem; font-size: .84rem; color: var(--muted); }
 
 .board-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-height: 2rem; font-size: .8rem; color: var(--muted); }
@@ -356,9 +359,48 @@ progress { width: 100%; }
 .board-calibration .key-cell { cursor: default; }
 .board-calibration .key-cell.cal-done { background: #1f3a2c; border-color: #3f8f62; color: #d7f5e3; }
 .board-calibration .key-cell.cal-done .key-value { color: #8fe0b0; }
+/* Each key shows its stored rest reading above its fully pressed one. */
+.board-calibration .key-cell { gap: 0; }
+.board-calibration .key-value { font-size: clamp(.5rem, 1.25cqi, .7rem); line-height: 1.12; }
+.board-calibration .cal-rest { color: #cdd3e0; }
+.board-calibration .cal-press { color: var(--accent); }
+.cal-legend { gap: var(--space-2) var(--space-4); }
+.cal-dot { display: inline-block; width: .5rem; height: .5rem; margin-right: .3rem; border-radius: 50%; }
+.cal-dot.rest { background: #cdd3e0; }
+.cal-dot.press { background: var(--accent); }
 
 .tab-panel { display: contents; }
 /* A tabpanel is focusable (tabIndex 0), which needs a box: a single-column grid inheriting the
    parent's gap lays out exactly like display: contents in every panel's (single-column grid) parent. */
 .tab-panel[role="tabpanel"] { display: grid; gap: inherit; min-width: 0; }
 .tab-panel[role="tabpanel"]:empty { display: none; }
+
+/* Key travel: a value in millimetres with its slider (KeyTravel.tsx). */
+.travel-row { display: grid; grid-template-columns: 8.5rem minmax(6rem, 1fr) auto; align-items: center; gap: var(--space-3); min-width: 0; font-size: .8rem; }
+.travel-row:has(.travel-raw) { grid-template-columns: 8.5rem minmax(6rem, 1fr) auto 4.6rem; }
+.travel-label { color: #cdd3e0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.travel-row input[type='range'] { width: 100%; min-width: 0; margin: 0; }
+.travel-row .travel-number input { width: 5.4rem; background: var(--raised); border: 1px solid var(--line); border-radius: .4rem; padding: .32rem .45rem; color: #edf0f7; font-variant-numeric: tabular-nums; }
+.travel-row .travel-number input[aria-invalid='true'] { border-color: var(--danger); }
+.travel-raw { font: .72rem ui-monospace, monospace; color: #c4b78f; white-space: nowrap; }
+.inspector-group .switch-row { min-width: 14rem; }
+.batch-line { display: grid; grid-template-columns: 14rem minmax(0, 34rem); gap: var(--space-3) var(--space-5); align-items: end; }
+.batch-line .travel-row { padding-bottom: .15rem; }
+.card-head .card-actions { margin-left: auto; }
+.card-head .card-actions .quiet { padding: .3rem .6rem; font-size: .76rem; }
+/* An inspector form on one line: its fields, then its button. */
+.form-line { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2) var(--space-3); min-width: 0; }
+.form-line > .field-grid, .form-line > .tab-panel > .field-grid { display: flex; flex-wrap: wrap; align-items: flex-end; }
+.form-line .field-grid > * { width: 14rem; }
+.form-line > .hint { flex-basis: 100%; }
+.form-line > .tab-panel[role="tabpanel"] { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2) var(--space-3); }
+.form-line .check { padding-bottom: .45rem; }
+.card-head > h3 { white-space: nowrap; }
+.card-head > .pill { margin-right: auto; }
+.board-above { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); min-width: 0; }
+.board-above > .layout-toggle { padding: 0; }
+.board-above > .board-head + .layout-toggle { margin-left: auto; }
+.inspector-group > .field-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.form-line .field-grid > .colour-field, .form-line .field-grid > .check { width: auto; }
+.form-line > .batch-bar { flex: 1 1 100%; }
+.card-head .field.inline > span { flex: none; overflow: visible; }

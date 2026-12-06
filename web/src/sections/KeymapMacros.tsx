@@ -1,4 +1,4 @@
-import { memo, useCallback, useId, useMemo, useState } from 'react';
+import { memo, useCallback, useId, useMemo, useState, type ReactNode } from 'react';
 import { su68Matrix } from '../su68Matrix';
 import { J2W68_MACRO_INTERVAL_MAX, J2W68_MACRO_MAX_STEPS, decodeJ2w68KeyRecord } from '../../../protocol/j2w68_protocol';
 import { isJ2w68KeyRecordDefault, isJ2w68KeyRecordMacro, isJ2w68KeyRecordResettable } from '../../../protocol/j2w68_expect';
@@ -42,8 +42,10 @@ const fromStep = ({ row, col, down, interval, button }: J2w68MacroStep): StepDra
 const describeSteps = (steps: readonly J2w68MacroStep[]) => steps.map(step =>
   `${step.interval} ms → ${step.button ? mouseStepNames[step.button] : keyLabel(step.row - 1, step.col)} ${step.down ? 'press' : 'release'}`).join(', ');
 
-export function KeymapMacros({ busy, debug, scene, macroSteps, onWrite, position, setPosition, draft, setDraft }: WriteProps & {
+export function KeymapMacros({ busy, debug, scene, macroSteps, onWrite, position, setPosition, draft, setDraft, boardControls }: WriteProps & {
   page: Uint8Array | undefined; position: number; setPosition: (index: number) => void;
+  // Shown in the row above the board (the layer's layout control).
+  boardControls?: ReactNode;
   draft: MacroDraft; setDraft: (update: (draft: MacroDraft) => MacroDraft) => void;
 }) {
   // The board either selects the macro key or adds steps (a press and a release per click).
@@ -100,7 +102,7 @@ export function KeymapMacros({ busy, debug, scene, macroSteps, onWrite, position
     </>}
   </div>;
   return (
-    <Workbench board={board} above={boardHead}>
+    <Workbench board={board} above={<div className="board-above">{boardHead}{boardControls}</div>}>
     <section className="card inspector" aria-label="Macro">
       <div className="card-head">
         <h3>Macro on {target}{active !== null ? ` · Layer ${active + 1}` : ''}</h3>
@@ -113,6 +115,8 @@ export function KeymapMacros({ busy, debug, scene, macroSteps, onWrite, position
             : isDefault ? 'default' : `${modeNames[record!.mode] ?? `mode ${record!.mode}`} (a macro replaces it)`}.${
             isMacro ? known ? ` Steps written in this session: ${describeSteps(known)}.` : entry === 'unconfirmed'
               ? ' A macro write on this key was not confirmed; its steps are unknown.' : ' Its steps are not known to this session.' : ''}`}</p>
+        <div className="inspector-split">
+        <div className="inspector-group">
         <div className="step-head"><span>Steps ({steps.length} of {J2W68_MACRO_MAX_STEPS})</span>
           <button className="quiet small" type="button" disabled={steps.length >= J2W68_MACRO_MAX_STEPS} onClick={addStep}>Add step</button>
           <button className="quiet small" type="button" disabled={steps.length <= 1} onClick={() => setSteps(list => list.slice(0, -1))}>Remove last step</button>
@@ -121,6 +125,8 @@ export function KeymapMacros({ busy, debug, scene, macroSteps, onWrite, position
         <StepList steps={steps} onChange={update} onRemove={remove} />
         {known && <div className="button-row"><button className="quiet" type="button" onClick={() => setSteps(() => known.map(fromStep))}>Load the steps written in this session</button></div>}
         {stepsError && <p className="status" role="status">Steps not valid: {stepsError}.</p>}
+        </div>
+        <div className="inspector-group">
         <div className="field-grid">
           <SelectField label="Playback" value={playbackOrder.indexOf(playback)} options={playbackOptions} onChange={value => setDraft(old => ({ ...old, playback: playbackOrder[value] }))} />
           <NumberField label="Repeat gap (ms, 1–6000)" value={rollDelay} min={1} max={J2W68_MACRO_INTERVAL_MAX} onChange={value => setDraft(old => ({ ...old, rollDelay: value }))} />
@@ -133,6 +139,8 @@ export function KeymapMacros({ busy, debug, scene, macroSteps, onWrite, position
           {record && record.locked !== 0 && <Hint>Unlock the key first.</Hint>}
         </div>
         {steps.length > 100 && <Hint>Long macros take a while to send (about 25 s for 300 steps). Keep the page open until the result appears.</Hint>}
+        </div>
+        </div>
       </div>
     </section>
     </Workbench>

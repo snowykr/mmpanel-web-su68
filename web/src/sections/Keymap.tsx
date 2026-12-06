@@ -29,6 +29,9 @@ export function Keymap(props: WriteProps & { macroDraft: MacroDraft; setMacroDra
   const shownLayer = viewLayer ?? activeTab;
   const page = active === null ? undefined : scene?.images[programmingKeys[active]];
   const perLayer = tab === 'assign' || tab === 'macros';
+  // The editors are shown for the active layer (and before any layer is known).
+  const editing = perLayer && shownLayer !== 'mac' && !(typeof shownLayer === 'number' && shownLayer !== active);
+  const layoutToggle = perLayer && typeof shownLayer === 'number' && dev ? <KeymapLayout {...props} layer={shownLayer} /> : null;
   const layerTabs = ([0, 1, 2, 'mac'] as const).map(layer => ({
     id: layer, label: layer === 'mac' ? 'Mac' : `Layer ${layer + 1}`, marker: layer === activeTab ? 'Active' : undefined,
   }));
@@ -54,17 +57,16 @@ export function Keymap(props: WriteProps & { macroDraft: MacroDraft; setMacroDra
       </div>
       <TabPanel tabs={tabs} value={tab}>
       <TabPanel tabs={layerTabsId} value={perLayer ? shownLayer : null}>
-      <div className="slot-layout-toggle" data-slot="layout-toggle">
-        {perLayer && typeof shownLayer === 'number' && dev && <KeymapLayout {...props} layer={shownLayer} />}
-      </div>
+      {/* With an editor shown, the layout control sits in the row above its board. */}
+      {!editing && layoutToggle}
       {refused && <p className="notice-inline alert" role="status">{macLayerReason} {mac ? 'Use layer 1, 2 or 3 to edit keys.' : ''}</p>}
       {perLayer && shownLayer === 'mac'
         ? <p className="hint" role="status">Mac layer can't be read yet. It swaps Win and Alt.</p>
         : perLayer && typeof shownLayer === 'number' && shownLayer !== active
           ? <p className="hint" role="status">Layer {shownLayer + 1} is not active. Studio edits the active layer; use layer {shownLayer + 1} to edit it.</p>
           : perLayer && <>
-            {tab === 'assign' && <KeymapAssign {...props} page={page} position={position} setPosition={setPosition} onOpenMacros={() => setTab('macros')} />}
-            {tab === 'macros' && <KeymapMacros {...props} page={page} position={position} setPosition={setPosition} draft={props.macroDraft} setDraft={props.setMacroDraft} />}
+            {tab === 'assign' && <KeymapAssign {...props} page={page} position={position} setPosition={setPosition} onOpenMacros={() => setTab('macros')} boardControls={layoutToggle} />}
+            {tab === 'macros' && <KeymapMacros {...props} page={page} position={position} setPosition={setPosition} draft={props.macroDraft} setDraft={props.setMacroDraft} boardControls={layoutToggle} />}
           </>}
       </TabPanel>
       {perLayer && !dev && <Hint>Read the keyboard to see the layers.</Hint>}

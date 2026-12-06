@@ -1,9 +1,10 @@
-import { useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { su68Labels, su68Matrix } from '../su68Matrix';
 import { Su68Board } from '../Su68Board';
 import type { Su68BatchChange } from '../liveReadSession';
 import { su68BatchValueMax, type LiveBatchSummary } from '../useLiveRead';
 import type { BankSnapshot } from '../snapshotProfile';
+import { travelMm, travelRaw, TRAVEL_RAW_MAX, TRAVEL_RAW_PER_MM } from '../travelUnits';
 import { Hint, RefreshButton, TabPanel, Tabs, Workbench } from '../ui';
 
 // Key travel (AP/RT): the magnetic records of one bank (M1, M2 or M3).
@@ -19,8 +20,22 @@ const rawFields = [
 ] as const;
 
 type MagneticField = typeof rawFields[number]['key'];
+type TravelKey = Exclude<MagneticField, 'rtFlag'>;
 type KeyPatch = Record<MagneticField, number>;
-type KeyDraft = Partial<Record<MagneticField, string>>;
+
+// Slider ranges in raw units, in steps of 10 (0.05 mm, the stock slider step). They are Studio's
+// choice, not firmware limits: the number field takes any value of the 16-bit field in steps of
+// 0.005 mm, and a stored value beyond a slider is shown exactly while the slider rests at its end.
+const sliderStep = 10;
+const sliders: Record<TravelKey, { min: number; max: number }> = {
+  fixedPress: { min: 10, max: 800 },
+  fixedRelease: { min: 0, max: 800 },
+  fixedDead: { min: 0, max: 400 },
+  rtPress: { min: 10, max: 200 },
+  rtRelease: { min: 10, max: 200 },
+  rtHead: { min: 0, max: 300 },
+};
+const labelOf = (key: MagneticField) => rawFields.find(entry => entry.key === key)!.label;
 type MatrixPosition = { row: number; column: number };
 type MatrixRecord = MatrixPosition & KeyPatch;
 type Snapshot = BankSnapshot;
@@ -51,17 +66,6 @@ type KeyTravelProps = {
 };
 
 export const positionId = ({ row, column }: MatrixPosition) => `${row}:${column}`;
-
-function changedPatch({ row, column, ...original }: MatrixRecord, draft: KeyDraft): KeyPatch | null {
-  const patch = { ...original };
-  for (const { key, max } of rawFields) {
-    const input = draft[key];
-    const value = input === undefined ? original[key] : Number(input);
-    if (input === '' || !Number.isInteger(value) || value < 0 || value > max) return null;
-    patch[key] = value;
-  }
-  return rawFields.some(({ key }) => patch[key] !== original[key]) ? patch : null;
-}
 
 export function KeyTravel(props: KeyTravelProps) {
   const { status, debug, snapshot, batch, bank, setBank, onRead, onActivateMagneticBank } = props;
@@ -99,10 +103,10 @@ export function KeyTravel(props: KeyTravelProps) {
       </div>}
       <TabPanel tabs={selectionTabs} value={mode}>{mode === 'single'
         ? <SingleKey {...props} snapshot={shown} selected={selected} setSelected={setSelected} />
-        : <MultiKey status={status} snapshot={shown} batch={batch} onApplyMagneticBatch={props.onApplyMagneticBatch} />}</TabPanel>
+        : <MultiKey status={status} debug={debug} snapshot={shown} batch={batch} onApplyMagneticBatch={props.onApplyMagneticBatch} />}</TabPanel>
       {batch?.failure && <BatchReadback {...batch} />}
       </TabPanel>
-      {debug && <p className="hint">Values are raw protocol integers.</p>}
+      {debug && <p className="hint debug-line">Millimetres are raw ÷ {TRAVEL_RAW_PER_MM} (the stock display scale, 0.005 mm per raw unit); frames carry the raw value.</p>}
     </div>
   );
 }
@@ -117,43 +121,90 @@ function LiveKeyMap({ snapshot, selected, onSelect }: { snapshot: Snapshot | nul
         <button key={id} type="button" className="key-cell" style={style} aria-pressed={selected === id}
           aria-label={`${label}, row ${rowIndex}, column ${column}`} onClick={() => onSelect(id)}>
           <span className="key-label">{label}</span>
-          <span className="key-value">{record ? record.fixedPress : '—'}</span>
+          <span className="key-value">{record ? travelMm(record.fixedPress) : '—'}</span>
         </button>
       );
     }} />
   );
 }
 
+// One magnetic value in millimetres: a slider for 0.05 mm steps and a number field for exact
+// values. `raw` is the stored value. `onCommit` is called once per finished change (the slider
+// released, the field left or Enter), never while dragging or typing.
+function TravelField({ label, raw, slider, disabled, debug, onCommit }: {
+  label: string; raw: number | undefined; slider: { min: number; max: number }; disabled: boolean; debug: boolean;
+  onCommit: (raw: number) => void;
+}) {
+  const [text, setText] = useState<string | null>(null);
+  const [drag, setDrag] = useState<number | null>(null);
+  const shown = drag ?? raw;
+  const typed = text === null ? null : travelRaw(text);
+  const commit = (value: number | null) => { if (value !== null && raw !== undefined && value !== raw) onCommit(value); };
+  const endDrag = () => { if (drag !== null) { commit(drag); setDrag(null); } };
+  // A drag ends with the native change event (wherever the pointer is released); arrow keys end
+  // with the key release, so holding one moves several steps and commits once.
+  const range = useRef<HTMLInputElement>(null);
+  const keyboard = useRef(false);
+  const latestEnd = useRef(endDrag);
+  latestEnd.current = endDrag;
+  useEffect(() => {
+    const element = range.current;
+    if (!element) return;
+    const onChange = () => { if (!keyboard.current) latestEnd.current(); };
+    element.addEventListener('change', onChange);
+    return () => element.removeEventListener('change', onChange);
+  }, []);
+  return (
+    <div className="travel-row">
+      <span className="travel-label">{label}</span>
+      <input ref={range} type="range" aria-label={label} min={slider.min} max={slider.max} step={sliderStep} disabled={disabled}
+        value={Math.min(slider.max, Math.max(slider.min, shown ?? slider.min))}
+        aria-valuetext={shown === undefined ? undefined : `${travelMm(shown)} mm`}
+        onChange={event => setDrag(event.currentTarget.valueAsNumber)} onBlur={() => { keyboard.current = false; endDrag(); }}
+        onKeyDown={() => { keyboard.current = true; }} onKeyUp={() => { keyboard.current = false; endDrag(); }} />
+      <span className="travel-number">
+        <input type="number" inputMode="decimal" aria-label={`${label} (mm)`} min={0} max={TRAVEL_RAW_MAX / TRAVEL_RAW_PER_MM} step={1 / TRAVEL_RAW_PER_MM}
+          disabled={disabled} aria-invalid={text !== null && typed === null ? true : undefined}
+          value={text ?? (shown === undefined ? '' : travelMm(shown))}
+          onChange={event => setText(event.currentTarget.value)}
+          onBlur={() => { if (text !== null) { commit(typed); setText(null); } }}
+          onKeyDown={event => {
+            if (event.key === 'Enter') event.currentTarget.blur();
+            else if (event.key === 'Escape') setText(null);
+          }} />
+        <span aria-hidden="true">mm</span>
+      </span>
+      {debug && <span className="travel-raw">{shown === undefined ? '' : `raw ${shown}`}</span>}
+    </div>
+  );
+}
+
 function SingleKey({ status, debug, snapshot, restorePosition, onApply, onRestore, canRestore, onResetMagnetic, selected, setSelected }:
   KeyTravelProps & { selected: string; setSelected: (position: string) => void }) {
-  const [draft, setDraft] = useState<{ snapshot: Snapshot | null; position: string; values: KeyDraft }>({ snapshot, position: selected, values: {} });
-  const isCurrentDraft = draft.snapshot === snapshot && draft.position === selected;
-  if (!isCurrentDraft) setDraft({ snapshot, position: selected, values: {} });
-
-  const record = snapshot?.records.find(entry => positionId(entry) === selected);
-  const values = isCurrentDraft ? draft.values : {};
+  // The value just committed, shown while its write runs so the control does not jump back.
+  const [sent, setSent] = useState<{ snapshot: Snapshot | null; position: string; values: Partial<KeyPatch> } | null>(null);
   const reading = status === 'reading';
+  const record = snapshot?.records.find(entry => positionId(entry) === selected);
+  const pending = sent && reading && sent.snapshot === snapshot && sent.position === selected ? sent.values : {};
   const unsupportedFlag = record !== undefined && record.rtFlag !== 0 && record.rtFlag !== 1;
   const editDisabled = reading || !snapshot;
   const fieldsDisabled = editDisabled || !record || unsupportedFlag;
-  const patch = !fieldsDisabled && record ? changedPatch(record, values) : null;
   const reserved = record && snapshot ? snapshot.rawBank[14 * (record.row * 15 + record.column) + 1] : undefined;
   const isResetDefault = !!record && rawFields.every(({ key }) => record[key] === magResetDefault[key]);
   const resetBlocked = editDisabled || !record || reserved !== 0 || isResetDefault;
   const [row, column] = selected.split(':').map(Number);
   const keyName = su68Labels[row]?.[column] ?? 'Key';
-  const value = (key: MagneticField) => values[key] ?? (record ? String(record[key]) : '');
-  const setValue = (key: MagneticField, text: string) => setDraft({ snapshot, position: selected, values: { ...values, [key]: text } });
-  const field = (key: MagneticField) => {
-    const { label, max } = rawFields.find(entry => entry.key === key)!;
-    return (
-      <label className="field" key={key}><span>{label}</span>
-        <input type="number" inputMode="numeric" min={0} max={max} step={1} required value={value(key)}
-          disabled={fieldsDisabled} onChange={event => setValue(key, event.currentTarget.value)} />
-      </label>
-    );
+  const value = (key: MagneticField) => pending[key] ?? record?.[key];
+  // Every change is one verified write of the whole record with that field changed.
+  const commit = (key: MagneticField, raw: number) => {
+    if (fieldsDisabled || !record || !Number.isInteger(raw) || raw < 0 || raw > TRAVEL_RAW_MAX || raw === record[key]) return;
+    const { row: recordRow, column: recordColumn, ...fields } = record;
+    setSent({ snapshot, position: selected, values: { [key]: raw } });
+    onApply(recordRow, recordColumn, { ...fields, [key]: raw });
   };
-  const rtOn = value('rtFlag') === '1';
+  const field = (key: TravelKey) => <TravelField key={key} label={labelOf(key)} raw={value(key)} slider={sliders[key]}
+    disabled={fieldsDisabled} debug={debug} onCommit={raw => commit(key, raw)} />;
+  const rtOn = value('rtFlag') === 1;
 
   return (
     <Workbench board={<LiveKeyMap snapshot={snapshot} selected={selected} onSelect={setSelected} />}>
@@ -167,42 +218,39 @@ function SingleKey({ status, debug, snapshot, restorePosition, onApply, onRestor
               ))}
             </select>
           </label>}
-        </div>
-        <div className="card-body">
-          {snapshot && !record && <p className="status" role="status">The selected matrix record is not in this snapshot.</p>}
-          {unsupportedFlag && <p className="status" role="status">Editing is disabled: this key's rapid trigger flag is neither on nor off.</p>}
-          <div className="field-grid three">
-            {field('fixedPress')}
-            {field('fixedRelease')}
-            {field('fixedDead')}
-          </div>
-          <div className="toggle-row">
-            <button className="switch-row" type="button" role="switch" aria-checked={rtOn} aria-label="Rapid trigger" disabled={fieldsDisabled}
-              onClick={() => setValue('rtFlag', rtOn ? '0' : '1')}>
-              <span>Rapid trigger</span><span className="switch-state">{rtOn ? 'On' : 'Off'}</span><span className="switch-track" aria-hidden="true" />
-            </button>
-          </div>
-          <div className="field-grid three">
-            {field('rtPress')}
-            {field('rtRelease')}
-            {field('rtHead')}
-          </div>
-          {debug && <label className="field"><span>RT flag (raw)</span>
-            <input type="number" inputMode="numeric" min={0} max={1} step={1} required value={value('rtFlag')}
-              disabled={fieldsDisabled} onChange={event => setValue('rtFlag', event.currentTarget.value)} />
-          </label>}
-          <div className="button-row">
-            <button className="primary" type="button" disabled={!patch} onClick={() => {
-              if (record && patch) onApply(record.row, record.column, patch);
-            }}>Apply</button>
+          <div className="card-actions">
             <button className="quiet" type="button" disabled={reading || !canRestore} onClick={onRestore}>Restore previous</button>
             {onResetMagnetic && <button className="quiet" type="button" disabled={resetBlocked}
               onClick={() => { if (record) onResetMagnetic(record.row, record.column); }}>{magResetLabel}</button>}
           </div>
+        </div>
+        <div className="card-body">
+          {snapshot && !record && <p className="status" role="status">The selected matrix record is not in this snapshot.</p>}
+          {unsupportedFlag && <p className="status" role="status">Editing is disabled: this key's rapid trigger flag is neither on nor off.</p>}
+          <div className="inspector-split">
+            <div className="inspector-group" role="group" aria-label="Actuation">
+              {field('fixedPress')}
+              {field('fixedRelease')}
+              {field('fixedDead')}
+            </div>
+            <div className="inspector-group" role="group" aria-label="Rapid trigger settings">
+              <div className="toggle-row">
+                <button className="switch-row" type="button" role="switch" aria-checked={rtOn} aria-label="Rapid trigger" disabled={fieldsDisabled}
+                  onClick={() => commit('rtFlag', rtOn ? 0 : 1)}>
+                  <span>Rapid trigger</span><span className="switch-state">{rtOn ? 'On' : 'Off'}</span><span className="switch-track" aria-hidden="true" />
+                </button>
+                {debug && <span className="travel-raw">{record ? `raw ${value('rtFlag')}` : ''}</span>}
+              </div>
+              {field('rtPress')}
+              {field('rtRelease')}
+              {field('rtHead')}
+            </div>
+          </div>
+          <Hint>A change is written to the keyboard when you release the slider or leave the field.</Hint>
           {restorePosition && <Hint>Restore previous writes {su68Labels[restorePosition.row]?.[restorePosition.column] ?? 'the last edited key'}{debug ? ` (row ${restorePosition.row}, column ${restorePosition.column})` : ''}.</Hint>}
           {onResetMagnetic && record && (isResetDefault ? <Hint>This key already holds the firmware default.</Hint>
             : reserved !== undefined && reserved !== 0 ? <Hint>Reset is not available for this key.</Hint>
-              : debug ? <Hint>Reset sets RT on, head 50, press 30, release 30, actuation 180, release 30, deadzone 0.</Hint> : null)}
+              : debug ? <Hint>Reset sets RT on, head 50, press 30, release 30, actuation 180, release 30, deadzone 0 (raw).</Hint> : null)}
         </div>
       </section>
     </Workbench>
@@ -221,6 +269,8 @@ function batchFieldLabel(field: Su68BatchChange['field']) {
   const label = batchFields[field];
   return field === 'fixedPress' ? label.toLowerCase() : label;
 }
+// A batch value as shown: millimetres, or on/off for the rapid trigger flag.
+const batchValueText = (field: Su68BatchChange['field'], value: number) => field === 'rtFlag' ? (value === 1 ? 'on' : value === 0 ? 'off' : String(value)) : `${travelMm(value)} mm`;
 
 const batchOutcomeLabels = {
   verified: 'Applied and verified',
@@ -257,10 +307,11 @@ function BatchReadback({ failure, readback }: LiveBatchSummary) {
   );
 }
 
-function MultiKey({ status, snapshot, batch, onApplyMagneticBatch }: Pick<KeyTravelProps, 'status' | 'snapshot' | 'batch' | 'onApplyMagneticBatch'>) {
+function MultiKey({ status, debug, snapshot, batch, onApplyMagneticBatch }: Pick<KeyTravelProps, 'status' | 'debug' | 'snapshot' | 'batch' | 'onApplyMagneticBatch'>) {
   const [selection, setSelection] = useState<ReadonlySet<string>>(() => new Set());
   const [field, setField] = useState<Su68BatchChange['field']>('fixedPress');
-  const [value, setValue] = useState('');
+  // The value to write, raw; it starts at the firmware default of the chosen setting.
+  const [value, setValue] = useState<number>(magResetDefault.fixedPress);
   const busy = status === 'reading';
   const hasBank = snapshot !== null;
   const records = snapshot?.records ?? [];
@@ -272,20 +323,11 @@ function MultiKey({ status, snapshot, batch, onApplyMagneticBatch }: Pick<KeyTra
   }) : [];
   const eligibleByPosition = new Map(eligible.map(position => [position.id, position] as const));
   const selected = eligible.filter(position => selection.has(position.id));
-  const isRtFlag = field === 'rtFlag';
   const fieldLabel = batchFieldLabel(field);
-  const lastBatchFieldLabel = batch ? batchFieldLabel(batch.field) : null;
-  const valueMax = su68BatchValueMax(field);
-  const numericValue = value.trim() === '' ? NaN : Number(value);
-  let change: Su68BatchChange | null = null;
-  if (field === 'rtFlag') {
-    if (numericValue === 0 || numericValue === 1) change = { field, value: numericValue };
-  } else if (Number.isInteger(numericValue) && numericValue >= 0 && numericValue <= valueMax) {
-    change = { field, value: numericValue };
-  }
-  const changed = change ? selected.filter(({ record }) => record[field] !== numericValue).length : 0;
+  const valid = Number.isInteger(value) && value >= 0 && value <= su68BatchValueMax(field);
+  const change: Su68BatchChange | null = !valid ? null : field === 'rtFlag' ? { field, value: value as 0 | 1 } : { field, value };
+  const changed = change ? selected.filter(({ record }) => record[field] !== value).length : 0;
   const interactionBlocked = busy || !hasBank;
-  const writesBlocked = interactionBlocked;
   const allSelected = eligible.length > 0 && selected.length === eligible.length;
   function toggle(id: string) {
     setSelection(previous => {
@@ -299,13 +341,14 @@ function MultiKey({ status, snapshot, batch, onApplyMagneticBatch }: Pick<KeyTra
       <Su68Board label="Keys to edit together" className="matrix-grid" renderKey={({ row, column, label }, style) => {
         const position = eligibleByPosition.get(`${row}:${column}`);
         if (!position) return <span key={`${row}:${column}`} className="key-cell unbound" style={style} aria-hidden="true"><span className="key-label">{label}</span></span>;
+        const shown = field === 'rtFlag' ? (position.record.rtFlag === 1 ? 'On' : 'Off') : travelMm(position.record[field]);
         return (
           <button key={position.id} type="button" className="key-cell" style={style} aria-pressed={selection.has(position.id)}
             disabled={interactionBlocked}
-            aria-label={`${position.label}, row ${position.row}, column ${position.column}, ${fieldLabel} ${position.record[field]}`}
+            aria-label={`${position.label}, row ${position.row}, column ${position.column}, ${fieldLabel} ${batchValueText(field, position.record[field])}`}
             onClick={() => toggle(position.id)}>
             <span className="key-label">{position.label}</span>
-            <span className="key-value">{position.record[field]}</span>
+            <span className="key-value">{shown}</span>
           </button>
         );
       }} />
@@ -314,35 +357,40 @@ function MultiKey({ status, snapshot, batch, onApplyMagneticBatch }: Pick<KeyTra
     <Workbench board={board}>
       <section className="card inspector" aria-label="Several keys">
         <div className="card-body">
-          {eligible.length > 0 && <label className="check"><input type="checkbox" checked={allSelected} disabled={interactionBlocked}
-            onChange={event => setSelection(event.currentTarget.checked ? new Set(eligible.map(position => position.id)) : new Set())} />{' '}
-            {allSelected ? 'Clear selection' : `Select all (${eligible.length})`}
-          </label>}
-          <div className="field-grid">
+          <div className="batch-line">
             <label className="field"><span>Setting</span>
               <select value={field} disabled={busy} onChange={event => {
-                setField(event.currentTarget.value as Su68BatchChange['field']);
-                setValue('');
+                const next = event.currentTarget.value as Su68BatchChange['field'];
+                setField(next);
+                setValue(magResetDefault[next]);
               }}>
                 {Object.entries(batchFields).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
               </select>
             </label>
-            <label className="field"><span>{isRtFlag ? 'Rapid trigger (0 off, 1 on)' : `New ${fieldLabel} (0–${valueMax})`}</span>
-              <input type="number" inputMode="numeric" min={0} max={valueMax} step={1} required value={value}
-                placeholder={isRtFlag ? '0 or 1' : 'e.g. 120'} disabled={busy} onChange={event => setValue(event.currentTarget.value)} />
-            </label>
+            {field === 'rtFlag'
+              ? <div className="toggle-row">
+                <button className="switch-row" type="button" role="switch" aria-checked={value === 1} aria-label="Rapid trigger for the selected keys" disabled={busy}
+                  onClick={() => setValue(value === 1 ? 0 : 1)}>
+                  <span>Rapid trigger</span><span className="switch-state">{value === 1 ? 'On' : 'Off'}</span><span className="switch-track" aria-hidden="true" />
+                </button>
+              </div>
+              : <TravelField label={`New ${fieldLabel}`} raw={value} slider={sliders[field]} disabled={busy} debug={debug} onCommit={setValue} />}
           </div>
           <div className="button-row">
-            <button className="primary" type="button" disabled={!change || changed === 0 || writesBlocked}
+            {eligible.length > 0 && <label className="check"><input type="checkbox" checked={allSelected} disabled={interactionBlocked}
+              onChange={event => setSelection(event.currentTarget.checked ? new Set(eligible.map(position => position.id)) : new Set())} />{' '}
+              {allSelected ? 'Clear selection' : `Select all (${eligible.length})`}
+            </label>}
+            <button className="primary" type="button" disabled={!change || changed === 0 || interactionBlocked}
               onClick={() => {
                 if (change) onApplyMagneticBatch(selected.map(({ row, column }) => ({ row, column })), change);
               }}>
-              Apply {fieldLabel} to {selected.length} selected
+              Apply {fieldLabel} {batchValueText(field, value)} to {selected.length} selected
             </button>
             <span className="hint">{selected.length} selected · {changed} will change</span>
           </div>
           {batch && <p className="status" role={batch.failure ? 'alert' : 'status'}>
-            Last batch at {lastBatchFieldLabel} {batch.value}: {batch.applied} applied, {batch.skipped} skipped (already at that value).{batch.failure ? ` ${batch.failure.message}` : ''}
+            Last batch at {batchFieldLabel(batch.field)} {batchValueText(batch.field, batch.value)}: {batch.applied} applied, {batch.skipped} skipped (already at that value).{batch.failure ? ` ${batch.failure.message}` : ''}
           </p>}
         </div>
       </section>
