@@ -225,7 +225,7 @@ async function run(page, url, scenario) {
     } else if (scenario === 'profileUnconfirmed') {
       assert.equal(result.toggle, 'Auto-save on');
       assert.match(result.listed, /^1 unsaved/, 'the bank of the unconfirmed write is listed');
-      assert.match(result.entries, /outcome unknown \(not confirmed; read the keyboard again\).*M2 row 1, column 2/s, 'the entry is kept through the re-read and the later edit');
+      assert.match(result.entries, /outcome unknown \(not confirmed\).*M2 row 1, column 2/s, 'the entry is kept through the re-read and the later edit');
       assert.deepEqual(result.writes.map(frame => frame.slice(0, 4)), ['0831', '0831'], 'the profile write, the later edit and no Save M2');
       assert.deepEqual(result.why, ['Not saved automatically (M2): press Save.']);
     } else if (scenario === 'profileUnsaved') {

@@ -323,7 +323,9 @@ test('simulated keyboard: a run stops at the first unconfirmed step and reports 
   assert.match(full(note), /1 of 4 step\(s\) confirmed/);
   assert.match(full(note), /2 step\(s\) were not attempted/);
   assert.equal(state.scene.images.m2, undefined, 'the unconfirmed write forgets the images it read');
-  assert.equal(state.unsaved[0].family, 'm2');
+  // The confirmed step's entry stays, and the step that was sent and not confirmed is listed after
+  // it as "outcome unknown", which auto-save leaves to the Save button.
+  assert.deepEqual(state.unsaved, [{ family: 'm2', changes: [plan.steps[0].label, `${plan.steps[1].label}: outcome unknown (not confirmed)`] }]);
 });
 
 test('simulated keyboard: a remap over a macro clears it (words zero, remaining total), and cleaning stale words leaves the factory record', async () => {

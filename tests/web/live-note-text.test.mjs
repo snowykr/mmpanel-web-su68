@@ -183,7 +183,7 @@ test('batches and runs: counts in detail, the stop reason with its problem in te
   // auto-save leaves such a table to the Save button. (These fixture images carry no device
   // binding; the browser check restore.browser.mjs follows the list on one keyboard.)
   const unknownOf = state => state.unsaved.flatMap(entry => entry.changes.filter(change => change.includes('outcome unknown')).map(change => [entry.family, change]));
-  assert.deepEqual(unknownOf(halted.state), [['driver', 'key 2: outcome unknown (not confirmed; read the keyboard again)']]);
+  assert.deepEqual(unknownOf(halted.state), [['driver', 'key 2: outcome unknown (not confirmed)']]);
 
   const stale = afterRun(emptyLiveState, plan, { results: [{ kind: 'write', result: applied }], failure: new J2w68StaleError('The shown dev image is stale.') }, 'Restore');
   assertAlert(stale.note, 'The shown dev image is stale.');
@@ -195,7 +195,7 @@ test('batches and runs: counts in detail, the stop reason with its problem in te
   assert.deepEqual(unknownOf(stale.state), []);
   // A step that threw after its frame may have been sent.
   const threw = afterRun(emptyLiveState, plan, { results: [{ kind: 'write', result: applied }], failure: new Error('No SU68 reply') }, 'Restore', scene);
-  assert.deepEqual(unknownOf(threw.state), [['driver', 'key 2: outcome unknown (not confirmed; read the keyboard again)']]);
+  assert.deepEqual(unknownOf(threw.state), [['driver', 'key 2: outcome unknown (not confirmed)']]);
   assert.deepEqual(unknownOf(ran.state), []);
 
   const broke = afterRun(emptyLiveState, plan, { results: plan.steps.map(() => ({ kind: 'write', result: applied })), failure: new Error('closing failed') }, 'Restore');

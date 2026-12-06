@@ -685,7 +685,7 @@ export function afterRun(
   // choice then still holds after the re-read and a later edit of that table.
   const unknown = (current: LiveState, step: J2w68RunStep & { label: string }, device: object | null | undefined) =>
     step.kind === 'write' && device ? recordUnsaved(current, unsavedFamilyOf(step.request),
-      `${step.label}: ${outcomeUnknownMark} (not confirmed; read the keyboard again)`, device) : current;
+      `${step.label}: ${outcomeUnknownMark} (not confirmed)`, device) : current;
   results.forEach((entry, i) => {
     const step = steps[i];
     const outcome = entry.kind === 'write' && step.kind === 'write'
