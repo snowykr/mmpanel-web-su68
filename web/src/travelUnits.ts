@@ -43,13 +43,17 @@ export const magneticValueText = (field: MagneticFieldKey, value: number) =>
 // screen's rule, which Studio follows outside debug mode.
 export const RT_TRAVEL_RAW = 680;
 export const RT_HEAD_RAW_MAX = 300;
+// The lowest head above 0 (off): the stock slider's first step, 0.050 mm.
+export const RT_HEAD_RAW_FLOOR = 10;
 export type RtPairField = 'rtHead' | 'rtPress';
 export const rtPairOther = (field: RtPairField): RtPairField => field === 'rtHead' ? 'rtPress' : 'rtHead';
 // What the other field of the Head/Trig pair becomes when `field` is set to `value`, or null when
-// it can stay. The other field only ever moves down, and never to a value beyond its own range: a
-// stored head above 1.500 mm that has to give way lands on 1.500 mm at most.
+// it can stay. The other field only ever moves down, and never to a value outside its own range: a
+// stored head above 1.500 mm that has to give way lands on 1.500 mm at most, and a head that would
+// land between off and its lowest value goes off.
 export function rtPairGivesWay(field: RtPairField, value: number, other: number): number | null {
   if (value + other <= RT_TRAVEL_RAW) return null;
-  const top = field === 'rtPress' ? RT_HEAD_RAW_MAX : RT_TRAVEL_RAW;
-  return Math.min(top, Math.max(0, RT_TRAVEL_RAW - value));
+  const rest = Math.max(0, RT_TRAVEL_RAW - value);
+  if (field === 'rtHead') return rest;
+  return rest < RT_HEAD_RAW_FLOOR ? 0 : Math.min(RT_HEAD_RAW_MAX, rest);
 }

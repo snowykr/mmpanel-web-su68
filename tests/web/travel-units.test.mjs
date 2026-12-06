@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { magneticValueText, rtPairGivesWay, rtPairOther, RT_HEAD_RAW_MAX, RT_TRAVEL_RAW, travelMm, travelRaw } from '../../web/src/travelUnits.ts';
+import { magneticValueText, rtPairGivesWay, rtPairOther, RT_HEAD_RAW_FLOOR, RT_HEAD_RAW_MAX, RT_TRAVEL_RAW, travelMm, travelRaw } from '../../web/src/travelUnits.ts';
 
 test('raw magnetic values are shown at the stock scale of 0.005 mm per unit', () => {
   assert.equal(travelMm(180), '0.900');
@@ -58,6 +58,9 @@ test('RT head and RT press share 3.400 mm of travel, as on the stock screen', ()
   assert.equal(rtPairGivesWay('rtPress', 300, 400), RT_HEAD_RAW_MAX);
   assert.equal(rtPairGivesWay('rtPress', 100, 400), null);
   assert.equal(rtPairGivesWay('rtHead', 300, 700), 380);
+  // A head that would land between off and its lowest value goes off.
+  assert.equal(rtPairGivesWay('rtPress', 675, 50), 0);
+  assert.equal(rtPairGivesWay('rtPress', 670, 50), RT_HEAD_RAW_FLOOR);
   // The head's zero reads as off, like the stock "OFF".
   assert.equal(magneticValueText('rtHead', 0), 'off');
   assert.equal(magneticValueText('rtHead', 50), '0.250 mm');

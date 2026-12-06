@@ -156,10 +156,16 @@ export async function verifyLiveKeyEditor(page) {
       const headFits = pairOf(patches.at(-1));
       // The head takes 0 (off) or 0.050 mm and above: a value between them is refused.
       const beforeLow = patches.length;
-      await typeIn('RT head', '0.02');
+      const keyIn = (label, value) => act(() => { setValue(rt(label), value); rt(label).dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' })); });
+      await keyIn('RT head', '0.02');
       const lowInvalid = rt('RT head').getAttribute('aria-invalid');
       await leaveOf('RT head');
       const headLow = [lowInvalid, patches.length - beforeLow];
+      // A press that leaves less than 0.050 mm for the head turns the head off, in the preview and in the write.
+      await typeIn('RT press', '3.375');
+      headLow.push(rt('RT head').value);
+      await leaveOf('RT press');
+      headLow.push(...pairOf(patches.at(-1)));
       // From press 3.400 with the head off: raising the head lowers the press by as much.
       const full = matrix(180);
       full.records[0] = { ...full.records[0], rtHead: 0, rtPress: 680 };
@@ -267,7 +273,7 @@ export async function verifyLiveKeyEditor(page) {
     // Off, still off for the stored value, previewed on, written on (press, release); actuation 1.000 keeps off; debug keeps off.
     rtAuto: ['false', 'false', 'true', 1, 1, 200, 0, 0],
     ranges: ['680', '680', '300'], pressPreview: ['0.000', 'Off'], pressToTop: [0, 680, 30], releaseToTop: [50, 30, 680], headFits: [300, 30, 30],
-    headLow: ['true', 0],
+    headLow: ['true', 0, '0.000', 0, 675, 30],
     headOff: 'Off', headPreview: '3.350', headSmall: [10, 670, 30], headToTop: [300, 380, 30], debugPair: [300, 680, 30],
     storedOver: ['1.500', '3.400', 0],
     highPreview: '1.500', highWritten: [300, 300, 30],

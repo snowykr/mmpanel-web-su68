@@ -4,7 +4,7 @@ import { Su68Board } from '../Su68Board';
 import type { Su68BatchChange } from '../liveReadSession';
 import { su68BatchValueMax, type LiveBatchSummary } from '../useLiveRead';
 import type { BankSnapshot } from '../snapshotProfile';
-import { magneticFieldNames, magneticValueText, rtPairGivesWay, rtPairOther, RT_HEAD_RAW_MAX, RT_TRAVEL_RAW, travelMm, travelRaw, TRAVEL_RAW_MAX, TRAVEL_RAW_PER_MM,
+import { magneticFieldNames, magneticValueText, rtPairGivesWay, rtPairOther, RT_HEAD_RAW_FLOOR, RT_HEAD_RAW_MAX, RT_TRAVEL_RAW, travelMm, travelRaw, TRAVEL_RAW_MAX, TRAVEL_RAW_PER_MM,
   type RtPairField } from '../travelUnits';
 import { Hint, Info, RefreshButton, TabPanel, Tabs, Workbench } from '../ui';
 
@@ -39,7 +39,7 @@ const sliders: Record<TravelKey, { min: number; max: number; floor?: number }> =
   rtPress: { min: 10, max: RT_TRAVEL_RAW },
   rtRelease: { min: 10, max: RT_TRAVEL_RAW },
   // 0 is off; the stock slider's lowest head above that is 0.050 mm.
-  rtHead: { min: 0, max: RT_HEAD_RAW_MAX, floor: sliderStep },
+  rtHead: { min: 0, max: RT_HEAD_RAW_MAX, floor: RT_HEAD_RAW_FLOOR },
 };
 const isRtPair = (key: MagneticField): key is RtPairField => key === 'rtHead' || key === 'rtPress';
 type RtField = RtPairField | 'rtRelease';
@@ -189,7 +189,14 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit, onPreview,
           disabled={disabled} aria-invalid={text !== null && typed === null ? true : undefined}
           title={`${travelMm(limit.min)}–${travelMm(limit.max)} mm`}
           value={text ?? (shown === undefined ? '' : travelMm(shown))}
-          onChange={event => setText(event.currentTarget.value)}
+          onChange={event => {
+            const entered = event.currentTarget.value;
+            // The field's own stepper (its arrows or the arrow keys, which send no inputType)
+            // crosses the gap between zero and the floor in one step, in either direction.
+            const stepped = (event.nativeEvent as InputEvent).inputType === undefined ? travelRaw(entered, limit.min, limit.max) : null;
+            setText(!debug && slider.floor !== undefined && stepped !== null && stepped > 0 && stepped < slider.floor
+              ? travelMm((typed ?? raw ?? 0) === 0 ? slider.floor : 0) : entered);
+          }}
           onBlur={() => { if (text !== null) { commit(typed); setText(null); } }}
           onKeyDown={event => {
             if (event.key === 'Enter') { if (text !== null) { commit(typed); setText(null); } }
