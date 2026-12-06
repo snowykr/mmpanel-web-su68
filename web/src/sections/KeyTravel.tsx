@@ -158,6 +158,11 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit, onPreview,
   // The slider follows a valid typed value, as the other field of an RT pair follows its preview.
   const shown = drag ?? typed ?? raw;
   const commit = (value: number | null) => { if (value !== null && raw !== undefined && value !== raw) onCommit(value); };
+  // A stored value outside the range (or between zero and the floor) is never pulled into the
+  // range by a step. The number field then carries no min and max: the browser's own step (spin
+  // buttons, wheel) would otherwise jump to the range's end, a valid value that leaving the field
+  // writes. Without them it moves one step from the stored value, which is refused like a typed one.
+  const outside = raw !== undefined && (raw < limit.min || raw > limit.max || (raw > 0 && raw < floor));
   const previewing = drag ?? typed;
   const latestPreview = useRef(onPreview);
   latestPreview.current = onPreview;
@@ -185,7 +190,7 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit, onPreview,
         onChange={event => setDrag(event.currentTarget.valueAsNumber)} onBlur={() => { keyboard.current = false; endDrag(); }}
         onKeyDown={() => { keyboard.current = true; }} onKeyUp={() => { keyboard.current = false; endDrag(); }} />
       <span className="travel-number">
-        <input type="number" inputMode="decimal" aria-label={`${label} (mm)`} min={limit.min / TRAVEL_RAW_PER_MM} max={limit.max / TRAVEL_RAW_PER_MM} step={1 / TRAVEL_RAW_PER_MM}
+        <input type="number" inputMode="decimal" aria-label={`${label} (mm)`} min={outside ? undefined : limit.min / TRAVEL_RAW_PER_MM} max={outside ? undefined : limit.max / TRAVEL_RAW_PER_MM} step={1 / TRAVEL_RAW_PER_MM}
           disabled={disabled} aria-invalid={text !== null && typed === null ? true : undefined}
           title={`${travelMm(limit.min)}–${travelMm(limit.max)} mm`}
           value={text ?? (shown === undefined ? '' : travelMm(shown))}
@@ -202,7 +207,7 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit, onPreview,
               const from = typed ?? raw;
               // A stored value outside the range is left alone by either key: a step towards the
               // range would be clamped to its end, a far larger change than one step.
-              if (from === undefined || from < limit.min || from > limit.max) return;
+              if (from === undefined || (typed === null && outside)) return;
               const up = event.key === 'ArrowUp';
               const next = from + (up ? 1 : -1);
               const stepped = Math.min(limit.max, Math.max(limit.min, next > 0 && next < floor ? (up ? floor : 0) : next));
@@ -373,7 +378,11 @@ function MultiKey({ status, debug, snapshot, batch, onApplyMagneticBatch }: Pick
   const eligibleByPosition = new Map(eligible.map(position => [position.id, position] as const));
   const selected = eligible.filter(position => selection.has(position.id));
   const fieldLabel = batchFieldLabel(field);
-  const valid = Number.isInteger(value) && value >= 0 && value <= su68BatchValueMax(field);
+  // Outside debug mode the value stays within the field's range (a value committed in debug mode
+  // may be left here when debug mode is switched off).
+  const bounds = field === 'rtFlag' ? null : sliders[field];
+  const valid = Number.isInteger(value) && value >= 0 && value <= su68BatchValueMax(field)
+    && (debug || !bounds || (value >= bounds.min && value <= bounds.max && !(value > 0 && value < (bounds.floor ?? 0))));
   // Outside debug mode an RT value also turns rapid trigger on where it is off, as a single edit does.
   const change: Su68BatchChange | null = !valid ? null : field === 'rtFlag' ? { field, value: value as 0 | 1 }
     : field === 'fixedPress' ? { field, value } : { field, value, rtOn: !debug };

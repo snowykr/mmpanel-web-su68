@@ -123,7 +123,12 @@ export async function verifyLiveKeyEditor(page) {
         beyondAfter.push(field().value);
         await leave();
       }
-      const beyondStep = [...beyondAfter, applied.length - beforeBeyond];
+      // Nor does the field's own step (spin buttons, wheel): with no max on the field it moves one
+      // step from the stored value, which is refused like a typed one.
+      await act(() => { field().stepDown(); field().dispatchEvent(new Event('input', { bubbles: true })); });
+      beyondAfter.push(field().value);
+      await leave();
+      const beyondStep = [...beyondAfter, field().value, applied.length - beforeBeyond];
       const before = applied.length;
       for (const text of ['180', '5', '2.005', '2.001', '0.049', '0.01']) { await type(text); await leave(); }
       const refusedOutside = applied.length - before;
@@ -316,8 +321,8 @@ export async function verifyLiveKeyEditor(page) {
     grid: ['4:5', '1.200', '1.200 mm', 3], offGrid: ['2:1', '0.925', '0.925 mm', 3],
     lastApplied: [2, 1, 185, 1, 50], boardValue: '0.925',
     droppedOnDisable: ['0.925', 4], debugBeyond: [2, 1, 1000, 0, 50],
-    beyondStep: ['6.000', '6.000', 0],
-    storedBeyond: ['6.000', '2', '400'], refusedOutside: 0, insideRange: [2, 1, 400, 0, 50],
+    beyondStep: ['6.000', '6.000', '5.995', '6.000', 0],
+    storedBeyond: ['6.000', '', '400'], refusedOutside: 0, insideRange: [2, 1, 400, 0, 50],
     // Off, still off for the stored value, previewed on, written on (press, release); actuation 1.000 keeps off; debug keeps off.
     rtAuto: ['false', 'false', 'true', 1, 1, 200, 0, 0],
     ranges: ['680', '680', '300'], pressPreview: ['0.000', 'Off'], pressToTop: [0, 680, 30], releaseToTop: [50, 30, 680], headFits: [300, 30, 30],
