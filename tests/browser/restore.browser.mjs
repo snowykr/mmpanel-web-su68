@@ -21,8 +21,10 @@ export async function verifyRestore(page, url) {
 // restoreUnsaved: the same restore with auto-save on and no save step chosen. The confirmation
 //          says the changes stay unsaved, and they do: no save frame follows the run, and the
 //          tables are left to the Save button.
+// profileUnsaved: the profile apply with auto-save on and without "Save M2": one type-1 frame
+//          and no 08 ca afterwards.
 export async function verifyRestoreLeavesUnsaved(page, url) {
-  return run(page, url, 'restoreUnsaved');
+  return { restore: await run(page, url, 'restoreUnsaved'), profile: await run(page, url, 'profileUnsaved') };
 }
 
 // claude-k-auxlight-20261122t194020z page 0x09.
@@ -55,7 +57,7 @@ async function run(page, url, scenario) {
     });
     const target = new URL(url);
     target.searchParams.set('debug', '0');
-    if (scenario === 'restoreUnsaved') target.searchParams.set('autosave', '1');
+    if (scenario.endsWith('Unsaved')) target.searchParams.set('autosave', '1');
     await page.goto(target.href);
     assert.equal(new URL(await page.url()).origin, origin);
     const result = await page.evaluate(async scenario => {
@@ -91,7 +93,7 @@ async function run(page, url, scenario) {
       const notes = [];
       await click('Request HID permission');
 
-      if (scenario === 'profile') {
+      if (scenario === 'profile' || scenario === 'profileUnsaved') {
         await tab('M2');
         await click('Read M2');
         await poll('M2 editor', () => document.querySelector('section[aria-label="Key editor"] h3')?.textContent.includes('M2'));
@@ -104,6 +106,16 @@ async function run(page, url, scenario) {
         fake.pages[0x1a][14 * 16 + 8] = 99;
         await click('Read banks for apply');
         notes.push(await note('Apply profile M2 before to M2: 1 write(s) and 0 save(s)'));
+        if (scenario === 'profileUnsaved') {
+          await click('Apply profile to M2 (1 transactions)');
+          const confirm = document.querySelector('.confirm').textContent;
+          await click('Start apply');
+          notes.push(await note('Apply profile M2 before to M2: 1 of 1 step(s) confirmed'));
+          await new Promise(resolve => setTimeout(resolve, 4500));
+          return { scenario, notes, confirm, why: [...document.querySelectorAll('.save-why')].map(el => el.textContent),
+            count: document.querySelector('.unsaved-toggle').textContent, toggle: document.querySelector('.autosave-toggle').textContent,
+            writes: [...fake.log.writes], opened: fake.device.opened, viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
+        }
         (await checkbox('Save M2 after the writes')).click();
         notes.push(await note('Apply profile M2 before to M2: 1 write(s) and 1 save(s), 2 verified transaction(s)'));
         await click('Apply profile to M2 (2 transactions)');
@@ -173,6 +185,12 @@ async function run(page, url, scenario) {
       assert.deepEqual(result.writes.map(frame => frame.slice(0, 4)), ['0831', '0803', '080d', '0811'], 'the four restore writes and no save frame');
       assert.match(result.count, /^3 unsaved/);
       assert.deepEqual(result.why, ['Not saved automatically (M1, Layer 1, Device settings & lighting): press Save.']);
+    } else if (scenario === 'profileUnsaved') {
+      assert.equal(result.toggle, 'Auto-save on');
+      assert.match(result.confirm, /The bank stays unsaved until you press Save; auto-save leaves it alone\./);
+      assert.deepEqual(result.writes.map(frame => frame.slice(0, 4)), ['0831'], 'the one profile write and no Save M2');
+      assert.match(result.count, /^1 unsaved/);
+      assert.deepEqual(result.why, ['Not saved automatically (M2): press Save.']);
     } else if (scenario === 'profile') {
       assert.equal(result.equal, true, 'M2 equals the profile again');
       assert.equal(result.writes.length, 2);
