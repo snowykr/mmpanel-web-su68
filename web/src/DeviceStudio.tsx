@@ -35,8 +35,8 @@ export function DeviceStudio() {
   const setMacroDraft = useCallback((update: (draft: MacroDraft) => MacroDraft) => setMacroDraftState(update), []);
   const [backup, setBackup] = useState<ImportedBackup | null>(null);
   const [dismissed, setDismissed] = useState<object | null>(null);
-  // The planned run last started offered its own save steps (restore, profile apply): what it
-  // leaves unsaved is the user's choice, so auto-save leaves those tables to the Save button.
+  // The planned run last started let the user choose its save steps (restore, profile apply): what
+  // it leaves unsaved is that choice, so auto-save leaves those tables to the Save button.
   const [planOffersSaves, setPlanOffersSaves] = useState(false);
   // Failures stay until they are dismissed, even when a later action succeeds.
   const [alerts, setAlerts] = useState<readonly { key: object; text: string; detail?: string }[]>([]);
@@ -58,9 +58,9 @@ export function DeviceStudio() {
     onWriteCounterStrafe: mode => refused ? refuse('Counter-strafe') : live.onWriteCounterStrafe(mode),
     onWriteBatch: (steps, label) => refused && steps.some(step => isKeyWrite(step.request)) ? refuse(label) : live.onWriteBatch(steps, label),
     onSetRebootSetting: live.onSetRebootSetting, rebootConfirmation: live.rebootConfirmation,
-    onRunPlan: (plan, label) => {
+    onRunPlan: (plan, label, savesOffered = false) => {
       if (refused && planHasKeySteps(plan)) return refuse(label);
-      setPlanOffersSaves(plan.saveOptions.length > 0);
+      setPlanOffersSaves(savesOffered);
       return live.onRunPlan(plan, label);
     }, progress: live.progress,
   };

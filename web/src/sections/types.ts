@@ -26,7 +26,9 @@ export type WriteProps = {
   onSetRebootSetting: (field: J2w68RebootDevField, value: 0 | 1) => void;
   rebootConfirmation: (field: J2w68RebootDevField, value: 0 | 1) => { text: string; lost: readonly string[]; unknown: readonly string[]; changes: boolean };
   // A planned run of verified writes (cleaning stale macro words) and its progress.
-  onRunPlan: (plan: RestorePlan, label: string) => void;
+  // `savesOffered`: the caller let the user choose the run's save steps, so auto-save leaves what
+  // the run did not save to the Save button.
+  onRunPlan: (plan: RestorePlan, label: string, savesOffered?: boolean) => void;
   progress?: RunProgress;
 };
 
