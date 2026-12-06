@@ -200,12 +200,13 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit, onPreview,
               // buttons step through the gap; a value inside it is refused like a typed one.)
               event.preventDefault();
               const from = typed ?? raw;
-              if (from === undefined) return;
+              // A stored value outside the range is left alone by either key: a step towards the
+              // range would be clamped to its end, a far larger change than one step.
+              if (from === undefined || from < limit.min || from > limit.max) return;
               const up = event.key === 'ArrowUp';
               const next = from + (up ? 1 : -1);
               const stepped = Math.min(limit.max, Math.max(limit.min, next > 0 && next < floor ? (up ? floor : 0) : next));
-              // Only a step in the key's own direction: at the end of the range, and on a stored
-              // value beyond it, the key does nothing (it never pulls such a value into the range).
+              // Only a step in the key's own direction: at the end of the range the key does nothing.
               if (up ? stepped > from : stepped < from) setText(travelMm(stepped));
             }
           }} />

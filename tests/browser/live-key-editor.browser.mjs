@@ -114,13 +114,16 @@ export async function verifyLiveKeyEditor(page) {
       const debugBeyond = applied.at(-1);
       await render(matrix(1200), { debug: false });
       const storedBeyond = [field().value, field().max, slider().value];
-      // An arrow key never pulls a stored value beyond the range into it: ArrowUp on 6.000 mm
-      // (above the field's 2.000) does nothing, and leaving the field writes nothing.
+      // An arrow key never pulls a stored value beyond the range into it: on 6.000 mm (above the
+      // field's 2.000) neither ArrowUp nor ArrowDown does anything, and leaving the field writes nothing.
       const beforeBeyond = applied.length;
-      await act(() => { field().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true })); });
-      const beyondAfterUp = field().value;
-      await leave();
-      const beyondStep = [beyondAfterUp, applied.length - beforeBeyond];
+      const beyondAfter = [];
+      for (const key of ['ArrowUp', 'ArrowDown']) {
+        await act(() => { field().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); });
+        beyondAfter.push(field().value);
+        await leave();
+      }
+      const beyondStep = [...beyondAfter, applied.length - beforeBeyond];
       const before = applied.length;
       for (const text of ['180', '5', '2.005', '2.001', '0.049', '0.01']) { await type(text); await leave(); }
       const refusedOutside = applied.length - before;
@@ -313,7 +316,7 @@ export async function verifyLiveKeyEditor(page) {
     grid: ['4:5', '1.200', '1.200 mm', 3], offGrid: ['2:1', '0.925', '0.925 mm', 3],
     lastApplied: [2, 1, 185, 1, 50], boardValue: '0.925',
     droppedOnDisable: ['0.925', 4], debugBeyond: [2, 1, 1000, 0, 50],
-    beyondStep: ['6.000', 0],
+    beyondStep: ['6.000', '6.000', 0],
     storedBeyond: ['6.000', '2', '400'], refusedOutside: 0, insideRange: [2, 1, 400, 0, 50],
     // Off, still off for the stored value, previewed on, written on (press, release); actuation 1.000 keeps off; debug keeps off.
     rtAuto: ['false', 'false', 'true', 1, 1, 200, 0, 0],
