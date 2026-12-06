@@ -264,7 +264,7 @@ export function useLiveRead() {
       })),
       value => {
         let note: LiveNote | undefined;
-        setLive(state => { const next = afterRun(state, plan, value, label); note = next.note; return next.state; });
+        setLive(state => { const next = afterRun(state, plan, value, label, owner); note = next.note; return next.state; });
         setWriteNote(note ?? null);
         setProgress(null);
       },
@@ -272,7 +272,7 @@ export function useLiveRead() {
         setProgress(null);
         let error: string | undefined;
         setLive(state => {
-          const next = afterRun(state, plan, { results: outcome?.results ?? [], failure }, label);
+          const next = afterRun(state, plan, { results: outcome?.results ?? [], failure }, label, owner);
           error = next.note.text;
           return next.state;
         });

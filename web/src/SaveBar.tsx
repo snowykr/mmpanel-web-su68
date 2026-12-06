@@ -12,7 +12,9 @@ import { activeLayerOf, keyEditsRefused, macLayerReason, programmingKeys, type W
 // table is attempted once per state of its unsaved changes, whether the attempt
 // was automatic or a pressed button, so a save that was not confirmed stays with
 // the user. It skips a blocked table (its reason is shown) instead of making it
-// saveable, for example by switching layers.
+// saveable, for example by switching layers. What a restore or a profile apply
+// wrote and did not save is left to an explicit Save: the user was offered that
+// save and chose (the run's confirmation says what stays unsaved).
 
 const familyLabels: Record<UnsavedFamily, string> = {
   m1: 'M1', m2: 'M2', m3: 'M3', p1: 'Layer 1', p2: 'Layer 2', p3: 'Layer 3', driver: 'Device settings & lighting', me: 'Press effects (MixEnter)',
@@ -60,25 +62,30 @@ function autoSaveHold() {
   return '';
 }
 
-export function SaveBar({ busy, scene, unsaved, selfSavedUnknown, onSave, onReadScene, failed, hold, notices, alerts }: Pick<WriteProps,
+export function SaveBar({ busy, scene, unsaved, selfSavedUnknown, onSave, onReadScene, failed, hold, holdOffersSaves, notices, alerts }: Pick<WriteProps,
   'busy' | 'scene' | 'unsaved' | 'selfSavedUnknown' | 'onReadScene'> & {
   onSave: (request: J2w68SaveRequest, label: string) => Promise<void> | void;
   // The last outcome is an alert or an error: the Save queue stops on it.
   failed: boolean;
   // A planned run or a calibration is in progress: nothing is saved automatically.
-  hold: boolean; notices?: ReactNode; alerts?: ReactNode;
+  hold: boolean;
+  // The planned run in progress offered its own save steps (restore, profile apply).
+  holdOffersSaves: boolean; notices?: ReactNode; alerts?: ReactNode;
 }) {
   const [autoSave, setAutoSave] = useAutoSave();
   // The unsaved changes each table held when its save was last attempted.
   const attempted = useRef(new Map<UnsavedFamily, string>());
+  // Tables that a run with its own save steps changed and left unsaved: only an explicit Save saves them.
+  const [leftByRun, setLeftByRun] = useState<ReadonlySet<UnsavedFamily>>(new Set());
+  const beforeRun = useRef<ReadonlyMap<UnsavedFamily, string> | null>(null);
   const [open, setOpen] = useState(false);
   const [running, setRunning] = useState(false);
   const [queueNote, setQueueNote] = useState('');
   // Why a due automatic save has not started (an edit in progress, an open confirmation).
   const [heldBy, setHeldBy] = useState('');
   // The latest props, read by the Save queue between its saves.
-  const latest = useRef({ busy, scene, unsaved, failed, autoSave, hold });
-  latest.current = { busy, scene, unsaved, failed, autoSave, hold };
+  const latest = useRef({ busy, scene, unsaved, failed, autoSave, hold, leftByRun });
+  latest.current = { busy, scene, unsaved, failed, autoSave, hold, leftByRun };
   const active = activeLayerOf(scene);
   const count = unsaved.reduce((sum, entry) => sum + entry.changes.length, 0);
   const pending = new Set(unsaved.map(entry => entry.family));
@@ -90,7 +97,7 @@ export function SaveBar({ busy, scene, unsaved, selfSavedUnknown, onSave, onRead
 
   // A table auto-save may attempt: saveable, not attempted in this state, and no cut-off operation.
   const autoDue = (entry: UnsavedEntry, action: SaveAction) => !action.blocked && attempted.current.get(entry.family) !== signatureOf(entry)
-    && !entry.changes.some(change => change.includes(outcomeUnknownMark));
+    && !latest.current.leftByRun.has(entry.family) && !entry.changes.some(change => change.includes(outcomeUnknownMark));
   const due = autoSave && !hold && !busy && !running && !failed
     ? unsaved.filter(entry => autoDue(entry, saveActionOf(entry.family, busy, scene))).map(entry => `${entry.family}:${signatureOf(entry)}`).join('\n') : '';
   // Pending tables auto-save will not attempt (their own Save, or the Save button, still does).
@@ -99,7 +106,20 @@ export function SaveBar({ busy, scene, unsaved, selfSavedUnknown, onSave, onRead
   useEffect(() => {
     // A saved table starts afresh.
     for (const family of attempted.current.keys()) if (!unsaved.some(entry => entry.family === family)) attempted.current.delete(family);
+    setLeftByRun(current => [...current].every(family => unsaved.some(entry => entry.family === family)) ? current
+      : new Set([...current].filter(family => unsaved.some(entry => entry.family === family))));
   }, [unsaved]);
+  useEffect(() => {
+    if (hold) {
+      beforeRun.current = holdOffersSaves ? new Map(latest.current.unsaved.map(entry => [entry.family, signatureOf(entry)])) : null;
+      return;
+    }
+    const before = beforeRun.current;
+    beforeRun.current = null;
+    if (!before) return;
+    const changed = latest.current.unsaved.filter(entry => before.get(entry.family) !== signatureOf(entry)).map(entry => entry.family);
+    if (changed.length) setLeftByRun(current => new Set([...current, ...changed]));
+  }, [hold, holdOffersSaves]);
   const latestSaveAll = useRef(saveAll);
   latestSaveAll.current = saveAll;
   useEffect(() => {

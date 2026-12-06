@@ -152,7 +152,10 @@ async function run(page, url, scenario) {
       await click('Read keyboard');
       await idle();
       const checkText = scenario === 'applied' ? 'Calibration verified' : scenario === 'partial' || scenario === 'none' ? 'not verifiable' : 'Does not match the last calibration run';
-      notes.push(await note(checkText));
+      // The note under the save bar, not the section's own line with the same sentence: an alert
+      // reaches the save bar one render after the section shows its line.
+      notes.push(await poll(checkText, () => [...document.querySelectorAll('[role="status"], [role="alert"]')]
+        .find(el => !el.closest('.inspector') && el.textContent.includes(checkText))?.textContent));
       const sectionCheck = [...document.querySelectorAll('.inspector [role="status"]')].map(el => el.textContent).find(text => text.includes(checkText)) ?? '';
       const after = await note(scenario === 'applied' || scenario === 'otherUnit' ? 'Calibrated' : scenario === 'partial' || scenario === 'none' ? 'Incomplete calibration' : 'Not calibrated');
       const unsavedAfter = unsaved();

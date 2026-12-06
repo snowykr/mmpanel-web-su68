@@ -35,6 +35,9 @@ export function DeviceStudio() {
   const setMacroDraft = useCallback((update: (draft: MacroDraft) => MacroDraft) => setMacroDraftState(update), []);
   const [backup, setBackup] = useState<ImportedBackup | null>(null);
   const [dismissed, setDismissed] = useState<object | null>(null);
+  // The planned run last started let the user choose its save steps (restore, profile apply): what
+  // it leaves unsaved is that choice, so auto-save leaves those tables to the Save button.
+  const [planOffersSaves, setPlanOffersSaves] = useState(false);
   // Failures stay until they are dismissed, even when a later action succeeds.
   const [alerts, setAlerts] = useState<readonly { key: object; text: string; detail?: string }[]>([]);
   const pushAlert = useCallback((key: object, text: string, detail?: string) =>
@@ -55,7 +58,11 @@ export function DeviceStudio() {
     onWriteCounterStrafe: mode => refused ? refuse('Counter-strafe') : live.onWriteCounterStrafe(mode),
     onWriteBatch: (steps, label) => refused && steps.some(step => isKeyWrite(step.request)) ? refuse(label) : live.onWriteBatch(steps, label),
     onSetRebootSetting: live.onSetRebootSetting, rebootConfirmation: live.rebootConfirmation,
-    onRunPlan: (plan, label) => refused && planHasKeySteps(plan) ? refuse(label) : live.onRunPlan(plan, label), progress: live.progress,
+    onRunPlan: (plan, label, savesOffered = false) => {
+      if (refused && planHasKeySteps(plan)) return refuse(label);
+      setPlanOffersSaves(savesOffered);
+      return live.onRunPlan(plan, label);
+    }, progress: live.progress,
   };
   const dev = live.scene?.images.dev;
   const activeBank = dev ? decodeJ2w68DevConfig(dev).magCfgLayer : live.snapshot?.activeMagneticLayer;
@@ -88,7 +95,7 @@ export function DeviceStudio() {
           onClick={() => setDebug(value => !value)}>Debug {debug ? 'on' : 'off'}</button>
       </>}
       savebar={<SaveBar {...writes}
-        failed={failed} hold={live.progress !== null || live.calibration !== null} notices={<>
+        failed={failed} hold={live.progress !== null || live.calibration !== null} holdOffersSaves={live.progress !== null && planOffersSaves} notices={<>
           <ProgressLine progress={live.progress} />
           {note && <div className="toast" key={note.text}>
             <div role={note.tone} className="toast-text"><span className="toast-main" title={note.text}>{note.text}</span>
