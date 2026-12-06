@@ -18,7 +18,10 @@ This is an independent project. It is not affiliated with or endorsed by the key
   - backlight, underglow, per-key colours and press effects;
   - device settings and the two reboot actions (FPS Enhance, performance mode);
   - manual calibration.
-- **Saves explicitly.** Edits live in the keyboard's RAM until saved, and the save bar lists what is unsaved.
+- **Saves explicitly.** Most edits live in the keyboard's RAM until saved, and the save bar lists what is unsaved. Some things save without it:
+  - Combo and AirRate writes save themselves at once;
+  - every Fn release on the keyboard saves the device settings and lighting (not the magnetic banks, Programming layers or press effects);
+  - the reboot actions (FPS Enhance, performance mode) save the device settings and restart the keyboard, and finishing a calibration saves it and restarts. A restart discards every other unsaved edit.
 - **Backs up what Studio can read and restores what it can reproduce,** and saves single-bank profiles. A restore shows its plan, including every record it cannot reproduce exactly, before sending anything. A backup does not cover:
   - the Mac layer's keys, which no page returns;
   - macro steps, except those written and verified in the current page session;
@@ -42,14 +45,14 @@ npm ci
 npm run dev        # Studio at http://127.0.0.1:5173/
 ```
 
-Close MMPanel, open the page, choose **Request HID permission** and pick the SU68 in the browser's HID chooser, then **Read keyboard**. **Continue in test mode** looks around without a keyboard.
+Close MMPanel, open the page, choose **Request HID permission**, pick the SU68 if the browser shows its HID chooser (a keyboard already granted to the page is used directly), then **Read keyboard**. **Continue in test mode** looks around without a keyboard.
 
 | Command | What it does |
 | --- | --- |
 | `npm run build` | Typecheck, then build the static site to `web/dist/` |
 | `npm run preview` | Serve the built site locally |
 | `npm test` | Node tests (`tests/**/*.test.mjs`) |
-| `npm run test:browser` | Studio checks in headless Chromium against a simulated SU68. First run `npx playwright install chromium` (on Linux, `npx playwright install --with-deps chromium`) |
+| `npm run test:browser` | Studio checks in headless Chromium against a simulated SU68. First run `npx playwright install chromium`. On Debian or Ubuntu, `npx playwright install --with-deps chromium` also installs Chromium's system libraries with apt; on other Linux distributions install them with the distribution's package manager |
 
 ## Layout
 
