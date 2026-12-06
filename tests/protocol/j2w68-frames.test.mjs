@@ -259,6 +259,39 @@ test('no settings encoder exists for calibration, firmware, reset, lag test or a
   assert.doesNotThrow(() => assertJ2w68SettingsFrameAllowed(unhex('083101')));
 });
 
+// claude-phys7: set frames with key mode 5, 6 or 7 were stored but inert. The guard
+// refuses them on its own, whatever builds the frame; the lock bit does not hide the mode.
+test('the settings guard refuses KEY set frames with key mode 5 and above', () => {
+  const keySet = byte8 => {
+    const logical = new Uint8Array(20);
+    logical.set([0x08, 0x03, 0x01, 0x00, 0x00, 0x00, 2, 1, byte8]);
+    return logical;
+  };
+  for (const mode of [5, 6, 7, 0x0f, 0x15, 0x17]) {
+    assert.throws(() => assertJ2w68SettingsFrameAllowed(keySet(mode)), /key mode \d+: modes 5 and above/, mode.toString(16));
+  }
+  // Modes 0–4 and the bare lock and unlock frames stay allowed.
+  for (const byte8 of [0, 1, 2, 3, 4, 0x10]) assert.doesNotThrow(() => assertJ2w68SettingsFrameAllowed(keySet(byte8)), byte8.toString(16));
+  // Byte 8 is only the key mode of a single set: resets and the counter-strafe selectors (SNAP included) pass.
+  for (const command of [0x02, 0x09, 0x0a, 0x0b]) {
+    const logical = keySet(5);
+    logical[2] = command;
+    assert.doesNotThrow(() => assertJ2w68SettingsFrameAllowed(logical), command.toString(16));
+  }
+  // Every KEY set encoder the app uses still passes the guard, with the byte 8 it sends.
+  const address = { row: 2, col: 1 };
+  const steps = [{ row: 3, col: 1, down: true, interval: 1 }, { row: 3, col: 1, down: false, interval: 1 }];
+  for (const [frame, byte8] of [
+    [encodeJ2w68KeyRemap({ ...address, desRow: 3, desCol: 2 }), 0],
+    [frames.encodeJ2w68KeyMouseRemap({ ...address, mouse: { button: 1, x: 0, y: 0, wheel: 0 } }), 0],
+    [frames.encodeJ2w68KeyLock({ ...address, locked: 1 }), 0x10], [frames.encodeJ2w68KeyLock({ ...address, locked: 0 }), 0],
+    [encodeJ2w68KeyFn({ ...address, layerNum: 1 }), 3], [encodeJ2w68KeyMedia({ ...address, index: 1, data: 0xe2 }), 2],
+    [encodeJ2w68KeyDks({ ...address, desRow: 3, desCol: 2, interval: 20 }), 4],
+    [frames.encodeJ2w68KeyDksMouse({ ...address, button: 1, interval: 20 }), 4],
+    [encodeJ2w68MacroHeader({ ...address, allStep: 2, isRoll: 0, isCombo: 0, rollDelay: 1, steps }), 1],
+  ]) assert.equal(j2w68FrameLogical(frame)[8], byte8);
+});
+
 
 test('counter-strafe selectors are KEY frames 08 03 09 / 0a / 0b carrying the page total in bytes 4–5', async () => {
   const { encodeJ2w68CounterStrafe } = await import('../../protocol/j2w68_frames.ts');

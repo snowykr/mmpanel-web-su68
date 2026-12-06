@@ -1650,7 +1650,7 @@ The SU68's SOCD is therefore this fixed A/D rule on layer 3 (Studio **SNAP**). N
 | Mode 6 on A with bytes 10–11 = `03 03` | `[1992]` → `06` only; S `[2056..]` unchanged, so nothing spilled past the 64-byte record (JW75/A68 layout, not the 68-byte QC layout) | A, S, A+S and A+D reported normally: no neutral cancel, and A was not dead |
 | Mode 7 on Q `(1,1)` | `[1032]` → `07` only | Q typed normally |
 
-Single resets returned each record to its default; after a restart the native state was identical to the reference. On layer 1, records with mode ≥ 5 are therefore stored but act as ordinary keys. Two predictions from the sibling JW75 code did not hold: the A/D mode-5 bytes alone did not give SNAP on layer 1, and modes 6/7 did not silence the key. Whether the SU68's SNAP needs state that only `08 03 0b` sets, or acts only on layer 3, was not separated; Studio sends SNAP only through that selector.
+Single resets returned each record to its default; after a restart the native state was identical to the reference. On layer 1, records with mode ≥ 5 are therefore stored but act as ordinary keys. Two predictions from the sibling JW75 code did not hold: the A/D mode-5 bytes alone did not give SNAP on layer 1, and modes 6/7 did not silence the key. Whether the SU68's SNAP needs state that only `08 03 0b` sets, or acts only on layer 3, was not separated; Studio sends SNAP only through that selector, and its settings guard refuses any KEY single set frame with a key mode of 5 or above.
 
 ### Combo page baseline
 

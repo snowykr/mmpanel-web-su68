@@ -33,6 +33,12 @@ export function assertJ2w68SettingsFrameAllowed(logical: Uint8Array) {
   if ((command === J2W68_MASTER_CMD.KEY || command === J2W68_MASTER_CMD.MAG_CFG) && logical[2] === J2W68_FORBIDDEN_SUBTYPE) {
     throw new RangeError('Refusing an apply-to-all aggregate (subtype 7)');
   }
+  // KEY single set: byte 8 is (locked << 4) | KEY_MODE. Modes 5 and above (SNAP
+  // and the values after it) are stored but inert (claude-phys7-20261124t134449z);
+  // SNAP is set only by the counter-strafe selector. Never send one.
+  if (command === J2W68_MASTER_CMD.KEY && logical[2] === J2W68_PROG_CMD.PROG_SINGE_SET && ((logical[8] ?? 0) & 0x0f) > J2W68_KEY_MODE.DKS) {
+    throw new RangeError(`Refusing a KEY set with key mode ${logical[8] & 0x0f}: modes 5 and above are stored but inert`);
+  }
 }
 
 function settingsFrame(logical: Uint8Array): J2w68Frame {
