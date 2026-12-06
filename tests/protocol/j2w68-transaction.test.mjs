@@ -406,9 +406,15 @@ test('G24 AirRate is self-saving when SAVE_END answers it', async () => {
   assert.equal(hex(result.frame), byName('g24 speed 4').frames[0]);
   await assert.rejects(write(fake, { kind: 'g24', speed: 5 }, result.after.images.g24), RangeError);
   // 2 and 3 are stored as sent (claude-airrate-02/03-20261123t1443*).
-  const two = await write(fake, { kind: 'g24', speed: 2 }, result.after.images.g24);
-  assert.equal(two.outcome, 'applied');
-  assert.equal(two.after.images.g24[0], 2);
+  let image = result.after.images.g24;
+  for (const speed of [2, 3]) {
+    const stored = await write(fake, { kind: 'g24', speed }, image);
+    assert.equal(stored.outcome, 'applied');
+    assert.equal(stored.persistence, 'self-saved');
+    assert.equal(hex(stored.frame), `080f0${speed}`.padEnd(40, '0'));
+    assert.equal(stored.after.images.g24[0], speed);
+    image = stored.after.images.g24;
+  }
 });
 
 test('magnetic batch reuses each readback as the next preimage and stops at the first unconfirmed write', async () => {

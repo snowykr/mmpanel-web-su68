@@ -3,16 +3,9 @@ import { rows } from './fixture';
 import { dksPhases, lightingModes, responseModes, socdModes, travel, normalizeTravel, type Layer, type Profile, type Trigger } from './profile';
 
 const keys = rows.flat();
-export const actions = [...new Set([...keys.map(key => key.label), ...Array.from({ length: 12 }, (_, i) => `F${i + 1}`), 'Volume up', 'Volume down', 'Mute', 'Play / Pause', 'Next track', 'Previous track', 'No action'])];
-export const sections = [
-  { id: 'trigger', label: 'Triggers' }, { id: 'lighting', label: 'Lighting' },
-  { id: 'keymap', label: 'Keymap' }, { id: 'functions', label: 'Functions' },
-  { id: 'performance', label: 'Performance' }, { id: 'presets', label: 'Presets' },
-  { id: 'calibration', label: 'Calibration' },
-] as const;
-export type Section = typeof sections[number]['id'];
+const actions = [...new Set([...keys.map(key => key.label), ...Array.from({ length: 12 }, (_, i) => `F${i + 1}`), 'Volume up', 'Volume down', 'Mute', 'Play / Pause', 'Next track', 'Previous track', 'No action'])];
 
-export function Range({ label, value, max, suffix = '', disabled, onChange }: {
+function Range({ label, value, max, suffix = '', disabled, onChange }: {
   label: string; value: number; max: number; suffix?: string; disabled?: boolean; onChange: (value: number) => void;
 }) {
   return <label className="field range"><span>{label}<output>{value}{suffix}</output></span>
@@ -26,7 +19,7 @@ export function Select<T extends string>({ label, value, onChange, children }: {
   return <label className="field"><span>{label}</span><select value={value} onChange={e => onChange(e.currentTarget.value as T)}>{children}</select></label>;
 }
 
-export function Options({ values }: { values: readonly string[] }) {
+function Options({ values }: { values: readonly string[] }) {
   return <>{values.map(value => <option key={value}>{value}</option>)}</>;
 }
 

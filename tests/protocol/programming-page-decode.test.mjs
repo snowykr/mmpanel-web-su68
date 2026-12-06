@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readJ2w68MacroDescriptor } from '../../protocol/decode_j2w68.ts';
 import { readJ2w68PageOnOpenHidDevice } from '../../protocol/read_j2w68_webhid.ts';
-import { readCounterStrakeMode, readProgrammingBindings } from '../../protocol/encode_j2w68_remap.ts';
+import { readCounterStrakeMode, readProgrammingBindings } from '../../protocol/j2w68_page_probe.ts';
+import { J2W68_KEY_FIELD, J2W68_KEY_MODE, j2w68KeyRecordOffset } from '../../protocol/j2w68_protocol.ts';
 
 const txMask = Buffer.from('8e96ce6af272994858612758e89a7f0195eeed2f', 'hex');
 const rxMask = Buffer.from('6a6d64663f2ef0430a41ea8f2bfce0e7d5527ba5', 'hex');
@@ -189,6 +190,28 @@ test('withholds macro descriptor diagnostics for an unmeasured fragment shape', 
   assert.deepEqual(page.bytes.slice(4, 6), Uint8Array.of(0x02, 0x01));
   assert.equal(readJ2w68MacroDescriptor(page.selector, page.candidateFullBytes), null);
   assert.equal(readJ2w68MacroDescriptor(0x06, new Uint8Array(4808)), null);
+});
+
+test('the probe reader decodes a projection built from the key_t field schema', () => {
+  // The probe reads fixed projection offsets; this ties them to the full-page
+  // schema the transaction uses. The advertised projection keeps the first 8
+  // of every 12 page bytes.
+  const full = new Uint8Array(4808);
+  const project = page => Uint8Array.from({ length: 3208 }, (_, i) => page[Math.floor(i / 8) * 12 + (i % 8)] ?? 0);
+  const read = selector => readProgrammingBindings({ selector, bytes: project(full), candidateFullBytes: full });
+  const five = j2w68KeyRecordOffset(0, 5);
+  const six = j2w68KeyRecordOffset(0, 6);
+  full.set([3, 6], five + J2W68_KEY_FIELD.modKeyRow);
+  full.set([2, 9], six + J2W68_KEY_FIELD.modKeyRow);
+  assert.deepEqual(read(0x02), [
+    { keyIndex: 5, kind: 'target', row: 3, column: 6 }, { keyIndex: 6, kind: 'target', row: 2, column: 9 },
+  ]);
+  full[five + J2W68_KEY_FIELD.mode] = J2W68_KEY_MODE.MEDIA;
+  full[five + J2W68_KEY_FIELD.mediaIndex] = 1;
+  full[five + J2W68_KEY_FIELD.mediaData] = 0xcd;
+  assert.deepEqual(read(0x13), [{ keyIndex: 5, kind: 'media', mediaType: 1, mediaIndex: 0xcd }]);
+  full[five + J2W68_KEY_FIELD.mode] = J2W68_KEY_MODE.FN;
+  assert.deepEqual(read(0x13), [{ keyIndex: 5, kind: 'fn' }]);
 });
 
 test('does not mistake stale target bytes for an advanced Programming assignment', () => {

@@ -152,6 +152,17 @@ test('the lock flag: only the bare frame on a record with the other lock bit; a 
   assert.throws(() => expectJ2w68ProgrammingAfter(page, frameJ2w68Output(unhex(pad('08030100000000071000020200000000000100')))), /bare stock LOCK frame/);
 });
 
+// claude-phys7: set frames with modes 5–7 were stored but inert. The settings guard refuses
+// to build them; the prediction refuses a raw one too and names the mode it was given.
+test('a KEY set with key mode 5 or above has no prediction', () => {
+  const page = unhex(bases.programming);
+  for (const [mode, name] of [[5, /key mode 5 \(SNAP\) has no complete-page measurement/], [6, /key mode 6 has/], [7, /key mode 7 has/]]) {
+    const frame = frameJ2w68Output(unhex(pad(`0803010000000007${mode.toString(16).padStart(2, '0')}`)));
+    assert.throws(() => expectJ2w68ProgrammingAfter(page, frame), name, String(mode));
+    if (mode !== 5) assert.throws(() => expectJ2w68ProgrammingAfter(page, frame), error => !/SNAP/.test(error.message));
+  }
+});
+
 test('unmeasured transitions inside one family are refused: mouse over a remap elsewhere, rapid fire ended by a set', () => {
   const page = unhex(bases.programming);
   const remapped = expectJ2w68ProgrammingAfter(page, encodeJ2w68KeyRemap({ ...K7, desRow: 3, desCol: 2 })).expected;

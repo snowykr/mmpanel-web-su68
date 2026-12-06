@@ -6,8 +6,8 @@ import {
   readOwnedSu68Scene, readOwnedSu68Session, saveOwnedSu68, writeOwnedSu68, applyOwnedSu68Edit, applyOwnedSu68MagneticBatch,
 } from '../../web/src/liveReadSession.ts';
 import {
-  adoptScene, adoptSnapshot, afterBatch, afterBatchFailure, afterFailure, afterMagneticEdit, afterSave, afterWrite,
-  applyIfCurrent, clearUnsaved, emptyLiveState, hidDisconnected, markUnsaved, saveBase, sessionDisconnected,
+  adoptScene, adoptSnapshot, afterBatch, afterFailure, afterMagneticEdit, afterSave, afterWrite,
+  clearUnsaved, emptyLiveState, hidDisconnected, markUnsaved, saveBase, sessionDisconnected,
   knownMacroSteps, stepCheckNote, unconfirmedMacroRecords, unsavedFamilyOf, writeBase,
 } from '../../web/src/liveState.ts';
 import { J2w68StaleError } from '../../protocol/j2w68_transaction.ts';
@@ -231,7 +231,8 @@ test('a batch that finishes after a HID disconnect puts nothing back', async () 
   const failure = await applyOwnedSu68MagneticBatch(r.hid, state.snapshot, [{ row: 2, column: 1 }, { row: 2, column: 2 }, { row: 2, column: 3 }],
     { field: 'fixedPress', value: 150 }, signal()).then(() => null, error => error);
   assert.ok(failure);
-  assert.equal(applyIfCurrent(state, generation, s => afterBatchFailure(s, failure, 'Batch', 1)), null);
+  // useLiveRead applies a task's outcome only while the generation it started with is current.
+  assert.notEqual(state.generation, generation);
   assert.deepEqual(state.unsaved, []);
   assert.equal(state.snapshot, null);
 });

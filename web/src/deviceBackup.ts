@@ -14,13 +14,13 @@ import {
 import { J2W68_KEY_FIELD, J2W68_KEY_MODE, J2W68_KEY_RECORD_BYTES, J2W68_PROGRAMMING_HEADER_BYTES } from '../../protocol/j2w68_protocol.ts';
 import type { J2w68MacroStep } from '../../protocol/j2w68_frames.ts';
 
-export const deviceBackupSchema = 'su68.backup.v1';
+const deviceBackupSchema = 'su68.backup.v1';
 // Every image a backup holds, in the order a full read takes them.
 export const deviceBackupKeys = [
   'dev', 'm1', 'm2', 'm3', 'p1', 'p2', 'p3', 'light', 'mb', 'mt', 'me', 'mc', 'combo', 'g24',
 ] as const satisfies readonly J2w68ImageKey[];
 // The restorable images; page 0x18 is not one of them (see `calibration`).
-export type DeviceBackupKey = typeof deviceBackupKeys[number];
+type DeviceBackupKey = typeof deviceBackupKeys[number];
 
 export type DeviceBackupFile = {
   schema: typeof deviceBackupSchema;

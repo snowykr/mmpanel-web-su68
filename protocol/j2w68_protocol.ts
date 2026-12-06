@@ -55,38 +55,6 @@ export const J2W68_FORBIDDEN_MASTER_CMD = {
 // and restart" aggregate) is refused by the guards as well.
 export const J2W68_FORBIDDEN_SUBTYPE = 0x07;
 
-// Logical byte 2 of `08 00 xx` (read selectors). The *_CRC_INIT values are
-// read selectors and must not be confused with the MASTER_CMD save commands
-// that share some byte values (0xc1, 0xc2, 0xc8, 0xc9).
-export const J2W68_INIT_CMD = {
-  INIT_START: 0x00,
-  DEV_INIT: 0x01,
-  KEY_M1_INIT: 0x02,
-  KEY_M1_SEQ_INIT: 0x03,
-  KEY_M2_INIT: 0x04,
-  KEY_M2_SEQ_INIT: 0x05,
-  MB_INIT: 0x06,
-  MT_INIT: 0x07,
-  ME_INIT: 0x08,
-  MC_INIT: 0x09,
-  CBK_M1_INIT: 0x0d,
-  G24_INIT: 0x0f,
-  LIGHT_INIT: 0x11,
-  KEY_M3_INIT: 0x13,
-  KEY_M3_SEQ_INIT: 0x14,
-  MAG_CAL_INIT: 0x18,
-  MAG_CFG_M1_INIT: 0x19,
-  MAG_CFG_M2_INIT: 0x1a,
-  MAG_CFG_M3_INIT: 0x1b,
-  KEY_M1_CRC_INIT: 0xc1,
-  KEY_M2_CRC_INIT: 0xc2,
-  ME_CRC_INIT: 0xc5,
-  KEY_M3_CRC_INIT: 0xc6,
-  MAG_CFG_M1_CRC_INIT: 0xc7,
-  MAG_CFG_M2_CRC_INIT: 0xc8,
-  MAG_CFG_M3_CRC_INIT: 0xc9,
-} as const;
-
 // KEY (`08 03`) byte 2. APPLY_TO_ALL (7) and the bulk commands are omitted.
 export const J2W68_PROG_CMD = {
   PROG_SINGE_SET: 0x01,
@@ -146,8 +114,6 @@ export const J2W68_KEY_TYPE = { KEY: 0, MOUSE: 1 } as const;
 export type J2w68MouseAction =
   | 'left' | 'right' | 'middle' | 'wheel-up' | 'wheel-down' | 'move-up' | 'move-down' | 'move-left' | 'move-right';
 export type J2w68MouseFields = { button: number; x: number; y: number; wheel: number };
-export const J2W68_MOUSE_BUTTONS = { left: 1, right: 2, middle: 4 } as const;
-export const J2W68_MOUSE_STOCK_STEP = 8;
 export const J2W68_MOUSE_ACTIONS: readonly { action: J2w68MouseAction; label: string; fields: J2w68MouseFields }[] = [
   { action: 'left', label: 'Left button', fields: { button: 1, x: 0, y: 0, wheel: 0 } },
   { action: 'right', label: 'Right button', fields: { button: 2, x: 0, y: 0, wheel: 0 } },
@@ -241,48 +207,6 @@ export const J2W68_MB_LIGHTS: readonly { readonly name: J2w68MbLightName; readon
   { name: 'moba', mode: 21 }, { name: 'fps', mode: 22 }, { name: 'helix', mode: 23 },
 ];
 
-// Logical field positions of the host→device frames (vendor *_INDEX enums).
-export const J2W68_DEV_INDEX = {
-  DEV_MODE: 2, TRANS_MODE: 3, KEY_LAYER: 4, PFM_MODE: 5, CBK_ACTIVED: 6, WIN_LOCK: 7,
-  WIRELESS_SLEEP: 8, SLEEP_DELAY: 9, FAST_SLEEP: 10, FAST_SLEEP_DELAY: 11, IS_FN_ALT_SWAP: 12,
-  MAG_CFG_LAYER: 13, DYN_SCAN: 14,
-} as const;
-
-export const J2W68_LIGHT_CFG_INDEX = {
-  BAOHE_R: 2, BAOHE_G: 3, BAOHE_B: 4, SW_BRIGHT: 5, DYN_BRIGHT: 6, BUTTOM_ACTIVED: 7, TOP_ACTIVED: 8,
-  ENTER_ACTIVED: 9, ENTER_UNIFY: 10, CIRCLE_ACTIVED: 11, CIRCLE_BRIGHT: 12, CIRCLE_SYNC_ACTIVED: 13,
-  PLATE_SYNC_ACTIVED: 14, MONITOR_ACTIVED: 15, MT_BREATH_SPEED: 16, MT_GRADIENT_SPEED: 17,
-  ME_ARGB_SPEED: 18, ME_SPREAD_SPEED: 19,
-} as const;
-
-export const J2W68_MB_INDEX = {
-  MODE: 2, DIR: 3, SPEED1: 4, SPEED2: 6, IS_CUSTOM_RGB: 8, R: 9, G: 10, B: 11,
-  // EQ form (MODE = 1). SPEED1/SPEED2 carry back_speed/spec_style.
-  EQ_MODE: 8, EQ_BUTTOM_MODE: 9, EQ_MAIN_GAIN: 10, EQ_SPEC_GAIN: 11,
-} as const;
-
-export const J2W68_KEY_PROG_INDEX = {
-  KEY_CMD_TYPE: 2, KEY_MEM: 3, KEY_ALL_STEP: 4, KEY_ROW: 6, KEY_COL: 7, KEY_MODE: 8, KEY_TYPE: 9,
-  DES_ROW: 10, DES_COL: 11, MODE: 16, KEY_DKS_INTERVAL: 17, KEY_DKS_INTERVAL_TO_ALL: 19,
-  KEY_STEP: 9, KEY_IS_ROLL: 11, KEY_IS_COMBO_MODE: 12, KEY_ROLL_DELAY: 13,
-  MEIDA_BYTE: 9, MEIDA_DATA: 10, MEIDA_UP_CLEAR: 11, LAYER_NUM: 9,
-} as const;
-
-export const J2W68_SEQ_INDEX = {
-  SEQ_CMD: 2, ALL_PACK_CNT: 3, CUR_PACK_NUM: 5, LAST_PACK_STEP: 7, KEY_COL: 8, KEY_ROW: 9,
-  ALL_STEP: 10, STEP_INTERVAL: 12, STEP_TYPE: 16, STEP_COL: 17, STEP_ROW: 18, STEP_STATUS: 19,
-} as const;
-
-export const J2W68_MAG_CFG_INDEX = {
-  MAG_CFG_CMD_TYPE: 2, MAG_CFG_KEY_LAYER: 3, MAG_CFG_KEY_ROW: 4, MAG_CFG_KEY_COL: 5, RT_ON: 6,
-  RT_HEAD_VALUE: 7, RT_DOWN_VALUE: 9, RT_UP_VALUE: 11, FIX_DOWN_VALUE: 13, FIX_UP_VALUE: 15,
-  FIX_DEAD_VALUE: 17,
-} as const;
-
-export const J2W68_CRC_INDEX = { CRC_LAYER: 2, CRC_VALUE: 3 } as const;
-export const J2W68_CBK_CFG_INDEX = { CBK_CMD: 2, CBK_NUM: 3, CBK_KEY_ACTIVED: 4, CBK_DATA: 5 } as const;
-export const J2W68_G24_INDEX = { G24_SPEED: 2 } as const;
-
 // KEY_M1/M2/M3_CRC by Programming layer index, MAG_CFG_M1/M2/M3_CRC by bank index.
 export const J2W68_KEY_CRC_IDS = [0xc1, 0xc2, 0xc8] as const;
 export const J2W68_MAG_CRC_IDS = [0xc9, 0xca, 0xcb] as const;
@@ -323,7 +247,7 @@ export function requireJ2w68KeyPosition(row: number, col: number) {
 const unboundPositions = new Set(['2,12', '3,11', '4,3', '4,4', '4,6', '4,7', '4,8']);
 // Fn (zero-based row 4, column 10). Every Fn release makes the firmware save
 // DEV and lighting on its own, so Fn is never used as a macro or Combo key.
-export const J2W68_FN_POSITION = { row: 4, col: 10 } as const;
+const J2W68_FN_POSITION = { row: 4, col: 10 } as const;
 
 export function isJ2w68StockKey(row: number, col: number) {
   return Number.isInteger(row) && row >= 0 && row < J2W68_ROWS && Number.isInteger(col) && col >= 0 && col < J2W68_COLUMNS &&
@@ -373,7 +297,6 @@ export const J2W68_MACRO_INTERVAL_MAX = 6000;
 // 0x20003568 … 0x20008f18). Stock allows 600 steps per macro and per layer
 // (prog_key.MAX_PROG_STEP, static); Studio keeps the measured 300.
 export const J2W68_MACRO_MAX_STEPS = 300;
-export const J2W68_MACRO_STOCK_MAX_STEPS = 600;
 // Macro steps: type 0 presses a key (one-based row, zero-based column), type 1
 // a mouse button (step byte 17; byte 18 not written), which the sequence page
 // stores in its mouse array with column and row 0 (claude-x-mstep-20261123t150848z).
@@ -411,7 +334,7 @@ export function j2w68FactoryKeyRecord(row: number, col: number) {
   return record;
 }
 
-export type J2w68KeyRecord = {
+type J2w68KeyRecord = {
   row: number; col: number; offset: number;
   mode: number; locked: number;
   media: { index: number; data: number };
@@ -483,22 +406,6 @@ export function j2w68MagRecordOffset(row: number, col: number) {
   return J2W68_MAG_RECORD_BYTES * (row * J2W68_COLUMNS + col);
 }
 
-export function decodeJ2w68MagBank(bank: Uint8Array) {
-  const view = requireImage(bank, J2W68_IMAGE_BYTES.MAG_BANK, 'Magnetic bank');
-  const records = Array.from({ length: J2W68_ROWS * J2W68_COLUMNS }, (_, slot) => {
-    const offset = slot * J2W68_MAG_RECORD_BYTES;
-    return {
-      row: Math.floor(slot / J2W68_COLUMNS), col: slot % J2W68_COLUMNS, offset,
-      rtOn: bank[offset], reserved: bank[offset + 1],
-      rtHeadValue: view.getUint16(offset + 2, true), rtDownValue: view.getUint16(offset + 4, true),
-      rtUpValue: view.getUint16(offset + 6, true), fixDownValue: view.getUint16(offset + 8, true),
-      fixUpValue: view.getUint16(offset + 10, true), fixDeadValue: view.getUint16(offset + 12, true),
-    };
-  });
-  const trailerOffset = J2W68_ROWS * J2W68_COLUMNS * J2W68_MAG_RECORD_BYTES;
-  return { records, trailer: Array.from(bank.subarray(trailerOffset)) };
-}
-
 // ---------------------------------------------------------------------------
 // DEV_INIT (0x01): dev_cfg_t. DEV frame byte i + 2 is image byte i for i < 13.
 
@@ -524,16 +431,11 @@ export const J2W68_LIGHT_CFG_FIELDS = [
 ] as const;
 export type J2w68LightCfgField = typeof J2W68_LIGHT_CFG_FIELDS[number];
 
-export function decodeJ2w68LightConfig(image: Uint8Array) {
-  requireImage(image, J2W68_IMAGE_BYTES.LIGHT_CFG, 'LIGHT_INIT');
-  return Object.fromEntries(J2W68_LIGHT_CFG_FIELDS.map((name, i) => [name, image[i]])) as Record<J2w68LightCfgField, number>;
-}
-
 // ---------------------------------------------------------------------------
 // MB_INIT (0x06): mix_buttom.
 
-export const J2W68_MB_LIGHT_BYTES = 10;
-export const J2W68_MB_LIGHTS_OFFSET = 8;
+const J2W68_MB_LIGHT_BYTES = 10;
+const J2W68_MB_LIGHTS_OFFSET = 8;
 
 export function j2w68MbLightOffset(mode: number) {
   const index = J2W68_MB_LIGHTS.findIndex(light => light.mode === mode);
@@ -575,8 +477,8 @@ export const J2W68_MC_LIGHTS: readonly { readonly name: J2w68McLightName; readon
   { name: 'lazer', mode: 12 }, { name: 'horse', mode: 13 },
 ];
 
-export const J2W68_MC_LIGHT_BYTES = 8;
-export const J2W68_MC_LIGHTS_OFFSET = 2;
+const J2W68_MC_LIGHT_BYTES = 8;
+const J2W68_MC_LIGHTS_OFFSET = 2;
 
 export function j2w68McLightOffset(mode: number) {
   const index = J2W68_MC_LIGHTS.findIndex(light => light.mode === mode);
@@ -759,8 +661,4 @@ export function classifyJ2w68Status(logical: Uint8Array): J2w68Status | null {
   }
   if (id === J2W68_MASTER_CMD.ME_CRC) return { kind: 'me-receipt', tail: Array.from(logical.subarray(2)) };
   return null;
-}
-
-export function isJ2w68SaveEnd(logical: Uint8Array) {
-  return classifyJ2w68Status(logical)?.kind === 'save-end';
 }

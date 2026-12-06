@@ -11,7 +11,7 @@ const noKey = -1;
 const comboKeyOptions = [[noKey, 'none'] as const, ...macroKeyOptions];
 const comboPairs = (keys: readonly number[]) => keys.filter(key => key !== noKey).map(key => ({ row: macroKeys[key].row + 1, col: macroKeys[key].column }));
 
-export const pairsText = (list: { row: number; col: number }[], debug = false) => list.filter(({ row, col }) => !(row === 0xff && col === 0xff))
+const pairsText = (list: { row: number; col: number }[], debug = false) => list.filter(({ row, col }) => !(row === 0xff && col === 0xff))
   .map(({ row, col }) => debug ? `${keyLabel(row - 1, col)} (row ${row}, column ${col})` : keyLabel(row - 1, col)).join(' + ') || '—';
 
 export function KeymapCombos({ busy, debug, scene, onReadScene, onWrite }: WriteProps) {

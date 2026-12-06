@@ -4,7 +4,7 @@ import {
   decodeJ2w68MacroSteps, echoesJ2w68MacroDescriptor, j2w68MacroSequenceBytesPerStep,
   j2w68AuxiliaryLightingPageProfiles, j2w68ComboPageProfile, j2w68WirelessConfigPageProfile, j2w68ComboPageSelector, j2w68ProgrammingPageProfile, j2w68ProgrammingPageSelectors as programmingPageSelectors, readJ2w68MacroDescriptor,
 } from '../protocol/decode_j2w68.ts';
-import { modeOffTable, readModeWrite, snapOnTable, wasdDksTable } from '../protocol/encode_j2w68_remap.ts';
+import { modeOffTable, readModeWrite, snapOnTable, wasdDksTable } from '../protocol/j2w68_page_probe.ts';
 
 export const maxCaptureBytes = 32 * 1024 * 1024;
 type Bank = 1 | 2 | 3;

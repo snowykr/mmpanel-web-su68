@@ -2,7 +2,7 @@ import { decodeJ2w68BankBytes, j2w68BankBytes, j2w68MagneticRecordBytes } from '
 import type { LiveSnapshot } from './liveReadSession.ts';
 
 export type BankSnapshot = Omit<LiveSnapshot, 'records'> & { records: readonly LiveSnapshot['records'][number][] };
-export type SnapshotExport = Omit<BankSnapshot, 'rawBank'> & { schema: 'su68.matrix.v1'; rawBank: number[] };
+type SnapshotExport = Omit<BankSnapshot, 'rawBank'> & { schema: 'su68.matrix.v1'; rawBank: number[] };
 export type StoredProfile = { name: string; savedAt: string; snapshot: SnapshotExport };
 
 export function exportSnapshot({ bank, crc, records, activeMagneticLayer, rawBank }: BankSnapshot): SnapshotExport {

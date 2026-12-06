@@ -89,7 +89,7 @@ export const J2W68_BANK_KEYS: readonly J2w68BankKey[] = ['m1', 'm2', 'm3'];
 export const J2W68_PROGRAMMING_KEYS: readonly J2w68ProgrammingKey[] = ['p1', 'p2', 'p3'];
 
 // Generic INIT read selectors of the page images (banks use the bank walk).
-export const J2W68_IMAGE_SELECTORS: Readonly<Record<Exclude<J2w68ImageKey, J2w68BankKey>, number>> = {
+const J2W68_IMAGE_SELECTORS: Readonly<Record<Exclude<J2w68ImageKey, J2w68BankKey>, number>> = {
   dev: 0x01, p1: 0x02, p2: 0x04, p3: 0x13, mb: 0x06, mt: 0x07, me: 0x08, mc: 0x09, combo: 0x0d, g24: 0x0f, light: 0x11, cal: 0x18,
 };
 
@@ -147,9 +147,9 @@ export class J2w68FirmwareError extends Error {
 // ---------------------------------------------------------------------------
 // Channel: one open handle, every input report buffered in arrival order.
 
-export type J2w68Input = { reportId: number; data: DataView };
+type J2w68Input = { reportId: number; data: DataView };
 
-export interface J2w68Channel {
+interface J2w68Channel {
   send(reportId: number, data: Uint8Array, signal: AbortSignal): Promise<void>;
   // The next buffered input report; null once `timeoutMs` passes without one.
   // Without a timeout it waits until the signal aborts.
@@ -158,7 +158,7 @@ export interface J2w68Channel {
   readonly dropped?: number;
 }
 
-export interface J2w68HidDevice extends EventTarget {
+interface J2w68HidDevice extends EventTarget {
   readonly opened: boolean;
   sendReport(reportId: number, data: Uint8Array<ArrayBuffer>): Promise<void>;
 }
@@ -274,7 +274,7 @@ async function flushPending(channel: J2w68Channel, signal: AbortSignal, trace?: 
 
 const randomTail = () => crypto.getRandomValues(new Uint8Array(19));
 
-export async function readJ2w68Scene(
+async function readJ2w68Scene(
   channel: J2w68Channel, keys: readonly J2w68ImageKey[], { signal, trace }: ReadOptions, late: StatusRecord[] | null = null,
   { firmware = false }: { firmware?: boolean } = {},
 ): Promise<J2w68Scene> {
@@ -332,7 +332,7 @@ export type J2w68MagFields = {
   rtOn: number; rtHeadValue: number; rtDownValue: number; rtUpValue: number;
   fixDownValue: number; fixUpValue: number; fixDeadValue: number;
 };
-export const J2W68_MAG_FIELDS: readonly (keyof J2w68MagFields)[] = [
+const J2W68_MAG_FIELDS: readonly (keyof J2w68MagFields)[] = [
   'rtOn', 'rtHeadValue', 'rtDownValue', 'rtUpValue', 'fixDownValue', 'fixUpValue', 'fixDeadValue',
 ];
 
@@ -433,8 +433,8 @@ export type J2w68WriteRequest =
   // cmd 2 at ff ff: header mode 1, R,G,B ff 00 ff (measured with custom 0 only).
   | { kind: 'me-unify-reset' };
 
-export type J2w68MixEnterFields = { locked: number; mode: number; custom: number; r: number; g: number; b: number };
-export const J2W68_MIX_ENTER_FIELDS: readonly (keyof J2w68MixEnterFields)[] = ['locked', 'mode', 'custom', 'r', 'g', 'b'];
+type J2w68MixEnterFields = { locked: number; mode: number; custom: number; r: number; g: number; b: number };
+const J2W68_MIX_ENTER_FIELDS: readonly (keyof J2w68MixEnterFields)[] = ['locked', 'mode', 'custom', 'r', 'g', 'b'];
 
 type Family = 'mag' | 'key' | 'dev' | 'light' | 'mb' | 'mc' | 'mt' | 'me' | 'g24' | 'combo';
 
@@ -442,8 +442,8 @@ type Family = 'mag' | 'key' | 'dev' | 'light' | 'mb' | 'mc' | 'mt' | 'me' | 'g24
 // sequence-page reads was answered ~1.7 s late (claude-w-limits-save-*). The
 // self-saving families (Combo, G24_SET) get the same bound for their SAVE_END
 // (~170–180 ms normally); the wait ends as soon as the status arrives.
-export const J2W68_LATE_STATUS_TIMEOUT_MS = 3500;
-export const J2W68_KEY_RECEIPT_TIMEOUT_MS = J2W68_LATE_STATUS_TIMEOUT_MS;
+const J2W68_LATE_STATUS_TIMEOUT_MS = 3500;
+const J2W68_KEY_RECEIPT_TIMEOUT_MS = J2W68_LATE_STATUS_TIMEOUT_MS;
 
 // Measured macro totals: four 16-step macros on layer 1 (16/32/48/64, claude-w-total-*)
 // and one 300-step macro (claude-x-big-20261123t150946z: page total 300, its six
@@ -452,8 +452,8 @@ export const J2W68_KEY_RECEIPT_TIMEOUT_MS = J2W68_LATE_STATUS_TIMEOUT_MS;
 // of every layer lies in the same 0x2000xxxx range), and no device total above
 // 302 steps was measured, so the cross-layer total keeps the same 300 bound as a
 // layer. Stock allows 600 per macro and per layer and has no cross-layer check.
-export const J2W68_MACRO_MAX_LAYER_STEPS = 300;
-export const J2W68_MACRO_MAX_TOTAL_STEPS = 300;
+const J2W68_MACRO_MAX_LAYER_STEPS = 300;
+const J2W68_MACRO_MAX_TOTAL_STEPS = 300;
 
 type Built = {
   frames: J2w68Frame[];
@@ -1063,7 +1063,7 @@ export function predictJ2w68Write(request: J2w68WriteRequest, scene: J2w68Scene)
 // ---------------------------------------------------------------------------
 // Running a write
 
-export type J2w68TransactionOptions = {
+type J2w68TransactionOptions = {
   signal: AbortSignal;
   trace?: J2w68Trace;
   // How long to wait for the first status frame of a family that answers with one.
@@ -1160,7 +1160,7 @@ function assertBase(scene: J2w68Scene, base: Uint8Array | undefined, key: J2w68I
   if (!sameBytes(image(scene, key), base)) throw new J2w68StaleError(`The keyboard's ${key} image no longer matches the image shown.`);
 }
 
-export async function runJ2w68Write(
+async function runJ2w68Write(
   channel: J2w68Channel, request: J2w68WriteRequest, base: Uint8Array, options: J2w68TransactionOptions,
 ): Promise<J2w68WriteResult> {
   const { signal, trace, settleMs = 150, interFrameMs = 60 } = options;
@@ -1257,7 +1257,7 @@ export type J2w68KnownMacroSteps = Readonly<Record<number, readonly J2w68MacroSt
 // claude-x-clean-20261123t144651z), but a token is reused only when the fresh
 // image already equals the backup's image (apart from the token bytes 0–3 of a
 // page), so a host cache keyed by that token is never matched to other content.
-export type J2w68RestoreToken = { token: number; image: Uint8Array };
+type J2w68RestoreToken = { token: number; image: Uint8Array };
 
 export type J2w68SaveRequest =
   // After a confirmed save of a layer holding macros, the sequence page is
@@ -1269,7 +1269,7 @@ export type J2w68SaveRequest =
   // DRIVER_ED: DEV, LIGHT_CFG, MB, MC and MT together; all five must be shown.
   | { kind: 'driver' };
 
-export type J2w68SaveOptions = J2w68TransactionOptions & { saveEndTimeoutMs?: number };
+type J2w68SaveOptions = J2w68TransactionOptions & { saveEndTimeoutMs?: number };
 
 export type J2w68SaveResult = {
   // saved: SAVE_END arrived and the readback is the saved image with the new
@@ -1362,7 +1362,7 @@ function tokenOf(page: Uint8Array) {
 // Token location per family, measured with arbitrary new tokens across a restart
 // (claude-o-persist4, claude-r-restart, claude-s-tokens-*): MAG in the bank's
 // *_CRC_INIT reply, KEY and MixEnter in bytes 0–3 of pages 0x02/0x04/0x13/0x08.
-export async function runJ2w68Save(
+async function runJ2w68Save(
   channel: J2w68Channel, request: J2w68SaveRequest, base: J2w68Images, options: J2w68SaveOptions,
 ): Promise<J2w68SaveResult> {
   const { signal, trace, settleMs = 150, saveEndTimeoutMs = 3000 } = options;
@@ -1541,12 +1541,12 @@ async function checkSavedSteps(
 // and its DEV_INIT equals the sent image. Anything else is unconfirmed; nothing
 // is retried.
 
-export const J2W68_REBOOT_DISCONNECT_TIMEOUT_MS = 3000;
-export const J2W68_REBOOT_RECONNECT_TIMEOUT_MS = 10_000;
+const J2W68_REBOOT_DISCONNECT_TIMEOUT_MS = 3000;
+const J2W68_REBOOT_RECONNECT_TIMEOUT_MS = 10_000;
 
 const rebootFieldNames: Record<J2w68RebootDevField, string> = { fpsEnhance: 'fps_enhance', pfmMode: 'pfm_mode' };
 
-export type J2w68RebootHooks = {
+type J2w68RebootHooks = {
   // Called right before the frame is sent (from then on a disconnect is expected).
   sent?(): void;
   // True once the device has left the bus (tracking starts before the call), false after timeoutMs.
@@ -1572,7 +1572,6 @@ export type J2w68DevRebootResult = {
   statuses: J2w68Status[];
   problems: string[];
 };
-export type J2w68FpsEnhanceResult = J2w68DevRebootResult;
 
 // Refuses a value Studio never sends, before any I/O.
 function checkRebootValue(field: J2w68RebootDevField, value: number) {
@@ -1601,11 +1600,9 @@ export function planJ2w68DevReboot(dev: Uint8Array, field: J2w68RebootDevField, 
   return { frame, expected, changes: frame.changed.length > 0 };
 }
 
-export const planJ2w68FpsEnhance = (dev: Uint8Array, value: number) => planJ2w68DevReboot(dev, 'fpsEnhance', value);
-
 const reason = (failure: unknown) => failure instanceof Error ? failure.message : String(failure);
 
-export type J2w68RebootOptions = J2w68TransactionOptions & { disconnectTimeoutMs?: number; reconnectTimeoutMs?: number };
+type J2w68RebootOptions = J2w68TransactionOptions & { disconnectTimeoutMs?: number; reconnectTimeoutMs?: number };
 
 export async function runJ2w68DevRebootOnOpenHidDevice(
   device: J2w68HidDevice, field: J2w68RebootDevField, value: number, base: Uint8Array, hooks: J2w68RebootHooks,
@@ -1688,12 +1685,6 @@ export async function runJ2w68DevRebootOnOpenHidDevice(
   return result;
 }
 
-export function runJ2w68FpsEnhanceOnOpenHidDevice(
-  device: J2w68HidDevice, value: 0 | 1, base: Uint8Array, hooks: J2w68RebootHooks, options: J2w68RebootOptions,
-) {
-  return runJ2w68DevRebootOnOpenHidDevice(device, 'fpsEnhance', value, base, hooks, options);
-}
-
 // ---------------------------------------------------------------------------
 // Manual calibration (j2w68_calibration.ts): `08 30 01`, the key stream while
 // the operator presses every key, `08 30 02`, then the keyboard saves page 0x18
@@ -1707,13 +1698,13 @@ export function runJ2w68FpsEnhanceOnOpenHidDevice(
 // run's key minima (verifyJ2w68CalibrationRun in j2w68_calibration.ts) only
 // inform whether that keyboard holds this run's calibration.
 
-export const J2W68_CAL_DISCONNECT_TIMEOUT_MS = 3000;
-export const j2w68CalibrationStartFailedProblem = 'The start frame may have reached the keyboard; the end frame was not sent. Read the keyboard before anything else; if it is calibrating, run Calibrate again and Finish.';
+const J2W68_CAL_DISCONNECT_TIMEOUT_MS = 3000;
+const j2w68CalibrationStartFailedProblem = 'The start frame may have reached the keyboard; the end frame was not sent. Read the keyboard before anything else; if it is calibrating, run Calibrate again and Finish.';
 
 export type J2w68CalibrationKey = NonNullable<ReturnType<typeof decodeJ2w68CalibrationInput>>;
 // What a later read is checked against: the page before the start and the streamed minima.
 export type J2w68CalibrationRun = { before: Uint8Array; minima: readonly (number | null)[]; keys: readonly number[] };
-export type J2w68CalibrationHooks = {
+type J2w68CalibrationHooks = {
   // Right before the start frame.
   started?(): void;
   // Every stream frame of a labelled key (the caller dedupes by index).
@@ -1745,9 +1736,9 @@ export type J2w68CalibrationResult = {
   foreign: { statuses: number; unrecognized: number; dropped: number; samples: string[] };
   problems: string[];
 };
-export const J2W68_CAL_SAMPLES = 32;
-export const J2W68_CAL_MAX_QUEUED = 1024;
-export type J2w68CalibrationOptions = Omit<J2w68TransactionOptions, 'signal'> & {
+const J2W68_CAL_SAMPLES = 32;
+const J2W68_CAL_MAX_QUEUED = 1024;
+type J2w68CalibrationOptions = Omit<J2w68TransactionOptions, 'signal'> & {
   signal: AbortSignal; disconnectTimeoutMs?: number;
 };
 

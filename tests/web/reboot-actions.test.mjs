@@ -4,12 +4,12 @@ import { bases } from '../fixtures/j2w68-hardware.mjs';
 import { auxLighting } from '../fixtures/j2w68-aux-lighting.mjs';
 import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 import {
-  J2w68FirmwareError, J2w68StaleError, planJ2w68DevReboot, planJ2w68FpsEnhance, runJ2w68DevRebootOnOpenHidDevice,
+  J2w68FirmwareError, J2w68StaleError, planJ2w68DevReboot, runJ2w68DevRebootOnOpenHidDevice,
 } from '../../protocol/j2w68_transaction.ts';
 import { j2w68FrameLogical } from '../../protocol/j2w68_frames.ts';
-import { readOwnedSu68Scene, setOwnedSu68DevReboot, setOwnedSu68FpsEnhance, writeOwnedSu68 } from '../../web/src/liveReadSession.ts';
+import { readOwnedSu68Scene, setOwnedSu68DevReboot, writeOwnedSu68 } from '../../web/src/liveReadSession.ts';
 import {
-  adoptScene, afterDevReboot, afterFpsEnhance, afterWrite, emptyLiveState, fpsEnhanceConfirmation, pfmModeLabel,
+  adoptScene, afterDevReboot, afterWrite, emptyLiveState, pfmModeLabel,
   rebootConfirmation, rebootSettingLabel,
 } from '../../web/src/liveState.ts';
 // A note's one-line text and its details, as the Studio notice shows both.
@@ -42,7 +42,7 @@ async function shown(fake, keys = ['dev', 'mt', 'light']) {
 }
 
 const fps = (fake, state, value, extra = {}) =>
-  setOwnedSu68FpsEnhance(fake.hid, signal(), value, state.scene.images.dev, state.scene, { ...timeouts, ...extra });
+  setOwnedSu68DevReboot(fake.hid, signal(), 'fpsEnhance', value, state.scene.images.dev, state.scene, { ...timeouts, ...extra });
 const pfm = (fake, state, value, extra = {}) =>
   setOwnedSu68DevReboot(fake.hid, signal(), 'pfmMode', value, state.scene.images.dev, state.scene, { ...timeouts, ...extra });
 
@@ -51,15 +51,15 @@ const pfm = (fake, state, value, extra = {}) =>
 
 test('the reboot frame is the fresh DEV_INIT with only fps_enhance changed', () => {
   const dev = unhex(bases.devInit); // fps_enhance 1
-  const { frame, expected, changes } = planJ2w68FpsEnhance(dev, 0);
+  const { frame, expected, changes } = planJ2w68DevReboot(dev, 'fpsEnhance', 0);
   assert.equal(changes, true);
   assert.equal(hex(j2w68FrameLogical(frame)), '0802050000010100010a013700000000000000'.padEnd(40, '0'));
   assert.deepEqual([...expected].map((byte, i) => byte === dev[i] ? null : [i, byte]).filter(Boolean), [[12, 0]]);
-  assert.equal(planJ2w68FpsEnhance(dev, 1).changes, false);
-  assert.throws(() => planJ2w68FpsEnhance(dev, 2), RangeError);
+  assert.equal(planJ2w68DevReboot(dev, 'fpsEnhance', 1).changes, false);
+  assert.throws(() => planJ2w68DevReboot(dev, 'fpsEnhance', 2), RangeError);
   const odd = Uint8Array.from(dev);
   odd[12] = 2;
-  assert.throws(() => planJ2w68FpsEnhance(odd, 0), /unmeasured fps_enhance/);
+  assert.throws(() => planJ2w68DevReboot(odd, 'fpsEnhance', 0), /unmeasured fps_enhance/);
 });
 
 test('applied: one frame, the expected disconnect, the same keyboard back with DEV_INIT exactly as sent; RAM edits are gone', async () => {
@@ -72,7 +72,7 @@ test('applied: one frame, the expected disconnect, the same keyboard back with D
   const top = await writeOwnedSu68(fake.hid, signal(), { kind: 'mt-static', row: 1, col: 3, a: 1, r: 2, g: 3, b: 4 }, state.scene.images.mt, state.scene);
   ({ state } = afterWrite(state, { kind: 'mt-static', row: 1, col: 3, a: 1, r: 2, g: 3, b: 4 }, top, 'MixTop static colour on E', ['mt', 'light']));
   assert.equal(state.unsaved.length, 1);
-  const confirmation = fpsEnhanceConfirmation(state, 0);
+  const confirmation = rebootConfirmation(state, 'fpsEnhance', 0);
   assert.match(confirmation.text, /saved as it is, with only fps_enhance changed: .*isWinLock 1.*fpsEnhance 1 → 0/);
   assert.deepEqual(confirmation.lost, ['Device settings and lighting (08 f2): Windows-key lock; MixTop static colour on E']);
 
@@ -96,7 +96,7 @@ test('applied: one frame, the expected disconnect, the same keyboard back with D
   assert.deepEqual(fake.saved[0x01], expected, 'the whole DEV image of the frame was saved');
   assert.deepEqual(fake.pages[0x07], unhex(auxLighting.mixTop), 'the unsaved MixTop edit was discarded');
 
-  const after = afterFpsEnhance(state, result, 0);
+  const after = afterDevReboot(state, result, 0);
   assert.equal(after.note.tone, 'status');
   assert.match(full(after.note), /saved DEV_INIT and rebooted.*read back exactly as sent/);
   assert.deepEqual(after.state.unsaved, []);
@@ -112,7 +112,7 @@ test('refusals before any frame: a stale shown DEV_INIT and other firmware', asy
   const state = await shown(fake, ['dev']);
   const stale = Uint8Array.from(state.scene.images.dev);
   stale[5] = 1; // a DEV difference the keyboard does not hold
-  await assert.rejects(setOwnedSu68FpsEnhance(fake.hid, signal(), 0, stale, state.scene, timeouts), J2w68StaleError);
+  await assert.rejects(setOwnedSu68DevReboot(fake.hid, signal(), 'fpsEnhance', 0, stale, state.scene, timeouts), J2w68StaleError);
   const old = rig({}, { firmware: [1, 5, 6] });
   const oldState = await shown(old, ['dev']);
   await assert.rejects(fps(old, oldState, 0), J2w68FirmwareError);
@@ -131,7 +131,7 @@ test('unconfirmed: no disconnect within the window; the frame is not resent and 
   assert.match(result.problems.join(' '), /did not leave the bus within 60 ms/);
   assert.equal(fake.log.writes.length, before + 1);
   assert.equal(fake.device.opened, false, 'the handle is closed');
-  const after = afterFpsEnhance(state, result, 0);
+  const after = afterDevReboot(state, result, 0);
   assert.equal(after.note.tone, 'alert');
   assert.equal(after.state.scene.images.dev, undefined, 'DEV_INIT can no longer serve as a base');
   assert.equal(after.state.unsaved.length, 1);
@@ -147,7 +147,7 @@ test('unconfirmed: the keyboard does not come back in time; state is cleared as 
   assert.equal(result.reconnected, null);
   assert.match(result.problems.join(' '), /did not come back within 120 ms/);
   assert.equal(fake.log.writes.length, 1);
-  const after = afterFpsEnhance(state, result, 0);
+  const after = afterDevReboot(state, result, 0);
   assert.equal(after.note.tone, 'alert');
   assert.match(full(after.note), /left the bus, so its unsaved RAM edits are gone/);
   assert.equal(after.state.scene, null);
@@ -172,7 +172,7 @@ test('Mac layer (key_layer 3): the reboot frame saves DEV_INIT with key_layer 3 
   const macDev = bases.devInit.slice(0, 4) + '03' + bases.devInit.slice(6);
   const fake = rig({}, { pages: { 0x01: macDev, 0x11: bases.lightCfg, 0x06: bases.mb, 0x07: auxLighting.mixTop, 0x08: auxLighting.mixEnter } });
   const state = await shown(fake);
-  assert.match(fpsEnhanceConfirmation(state, 0).text, /keyLayer 3,.*fpsEnhance 1 → 0/);
+  assert.match(rebootConfirmation(state, 'fpsEnhance', 0).text, /keyLayer 3,.*fpsEnhance 1 → 0/);
   const result = await fps(fake, state, 0);
   assert.equal(result.outcome, 'applied', result.problems.join(' '));
   assert.deepEqual(fake.log.writes, ['0802050003010100010a013700000000000000'.padEnd(40, '0')]);

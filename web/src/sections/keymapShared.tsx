@@ -46,7 +46,7 @@ export function assignmentText(record: KeyRecord, isDefault: boolean) {
 }
 
 // A short sublabel for a key that holds something other than its default.
-export function assignmentTag(record: KeyRecord, isDefault: boolean) {
+function assignmentTag(record: KeyRecord, isDefault: boolean) {
   if (record.locked !== 0) return 'Locked';
   if (isDefault) return '';
   const { mod, layer } = record;

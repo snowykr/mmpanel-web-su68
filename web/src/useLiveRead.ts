@@ -10,7 +10,7 @@ import {
   disconnectedNote, driverRamOnlyNote, emptyLiveState, forgetMacroSteps, hidDisconnected, isPreSendFailure, knownMacroSteps, ramOnlyNote, saveBase, savedFamilyOf, sessionDisconnected,
   afterCalibration, calibrationConfirmation, calibrationEndUnknownNote, calibrationInterruptedNote, rebootConfirmation, rebootSettingLabel, rebootedState, unsavedFamilyOf, writeBase, type InFlightTask, type LiveNote, type LiveState, type WriteBatchStep,
 } from './liveState';
-import { lightPageSelector, readCounterStrakeMode, readProgrammingBindings } from '../../protocol/encode_j2w68_remap';
+import { lightPageSelector, readCounterStrakeMode, readProgrammingBindings } from '../../protocol/j2w68_page_probe';
 import { j2w68ComboPageSelector, readJ2w68ComboBaseline, readJ2w68DeviceConfig, readJ2w68MacroDescriptor } from '../../protocol/decode_j2w68';
 import { j2w68BankKey, j2w68WriteTarget, type J2w68CalibrationRun } from '../../protocol/j2w68_transaction';
 import { j2w68CalibrationCheckText, verifyJ2w68CalibrationRun, type J2w68CalibrationCheck } from '../../protocol/j2w68_calibration';
@@ -22,7 +22,6 @@ import type { J2w68CounterStrafeMode, J2w68RebootDevField } from '../../protocol
 import type { J2w68Bank } from '../../protocol/read_j2w68';
 import { createTraceBuffer, type TraceBuffer } from './traceBuffer';
 
-export { ramOnlyNote };
 const traceLimit = 120;
 function hex(wire: Uint8Array) {
   return Array.from(wire, value => value.toString(16).padStart(2, '0')).join(' ');
@@ -50,7 +49,7 @@ export type LivePageSummary = {
 
 type BatchResult = Su68BatchChange & { applied: number; skipped: number; failure: Su68BatchEditError | null };
 export type LiveBatchSummary = BatchResult & { readback: ReturnType<Su68BatchEditError['compareReadback']> };
-export type LiveWriteNote = LiveNote;
+type LiveWriteNote = LiveNote;
 
 function message(failure: unknown) {
   return failure instanceof Error ? failure.message : String(failure);

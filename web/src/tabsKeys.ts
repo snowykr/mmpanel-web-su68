@@ -2,9 +2,9 @@
 // with automatic activation: ArrowLeft/ArrowRight move to the previous/next
 // enabled tab, wrapping around; Home and End go to the first and last enabled
 // tab. Hidden and disabled tabs are skipped.
-export type TabOption<T> = { id: T; hidden?: boolean; disabled?: boolean };
+type TabOption<T> = { id: T; hidden?: boolean; disabled?: boolean };
 
-export function enabledTabs<T>(options: readonly TabOption<T>[], disabled = false) {
+function enabledTabs<T>(options: readonly TabOption<T>[], disabled = false) {
   return disabled ? [] : options.filter(option => !option.hidden && !option.disabled);
 }
 

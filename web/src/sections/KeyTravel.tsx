@@ -27,9 +27,9 @@ type Snapshot = BankSnapshot;
 
 // What a MAG_CFG single reset writes (J2W68_MAG_RESET_DEFAULT in protocol/j2w68_expect.ts).
 const magResetDefault: KeyPatch = { rtFlag: 1, rtHead: 50, rtPress: 30, rtRelease: 30, fixedPress: 180, fixedRelease: 30, fixedDead: 0 };
-export const magResetLabel = 'Reset to firmware default';
+const magResetLabel = 'Reset to firmware default';
 
-export type KeyTravelProps = {
+type KeyTravelProps = {
   status: 'idle' | 'reading' | 'ready' | 'error';
   debug: boolean;
   snapshot: Snapshot | null;

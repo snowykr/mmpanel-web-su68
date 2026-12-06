@@ -13,7 +13,7 @@ import { isJ2w68KeyRecordDefault, maskJ2w68MacroWords } from '../../protocol/j2w
 import { j2w68FactoryKeyRecord, j2w68KeyRecordOffset, J2W68_KEY_RECORD_BYTES } from '../../protocol/j2w68_protocol.ts';
 import type { WriteBatchStep } from './liveState.ts';
 
-export type LayoutKey = { name: string; row: number; col: number; desRow: number; desCol: number };
+type LayoutKey = { name: string; row: number; col: number; desRow: number; desCol: number };
 // Zero-based source positions; the target is the stock remap target (one-based row, zero-based column).
 export const macSwapKeys: readonly LayoutKey[] = [
   { name: 'Left Win', row: 4, col: 1, desRow: 5, desCol: 2 }, // to the LAlt cell
@@ -22,8 +22,8 @@ export const macSwapKeys: readonly LayoutKey[] = [
 // Right Alt (zero-based row 4, column 9) to the LWin cell (Left GUI, "Command").
 export const rightAltCommandKey: LayoutKey = { name: 'Right Alt', row: 4, col: 9, desRow: 5, desCol: 1 };
 
-export type RecordState = 'default' | 'mac' | 'other';
-export type LayoutState = {
+type RecordState = 'default' | 'mac' | 'other';
+type LayoutState = {
   // windows: LWin and LAlt default; mac: both hold exactly the Mac remaps; custom: anything else.
   layout: 'windows' | 'mac' | 'custom';
   // Right Alt: default, the Command remap, or another assignment (left alone).
@@ -49,9 +49,9 @@ function sceneOf(dev: Uint8Array, layer: 0 | 1 | 2, page: Uint8Array): J2w68Scen
   return { images: { dev: active, [layerKey(layer)]: page }, bankTokens: {} };
 }
 
-export const remapRequest = (layer: 0 | 1 | 2, key: LayoutKey): J2w68WriteRequest =>
+const remapRequest = (layer: 0 | 1 | 2, key: LayoutKey): J2w68WriteRequest =>
   ({ kind: 'key-remap', layer, row: key.row, col: key.col, desRow: key.desRow, desCol: key.desCol });
-export const resetRequest = (layer: 0 | 1 | 2, key: LayoutKey): J2w68WriteRequest =>
+const resetRequest = (layer: 0 | 1 | 2, key: LayoutKey): J2w68WriteRequest =>
   ({ kind: 'key-reset', layer, row: key.row, col: key.col });
 
 // The record the Mac remap leaves on a default record (rapid fire off), macro words masked.
@@ -64,7 +64,7 @@ function macRecord(dev: Uint8Array, layer: 0 | 1 | 2, page: Uint8Array, key: Lay
   return recordBytes(expected, key.row, key.col);
 }
 
-export function classifyRecord(dev: Uint8Array, layer: 0 | 1 | 2, page: Uint8Array, key: LayoutKey): RecordState {
+function classifyRecord(dev: Uint8Array, layer: 0 | 1 | 2, page: Uint8Array, key: LayoutKey): RecordState {
   if (isJ2w68KeyRecordDefault(page, key.row, key.col)) return 'default';
   try {
     return same(recordBytes(page, key.row, key.col), macRecord(dev, layer, page, key)) ? 'mac' : 'other';
@@ -89,7 +89,7 @@ export function detectLayout(dev: Uint8Array, layer: 0 | 1 | 2, page: Uint8Array
   return { layout, rightAlt, records, reason };
 }
 
-export type LayoutPlan =
+type LayoutPlan =
   | { kind: 'refused'; reason: string }
   | { kind: 'nothing' }
   | { kind: 'batch'; steps: WriteBatchStep[]; label: string };

@@ -18,8 +18,8 @@ const stepKeyOptions = [...macroKeyOptions, ...[-1, -2, -3].map(key => [key, mou
 // holds about 21,000 options, which must not be rebuilt on every render.
 const stepKeyOptionElements = stepKeyOptions.map(([option, text]) => <option key={option} value={option}>{text}</option>);
 const indexA = Math.max(0, keyIndexOf(2, 1));
-export type StepDraft = { key: number; down: boolean; interval: number };
-export type Playback = 'once' | 'repeat' | 'hold' | 'both';
+type StepDraft = { key: number; down: boolean; interval: number };
+type Playback = 'once' | 'repeat' | 'hold' | 'both';
 export type MacroDraft = { steps: StepDraft[]; playback: Playback; rollDelay: number };
 // The default steps tap A.
 export const initialMacroDraft: MacroDraft = {

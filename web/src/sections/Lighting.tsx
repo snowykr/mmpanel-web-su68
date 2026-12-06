@@ -2,7 +2,7 @@ import { useId, useState } from 'react';
 import {
   backlightModeOnlyPresets, mixCircleModeOnlyModes, offeredMixCircleModes, pickedOrDevice, shownBacklightPreset, shownMixCircleMode, type DevicePick,
 } from '../liveState';
-import { lightEffects } from '../../../protocol/encode_j2w68_remap';
+import { lightEffects } from '../../../protocol/j2w68_page_probe';
 import {
   J2W68_LIGHT_CFG_FIELDS, J2W68_MB_LIGHTS, J2W68_MB_MODE, J2W68_MC_LIGHTS, decodeJ2w68MixButtom, decodeJ2w68MixCircle, type J2w68LightCfgField,
 } from '../../../protocol/j2w68_protocol';
@@ -22,7 +22,7 @@ import { LightNumber, LightSwitch, lightLabels } from './lightingShared';
 const modeOnlyPresetLabels: Record<number, string> = {
   [J2W68_MB_MODE.NONE]: 'None', [J2W68_MB_MODE.ASSOCIATE]: 'Associate', [J2W68_MB_MODE.DARK]: 'Dark',
 };
-export const presetLabel = (mode: number) => lightEffects.find(effect => effect.index === mode)?.label ?? modeOnlyPresetLabels[mode] ?? `Preset ${mode}`;
+const presetLabel = (mode: number) => lightEffects.find(effect => effect.index === mode)?.label ?? modeOnlyPresetLabels[mode] ?? `Preset ${mode}`;
 const mcLabels: Record<string, string> = {
   breath: 'Breath', gradient: 'Gradient', stream: 'Stream', star: 'Star', apmGradient: 'APM gradient', apmStream: 'APM stream',
   normally: 'Static', blink: 'Blink', apmReptile: 'APM reptile', timer: 'Timer', bump: 'Bump', lazer: 'Laser', horse: 'Horse',
