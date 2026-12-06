@@ -63,7 +63,7 @@ function ProfileApply({ profile, reading, scene, onReadScene, onRunPlan }: { pro
             onClick={() => setConfirming(true)}>Apply profile to M{target + 1} ({plan?.steps.length ?? 0} transactions)</button>
         </div>
         {confirming && plan && <div className="confirm" role="group" aria-label="Confirm profile apply">
-          <p className="status" role="alert">{`Send ${plan.writes} write(s)${plan.saves ? ` and Save M${target + 1}` : ''} to the keyboard?${plan.saves ? '' : ' The bank stays unsaved until you save it.'}`}</p>
+          <p className="status" role="alert">{`Send ${plan.writes} write(s)${plan.saves ? ` and Save M${target + 1}` : ''} to the keyboard?${plan.saves ? '' : ' The bank stays unsaved until you press Save; auto-save leaves it alone.'}`}</p>
           <div className="button-row">
             <button className="primary" type="button" disabled={reading} onClick={() => { setConfirming(false); onRunPlan(plan, label); }}>Start apply</button>
             <button className="quiet" type="button" onClick={() => setConfirming(false)}>Cancel</button>

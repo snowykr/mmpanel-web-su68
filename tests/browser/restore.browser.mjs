@@ -18,6 +18,12 @@ export async function verifyRestore(page, url) {
   const restore = await run(page, url, 'restore');
   return { profile, restore };
 }
+// restoreUnsaved: the same restore with auto-save on and no save step chosen. The confirmation
+//          says the changes stay unsaved, and they do: no save frame follows the run, and the
+//          tables are left to the Save button.
+export async function verifyRestoreLeavesUnsaved(page, url) {
+  return run(page, url, 'restoreUnsaved');
+}
 
 // claude-k-auxlight-20261122t194020z page 0x09.
 const mcPage = '030000ff00ff70170000000000001027000000000000b80b000000000000c409000000000000d4300000000000008813000000ff00ff0000000000ff00ffe803000000ff00ff8813000000ff00ff8813000000ff00ffc409000000ff00ff9411000000ff00ffb0040000';
@@ -49,6 +55,7 @@ async function run(page, url, scenario) {
     });
     const target = new URL(url);
     target.searchParams.set('debug', '0');
+    if (scenario === 'restoreUnsaved') target.searchParams.set('autosave', '1');
     await page.goto(target.href);
     assert.equal(new URL(await page.url()).origin, origin);
     const result = await page.evaluate(async scenario => {
@@ -132,6 +139,16 @@ async function run(page, url, scenario) {
       notes.push(await note('Backup su68-backup.json: made'));
       await click('Read keyboard');
       notes.push(await note('Restore plan: 4 write(s) and 0 save(s)'));
+      if (scenario === 'restoreUnsaved') {
+        await click('Restore from backup (4 transactions)');
+        const confirm = document.querySelector('.confirm').textContent;
+        await click('Start restore');
+        notes.push(await note('Restore from backup: 4 of 4 step(s) confirmed'));
+        await new Promise(resolve => setTimeout(resolve, 4500));
+        return { scenario, notes, confirm, why: [...document.querySelectorAll('.save-why')].map(el => el.textContent),
+          count: document.querySelector('.unsaved-toggle').textContent, toggle: document.querySelector('.autosave-toggle').textContent,
+          writes: [...fake.log.writes], opened: fake.device.opened, viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
+      }
       for (const label of ['Save M1', 'Save Programming layer 1', 'Save device settings and lighting (08 f2)']) (await checkbox(label)).click();
       notes.push(await note('Restore plan: 4 write(s) and 3 save(s), 7 verified transaction(s)'));
       const list = document.querySelector('ul[aria-label="Restore plan: not restored"]')?.textContent ?? '';
@@ -150,7 +167,13 @@ async function run(page, url, scenario) {
     assert.deepEqual(result.viewport, [1280, 720]);
     assert.ok(result.width <= 1280, `no horizontal scroll (${result.width})`);
     assert.equal(result.opened, false);
-    if (scenario === 'profile') {
+    if (scenario === 'restoreUnsaved') {
+      assert.equal(result.toggle, 'Auto-save on');
+      assert.match(result.confirm, /Nothing is saved: every change stays unsaved\. Auto-save leaves them alone/);
+      assert.deepEqual(result.writes.map(frame => frame.slice(0, 4)), ['0831', '0803', '080d', '0811'], 'the four restore writes and no save frame');
+      assert.match(result.count, /^3 unsaved/);
+      assert.deepEqual(result.why, ['Not saved automatically (M1, Layer 1, Device settings & lighting): press Save.']);
+    } else if (scenario === 'profile') {
       assert.equal(result.equal, true, 'M2 equals the profile again');
       assert.equal(result.writes.length, 2);
       assert.match(result.writes[0], /^083101010101/, 'one type-1 frame for M2 Q');

@@ -108,7 +108,7 @@ export function Backup({ busy, debug, scene, firmware, backupFile, onRunPlan, se
                 onClick={() => setConfirming(true)}>Restore from backup ({plan?.steps.length ?? 0} transactions)</button>
             </div>
             {confirming && plan && !plan.refused && <div className="confirm" role="group" aria-label="Confirm restore">
-              <p className="status" role="alert">Send {plan.writes} write(s) and {plan.saves} save(s) to the keyboard? {plan.saves === 0 ? 'Nothing is saved: every change stays unsaved.' : 'Parts without a save stay unsaved.'}</p>
+              <p className="status" role="alert">Send {plan.writes} write(s) and {plan.saves} save(s) to the keyboard? {plan.saves === 0 ? 'Nothing is saved: every change stays unsaved.' : 'Parts without a save stay unsaved.'} Auto-save leaves them alone: save them with the Save button.</p>
               <div className="button-row">
                 <button className="primary" type="button" disabled={busy} onClick={() => { setConfirming(false); onRunPlan(plan, 'Restore from backup'); }}>Start restore</button>
                 <button className="quiet" type="button" onClick={() => setConfirming(false)}>Cancel</button>
