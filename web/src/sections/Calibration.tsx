@@ -47,8 +47,8 @@ export function Calibration({ busy, debug, scene, firmware, calibration, run, ch
         <div className="workbench-board">
           <div className="workbench-above board-head cal-legend">
             {running ? <span><i className="cal-dot press" aria-hidden="true" /> Lowest reading of each pressed key in this run</span>
-              : <><span><i className="cal-dot rest" aria-hidden="true" /> Rest (not pressed)</span>
-                <span><i className="cal-dot press" aria-hidden="true" /> Fully pressed</span>
+              : <><span><i className="cal-dot rest" aria-hidden="true" /> Released (highest recorded)</span>
+                <span><i className="cal-dot press" aria-hidden="true" /> Fully pressed (lowest recorded)</span>
                 <span>Stored sensor readings per key; pressing a key lowers its reading.</span></>}
           </div>
           <Su68Board label="Calibration keys" className="matrix-grid board-calibration" renderKey={({ row, column, label }, style) => {
@@ -60,7 +60,7 @@ export function Calibration({ busy, debug, scene, firmware, calibration, run, ch
             const stored = !running && record && index >= 0 && (record.min !== 0 || record.max !== 0) ? record : undefined;
             return <div key={`${row},${column}`} className={`key-cell${isDone ? ' cal-done' : ''}`} style={style}
               data-done={isDone ? 'true' : undefined}
-              aria-label={`${label}, row ${row}, column ${column}${isDone ? `, done${low === undefined ? '' : `, pressed ${low}`}` : ''}${stored ? `, rest ${stored.max}, pressed ${stored.min}` : ''}`}>
+              aria-label={`${label}, row ${row}, column ${column}${isDone ? `, done${low === undefined ? '' : `, pressed ${low}`}` : ''}${stored ? `, released ${stored.max}, pressed ${stored.min}` : ''}`}>
               <span className="key-label">{label}</span>
               {stored && <><span className="key-value cal-rest">{stored.max}</span><span className="key-value cal-press">{stored.min}</span></>}
               {running && isDone && <span className="key-value cal-press">{low ?? 'done'}</span>}
