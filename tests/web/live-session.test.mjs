@@ -92,6 +92,36 @@ test('a batch stops at the first unconfirmed record and reports per-record outco
   assert.equal(readback.outsideChangedBytes, 0);
 });
 
+test('an RT value batch with rtOn turns rapid trigger on in the same frame, and alone where the value is already held', async () => {
+  const { fake, hid } = rig();
+  const keys = [1, 2, 3, 4].map(column => ({ row: 2, column }));
+  const of = snapshot => keys.map(key => snapshot.records.find(r => r.row === key.row && r.column === key.column));
+  const batch = async (snapshot, positions, change) => (await applyOwnedSu68MagneticBatch(hid, snapshot, positions, change, signal())).snapshot;
+  let snapshot = await readOwnedSu68Session(hid, signal(), undefined, { bank: 1 });
+  const press = of(snapshot)[0].rtPress + 30;
+  // A: off. S: off, at the value. D: on. F: on, at the value.
+  snapshot = await batch(snapshot, keys, { field: 'rtFlag', value: 1 });
+  snapshot = await batch(snapshot, keys, { field: 'rtPress', value: press - 30 });
+  snapshot = await batch(snapshot, [keys[0], keys[1]], { field: 'rtFlag', value: 0 });
+  snapshot = await batch(snapshot, [keys[1], keys[3]], { field: 'rtPress', value: press });
+  assert.deepEqual(of(snapshot).map(r => [r.rtFlag, r.rtPress]), [[0, press - 30], [0, press], [1, press - 30], [1, press]]);
+
+  const sent = fake.log.writes.length;
+  const result = await applyOwnedSu68MagneticBatch(hid, snapshot, keys, { field: 'rtPress', value: press, rtOn: true }, signal());
+  assert.deepEqual([result.applied, result.skipped], [keys.slice(0, 3), 1], 'F already holds both');
+  assert.equal(fake.log.writes.length - sent, 3, 'one frame per written key');
+  assert.deepEqual(of(result.snapshot).map(r => [r.rtFlag, r.rtPress]), keys.map(() => [1, press]));
+  // Nothing else of these records moved.
+  const rest = r => ({ ...r, rtFlag: 0, rtPress: 0 });
+  assert.deepEqual(of(result.snapshot).map(rest), of(snapshot).map(rest));
+
+  // Without rtOn, and for the actuation point, the flag is left alone.
+  snapshot = await batch(result.snapshot, [keys[0]], { field: 'rtFlag', value: 0 });
+  snapshot = await batch(snapshot, [keys[0]], { field: 'rtPress', value: press + 5 });
+  snapshot = await batch(snapshot, [keys[0]], { field: 'fixedPress', value: of(snapshot)[0].fixedPress + 5 });
+  assert.deepEqual([of(snapshot)[0].rtFlag, of(snapshot)[0].rtPress], [0, press + 5]);
+});
+
 test('scene reads merge, and a disconnect during a write fails the session without a second frame', async () => {
   const { fake, hid } = rig({
     onWrite(logical, f) {

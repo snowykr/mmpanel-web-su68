@@ -30,7 +30,7 @@ export async function verifyLiveKeyEditor(page) {
     // Debug mode shows the matrix-key select the test drives besides the board.
     const props = {
       status: 'ready', debug: true, batch: null, restorePosition: null, bank: 1, canRestore: false,
-      onApplyMagneticBatch: (positions, change) => { batches.push([positions.length, change.field, change.value]); },
+      onApplyMagneticBatch: (positions, change) => { batches.push([positions.length, change.field, change.value, change.rtOn]); },
       onApply: (row, column, patch) => { applied.push([row, column, patch.fixedPress, patch.rtFlag, patch.rtHead]); patches.push(patch); },
     };
     const render = (snapshot, options = {}) => act(() => root.render(React.createElement(KeyTravel, { ...props, snapshot, ...options })));
@@ -259,6 +259,23 @@ export async function verifyLiveKeyEditor(page) {
       const batchAllowed = [applyButton().disabled, several().querySelector('p.status') === null];
       await act(() => applyButton().click());
       const batchSent = batches.at(-1);
+      // An RT value also turns rapid trigger on: A, already at the value with rapid trigger off,
+      // still counts as a change. In debug mode the batch is the one raw field, and A is skipped.
+      const willChange = () => several().querySelector('.button-row .hint')?.textContent ?? '';
+      const atValue = { ...many, records: many.records.map(record => ({ ...record, rtPress: 630 })) };
+      await render(atValue, { debug: false });
+      const batchFlagOnly = [applyButton().disabled, willChange()];
+      await act(() => applyButton().click());
+      const batchFlagSent = batches.at(-1);
+      // A flag-only key whose stored pair is over the travel is refused like any other.
+      await render({ ...many, records: many.records.map(record => ({ ...record, rtPress: 630, rtHead: 100 })) }, { debug: false });
+      const batchFlagOver = [applyButton().disabled, several().querySelector('p.status')?.textContent.replace(/\s+/g, ' ').trim() ?? ''];
+      await render(atValue, { debug: true });
+      const batchDebug = [applyButton().disabled, willChange()];
+      await render({ ...many, records: many.records.map(record => ({ ...record, rtPress: 600 })) }, { debug: true });
+      await act(() => applyButton().click());
+      const batchDebugSent = batches.at(-1);
+      await render(many, { debug: false });
       // RT head 0 reads Off in this editor too.
       await act(() => {
         const setting = several().querySelector('select');
@@ -281,7 +298,7 @@ export async function verifyLiveKeyEditor(page) {
       const collateral = host.textContent.includes('2 changed byte(s) outside the selected records.');
       return { initial, typing, escaped, committed, refusedTexts, writing, written, dragging, released, grid, offGrid, lastApplied, boardValue,
         droppedOnDisable, debugBeyond, storedBeyond, beyondStep, refusedOutside, insideRange, ranges, pressPreview, rtAuto, pressToTop, releaseToTop, headFits, headLow, headSteps, headOff,
-        headPreview, headSmall, headToTop, debugPair, storedOver, highPreview, highWritten, batchMany, batchRefused, batchAllowed, batchSent, batchHeadOff, applied: applied.slice(0, 4), unresolved, reconciliation, collateral, width: innerWidth, height: innerHeight };
+        headPreview, headSmall, headToTop, debugPair, storedOver, highPreview, highWritten, batchMany, batchRefused, batchAllowed, batchSent, batchFlagOnly, batchFlagSent, batchFlagOver, batchDebug, batchDebugSent, batchHeadOff, applied: applied.slice(0, 4), unresolved, reconciliation, collateral, width: innerWidth, height: innerHeight };
     } finally {
       await act(() => root.unmount());
       globalThis.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;
@@ -308,7 +325,10 @@ export async function verifyLiveKeyEditor(page) {
     highPreview: '1.500', highWritten: [300, 300, 30],
     batchRefused: [true, 'Not sent: over 3.400 mm with the RT head of A.', 0],
     batchMany: 'Not sent: over 3.400 mm with the RT head of A, S, D and 1 more.',
-    batchAllowed: [false, true], batchSent: [1, 'rtPress', 630], batchHeadOff: ['Off', 'Apply RT head off to 1 selected'],
+    batchAllowed: [false, true], batchSent: [1, 'rtPress', 630, true],
+    batchFlagOnly: [false, '1 selected · 1 will change'], batchFlagSent: [1, 'rtPress', 630, true],
+    batchFlagOver: [true, 'Not sent: over 3.400 mm with the RT head of A.'],
+    batchDebug: [true, '1 selected · 0 will change'], batchDebugSent: [1, 'rtPress', 630, false], batchHeadOff: ['Off', 'Apply RT head off to 1 selected'],
     applied: [[2, 1, 190, 0, 50], [2, 1, 200, 0, 50], [2, 1, 300, 0, 50], [2, 1, 185, 1, 50]],
     unresolved: Array(4).fill('Not compared'),
     reconciliation: [['Applied and verified', 'Matches verified edit'], ['Stopped here (edit unverified)', '1 byte(s) differ from pre-batch record'],

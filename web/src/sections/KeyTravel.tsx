@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { su68Labels, su68Matrix } from '../su68Matrix';
 import { Su68Board } from '../Su68Board';
-import type { Su68BatchChange } from '../liveReadSession';
+import { su68BatchPatch, type Su68BatchChange } from '../liveReadSession';
 import { su68BatchValueMax, type LiveBatchSummary } from '../useLiveRead';
 import type { BankSnapshot } from '../snapshotProfile';
 import { magneticFieldNames, magneticValueText, rtPairGivesWay, rtPairOther, RT_HEAD_RAW_FLOOR, RT_HEAD_RAW_MAX, RT_TRAVEL_RAW, travelMm, travelRaw, TRAVEL_RAW_MAX, TRAVEL_RAW_PER_MM,
@@ -373,12 +373,15 @@ function MultiKey({ status, debug, snapshot, batch, onApplyMagneticBatch }: Pick
   const selected = eligible.filter(position => selection.has(position.id));
   const fieldLabel = batchFieldLabel(field);
   const valid = Number.isInteger(value) && value >= 0 && value <= su68BatchValueMax(field);
-  const change: Su68BatchChange | null = !valid ? null : field === 'rtFlag' ? { field, value: value as 0 | 1 } : { field, value };
-  const changed = change ? selected.filter(({ record }) => record[field] !== value).length : 0;
-  // A batch writes one field per key. Where RT head and RT press would together exceed the travel,
-  // the other field would have to give way too, so those keys are refused here (not in debug mode).
-  const overTravel = !debug && isRtPair(field) && valid
-    ? selected.filter(({ record }) => record[field] !== value && rtPairGivesWay(field, value, record[rtPairOther(field)]) !== null) : [];
+  // Outside debug mode an RT value also turns rapid trigger on where it is off, as a single edit does.
+  const change: Su68BatchChange | null = !valid ? null : field === 'rtFlag' ? { field, value: value as 0 | 1 }
+    : field === 'fixedPress' ? { field, value } : { field, value, rtOn: !debug };
+  const written = change ? selected.filter(({ record }) => su68BatchPatch(change, record) !== null) : [];
+  const changed = written.length;
+  // A batch never moves the other field of the RT head and RT press pair. Where the two would
+  // together exceed the travel, those keys are refused here (not in debug mode).
+  const overTravel = !debug && isRtPair(field)
+    ? written.filter(({ record }) => rtPairGivesWay(field, value, record[rtPairOther(field)]) !== null) : [];
   const interactionBlocked = busy || !hasBank;
   const allSelected = eligible.length > 0 && selected.length === eligible.length;
   function toggle(id: string) {
@@ -446,7 +449,7 @@ function MultiKey({ status, debug, snapshot, batch, onApplyMagneticBatch }: Pick
           {overTravel.length > 0 && isRtPair(field) && <p className="status" role="status">
             Not sent: over {travelMm(RT_TRAVEL_RAW)} mm with the {magneticFieldNames[rtPairOther(field)]} of {overTravel.slice(0, 3).map(position => position.label).join(', ')}{overTravel.length > 3 ? ` and ${overTravel.length - 3} more` : ''}.</p>}
           {batch && <p className="status" role={batch.failure ? 'alert' : 'status'}>
-            Last batch at {batchFieldLabel(batch.field)} {batchValueText(batch.field, batch.value)}: {batch.applied} applied, {batch.skipped} skipped (already at that value).{batch.failure ? ` ${batch.failure.message}` : ''}
+            Last batch at {batchFieldLabel(batch.field)} {batchValueText(batch.field, batch.value)}: {batch.applied} applied, {batch.skipped} skipped (already set).{batch.failure ? ` ${batch.failure.message}` : ''}
           </p>}
         </div>
       </section>

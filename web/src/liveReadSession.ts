@@ -43,9 +43,20 @@ export function isBoundLiveDevice(bound: object | null | undefined, event: Event
 }
 
 type Su68BatchPosition = { row: number; column: number };
+// `rtOn`: also turn rapid trigger on where it is off, in the same frame as the value. A key that
+// already holds the value with rapid trigger off then gets the flag alone.
 export type Su68BatchChange =
-  | { field: 'fixedPress' | 'rtHead' | 'rtPress' | 'rtRelease'; value: number }
+  | { field: 'fixedPress'; value: number }
+  | { field: 'rtHead' | 'rtPress' | 'rtRelease'; value: number; rtOn?: boolean }
   | { field: 'rtFlag'; value: 0 | 1 };
+
+// What a batch writes to one record: nothing (null) when the record already holds it.
+export function su68BatchPatch(change: Su68BatchChange, record: MagneticRecord): Partial<MagneticRecord> | null {
+  const patch: Partial<MagneticRecord> = {};
+  if (record[change.field] !== change.value) patch[change.field] = change.value;
+  if ('rtOn' in change && change.rtOn && record.rtFlag === 0) patch.rtFlag = 1;
+  return Object.keys(patch).length ? patch : null;
+}
 
 type BatchOutcome = Su68BatchPosition & { state: 'verified' | 'skipped' | 'stopped' | 'not-attempted' };
 
@@ -409,6 +420,7 @@ export async function applyOwnedSu68MagneticBatch(
   const seen = new Set<string>();
   const outcomes: BatchOutcome[] = [];
   const work: BatchOutcome[] = [];
+  const patches: Partial<MagneticRecord>[] = [];
   for (const { row, column } of positions) {
     const position = `${row},${column}`;
     if (seen.has(position)) throw new Error(`Duplicate matrix position ${position}.`);
@@ -417,9 +429,10 @@ export async function applyOwnedSu68MagneticBatch(
     const record = baseline.records.find(r => r.row === row && r.column === column);
     if (!record) throw new Error(`Matrix position ${position} is missing from the snapshot.`);
     if (record.rtFlag !== 0 && record.rtFlag !== 1) throw new Error(`Matrix position ${position} has an unsupported RT flag.`);
-    const outcome: BatchOutcome = { row, column, state: record[field] === value ? 'skipped' : 'not-attempted' };
+    const patch = su68BatchPatch(change, record);
+    const outcome: BatchOutcome = { row, column, state: patch ? 'not-attempted' : 'skipped' };
     outcomes.push(outcome);
-    if (outcome.state !== 'skipped') work.push(outcome);
+    if (patch) { work.push(outcome); patches.push(patch); }
   }
   const skipped = outcomes.length - work.length;
   if (work.length === 0) return { snapshot: baseline, applied: [], skipped };
@@ -430,7 +443,8 @@ export async function applyOwnedSu68MagneticBatch(
   let failure: unknown;
   try {
     // Each readback is the fresh preimage of the next write on the same handle.
-    const edits = work.map(({ row, column }) => ({ row, col: column, patch: { [magFieldOf[field]]: value } }));
+    const edits = work.map(({ row, column }, i) => ({ row, col: column,
+      patch: Object.fromEntries(Object.entries(patches[i]).map(([key, raw]) => [magFieldOf[key as keyof typeof magFieldOf], raw])) }));
     await withOwnedSu68Device(hid, deadline, device, (opened, session) =>
       runJ2w68MagBatchOnOpenHidDevice(opened, bank, edits, baseline.rawBank, { signal: session, trace }, results));
   } catch (error) {
