@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { importSpecifiers } from '../support/import-specifiers.mjs';
 
 // Continue in test mode renders DraftStudio (web/src/main.tsx), an illustrative
 // draft with no keyboard behind it. Nothing it can reach may talk to the SU68:
@@ -13,14 +14,6 @@ const entry = path.join(root, 'web', 'src', 'DraftStudio.tsx');
 const liveModules = [
   'DeviceStudio.tsx', 'hidIdentity.ts', 'liveCounterStrafe.ts', 'liveReadSession.ts', 'liveState.ts', 'useLiveRead.ts',
 ].map(name => path.join('web', 'src', name));
-
-// Static `import … from`, `export … from`, side-effect `import '…'` and dynamic
-// `import('…')`, with either quote style.
-const specifiers = text => [
-  ...text.matchAll(/(?:^|\n)\s*(?:import|export)\b[^'"`;]*?\bfrom\s*(['"])([^'"]+)\1/g),
-  ...text.matchAll(/(?:^|\n)\s*import\s*(['"])([^'"]+)\1/g),
-  ...text.matchAll(/\bimport\s*\(\s*(['"])([^'"]+)\1\s*\)/g),
-].map(match => match[2]);
 
 // Vite resolves extensionless specifiers to .ts/.tsx files or a folder index.
 const resolveLocal = (from, spec) => {
@@ -37,7 +30,7 @@ function reachable() {
     if (files.has(file)) continue;
     const text = readFileSync(file, 'utf8');
     files.set(file, text);
-    for (const spec of specifiers(text)) {
+    for (const spec of importSpecifiers(text)) {
       if (!spec.startsWith('.')) continue; // packages: react, react-dom
       const target = resolveLocal(file, spec);
       assert.ok(target, `${path.relative(root, file)} imports ${spec}, which does not resolve`);
