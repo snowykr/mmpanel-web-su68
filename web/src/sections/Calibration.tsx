@@ -48,8 +48,7 @@ export function Calibration({ busy, debug, scene, firmware, calibration, run, ch
           <div className="workbench-above board-head cal-legend">
             {running ? <span><i className="cal-dot press" aria-hidden="true" /> Lowest reading of each pressed key in this run</span>
               : <><span><i className="cal-dot rest" aria-hidden="true" /> Released (highest recorded)</span>
-                <span><i className="cal-dot press" aria-hidden="true" /> Fully pressed (lowest recorded)</span>
-                <span>Stored sensor readings per key; pressing a key lowers its reading.</span></>}
+                <span><i className="cal-dot press" aria-hidden="true" /> Fully pressed (lowest recorded)</span></>}
           </div>
           <Su68Board label="Calibration keys" className="matrix-grid board-calibration" renderKey={({ row, column, label }, style) => {
             const index = indexOf.get(`${row},${column}`) ?? -1;
