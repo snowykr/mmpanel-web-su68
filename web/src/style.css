@@ -430,4 +430,6 @@ progress { width: 100%; }
 .card-head > h3 + .info:has(+ .pill) { margin-right: 0; }
 /* A control with its Info icon: they wrap together. */
 .with-info { display: inline-flex; align-items: center; gap: .35rem; }
+/* .setting-line widens its text spans; the icon is not one of them. */
+.setting-line > .info { min-width: 0; }
 .unsaved-head { display: flex; align-items: center; gap: .4rem; }
