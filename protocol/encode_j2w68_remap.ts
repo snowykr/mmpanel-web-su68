@@ -1,4 +1,6 @@
 import { j2w68ProgrammingPageProfile } from './decode_j2w68.ts';
+import { readJ2w68CounterStrafe } from './j2w68_expect.ts';
+import { J2W68_KEY_MODE } from './j2w68_protocol.ts';
 
 // Read-only helpers for the legacy page probes in Studio (the "Read page 0x.."
 // buttons) and for the capture inspector. Writes are built by j2w68_frames.ts
@@ -17,7 +19,8 @@ const dksCommand = 0x04;
 // layer 3 to KEY_MODE DKS (4) or SNAP (5). The frames are PROG_CMD
 // WASD_DKS_SET_ON (0x09), WASD_DKS_SNAP_SET_OFF (0x0a) and SNAP_TAB_SET_ON (0x0b);
 // they also store bytes 4–5 into all_step (see encodeJ2w68CounterStrafe).
-// D, at full offset 2120, is omitted by the advertised projection.
+// The markers are read by readJ2w68CounterStrafe (j2w68_expect.ts); these are
+// their complete-page offsets. D, at 2120, is omitted by the advertised projection.
 const wasdModeOffsets = [1096, 1992, 2056, 2120] as const;
 const snapModeOffsets = [1992, 2120] as const;
 const modePageBytes = j2w68ProgrammingPageProfile.headerBytes + 75 * j2w68ProgrammingPageProfile.recordBytes;
@@ -25,28 +28,21 @@ const modePageBytes = j2w68ProgrammingPageProfile.headerBytes + 75 * j2w68Progra
 export const modeOffTable = 0x0a;
 export const wasdDksTable = 0x09;
 export const snapOnTable = 0x0b;
-const wasdDksValue = 0x04;
-const snapOnValue = 0x05;
 
 export type CounterStrakeMode = 'off' | 'wasdDks' | 'snap';
 
-const counterStrakeValues: Record<CounterStrakeMode, number> = { off: 0, wasdDks: wasdDksValue, snap: snapOnValue };
+const counterStrakeValues: Record<CounterStrakeMode, number> = { off: 0, wasdDks: J2W68_KEY_MODE.DKS, snap: J2W68_KEY_MODE.SNAP };
 
-function isCounterStrafePreimage(bytes: Uint8Array | null): bytes is Uint8Array {
-  if (bytes?.length !== modePageBytes) return false;
-  const [w, a, s, d] = wasdModeOffsets;
-  const side = bytes[w];
-  const middle = bytes[a];
-  return side === bytes[s] && middle === bytes[d] &&
-    ((side === 0 && (middle === 0 || middle === snapOnValue)) ||
-      (side === wasdDksValue && (middle === wasdDksValue || middle === snapOnValue)));
+// The measured marker states of a complete page 0x13, or null (wrong size or unmeasured).
+function counterStrafeMarkers(bytes: Uint8Array | null) {
+  return bytes?.length === modePageBytes ? readJ2w68CounterStrafe(bytes) : null;
 }
 
 // Capture inspection: did a mode frame change only its marker bytes?
 export function readModeWrite(before: Uint8Array, after: Uint8Array, mode: CounterStrakeMode) {
   const expected = counterStrakeValues[mode];
   const changed: number[] = [];
-  if (!isCounterStrafePreimage(before) || after.length !== modePageBytes) return { applied: false, changed, expected };
+  if (counterStrafeMarkers(before) === null || after.length !== modePageBytes) return { applied: false, changed, expected };
   const fields: readonly number[] = mode === 'snap' ? snapModeOffsets : wasdModeOffsets;
   let unrelatedChange = false;
   for (let i = 0; i < before.length; i++) {
@@ -60,11 +56,11 @@ export function readModeWrite(before: Uint8Array, after: Uint8Array, mode: Count
 
 const modePageSelector = 0x13;
 
+// The Debug page probe: A/D SNAP over WASD DKS ('mixed') reads as SNAP.
 export function readCounterStrakeMode(selector: number, body: Uint8Array | null): CounterStrakeMode | 'unknown' | null {
   if (selector !== modePageSelector || body?.length !== modePageBytes) return null;
-  if (!isCounterStrafePreimage(body)) return 'unknown';
-  const value = body[snapModeOffsets[0]];
-  return value === snapOnValue ? 'snap' : value === wasdDksValue ? 'wasdDks' : 'off';
+  const markers = counterStrafeMarkers(body);
+  return markers === null ? 'unknown' : markers === 'mixed' ? 'snap' : markers;
 }
 
 // Projection offsets of the target pair of records (0, 5) and (0, 6).
