@@ -50,11 +50,14 @@ export async function verifySaveAll(page, url) {
 // autoUnknown: a direct edit that was sent and not confirmed lists its bank as "outcome unknown";
 //              after Read keyboard and a later edit of that bank auto-save sends no save, and the
 //              Save button does.
+// autoEq:      an EQ send that changes nothing readable ("sent, but not confirmed") is listed as
+//              "outcome unknown" too: a later confirmed write of that table is not auto-saved, and
+//              the Save button saves. (An EQ send that changes the preset is verified and saved.)
 // autoBlocked: a table that cannot be saved (a layer that is not active) is left alone with its
 //              reason: no save frame for it and no layer selection.
 export async function verifyAutoSave(page, url) {
   return { auto: await run(page, url, 'auto'), autoFail: await run(page, url, 'autoFail'), autoBlocked: await run(page, url, 'autoBlocked'),
-    autoUnknown: await run(page, url, 'autoUnknown') };
+    autoUnknown: await run(page, url, 'autoUnknown'), autoEq: await run(page, url, 'autoEq') };
 }
 
 const mcPage = '030000ff00ff70170000000000001027000000000000b80b000000000000c409000000000000d4300000000000008813000000ff00ff0000000000ff00ffe803000000ff00ff8813000000ff00ff8813000000ff00ffc409000000ff00ff9411000000ff00ffb0040000';
@@ -451,6 +454,28 @@ async function run(page, url, scenario) {
           await poll('saved by the button', () => frames('08c9') === 1 && count().includes('All saved'));
           return { ...shared(), alert, listed, afterEdit };
         }
+        if (scenario === 'autoEq') {
+          await nav('Lighting');
+          (await poll('EQ preset', () => document.querySelector('[aria-label="Backlight preset"] button[aria-label^="EQ"]:not([disabled])'))).click();
+          // The first send changes the preset, which the readback confirms: saved like any edit.
+          await click('Send EQ');
+          await poll('first send saved', () => frames('08f2') === 1 && count().includes('All saved'));
+          await idle();
+          // The same values again change nothing readable: sent, and nothing can confirm it.
+          await click('Send EQ');
+          const alert = await note('sent, but not confirmed');
+          await idle();
+          const listed = count();
+          // A confirmed write of the same table ends the alert; auto-save still leaves the table alone.
+          (await poll('Back Light', () => document.querySelector('[role="switch"][aria-label="Back Light"]:not([disabled])'))).click();
+          await poll('second entry', () => count().startsWith('2 unsaved'));
+          await idle();
+          await wait(4500);
+          const afterWrite = [frames('08f2'), count(), why()];
+          await click('Save');
+          await poll('saved by the button', () => frames('08f2') === 2 && count().includes('All saved'));
+          return { ...shared(), alert, listed, afterWrite };
+        }
         // autoBlocked: with auto-save off, leave an unsaved key on layer 2 and make layer 1 active again.
         toggle().click();
         await poll('switched off', () => toggle().getAttribute('aria-pressed') === 'false');
@@ -626,6 +651,11 @@ async function run(page, url, scenario) {
       assert.equal(result.listed, '1 unsaved ▾', 'the bank of the unconfirmed edit is listed');
       assert.deepEqual(result.afterEdit, [2, 0, '2 unsaved ▾', ['Not saved automatically (M1): press Save.']],
         'after the re-read and a later edit of the bank, auto-save still sends no save');
+    } else if (scenario === 'autoEq') {
+      assert.match(result.alert, /sent, but not confirmed/);
+      assert.equal(result.listed, '1 unsaved ▾');
+      assert.deepEqual(result.afterWrite, [1, '2 unsaved ▾', ['Not saved automatically (Device settings & lighting): press Save.']],
+        'an EQ send leaves its table to the Save button, also after a confirmed write of that table');
     } else if (scenario === 'autoBlocked') {
       assert.deepEqual(result.sent, ['08f2'], 'only the settings save; no Layer 2 save and no layer selection');
       assert.match(result.count, /^1 unsaved/);

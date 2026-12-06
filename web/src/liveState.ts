@@ -375,7 +375,10 @@ export function afterWrite(
     };
   }
   let next = result.after ? adoptScene(state, result.after) : state;
-  if (result.persistence !== 'self-saved') next = recordUnsaved(next, unsavedFamilyOf(request), label, result.before);
+  // Sent, and nothing readable can confirm it (EQ): listed as "outcome unknown" like an unconfirmed
+  // write, so auto-save leaves the table to the Save button.
+  if (result.outcome === 'sent-unverifiable') next = recordUnknown(next, unsavedFamilyOf(request), label, result.before);
+  else if (result.persistence !== 'self-saved') next = recordUnsaved(next, unsavedFamilyOf(request), label, result.before);
   const ramNote = ramOnlyNoteFor(unsavedFamilyOf(request));
   if (request.kind === 'key-macro' && result.outcome === 'applied-steps-unverified') {
     next = setMacroSteps(next, request.layer, request.row, request.col, request.steps, result.before);

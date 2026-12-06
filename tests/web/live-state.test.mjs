@@ -101,7 +101,8 @@ test('outcome wording: unverifiable EQ is never "verified"; AirRate is self-savi
   const eq = afterWrite(emptyLiveState, { kind: 'mb-eq' }, { ...base, outcome: 'sent-unverifiable', persistence: 'ram', after: null }, 'EQ', ['mb']);
   assert.doesNotMatch(full(eq.note), /verified/);
   assert.match(full(eq.note), /no readable field can confirm it.*cannot be read back or restored/);
-  assert.deepEqual(eq.state.unsaved.map(e => e.family), ['driver']);
+  // Sent and unconfirmable: listed as "outcome unknown", which auto-save leaves to the Save button.
+  assert.deepEqual(eq.state.unsaved, [{ family: 'driver', changes: ['EQ: outcome unknown (not confirmed)'] }]);
   const g24 = afterWrite(emptyLiveState, { kind: 'g24', speed: 4 }, { ...base, outcome: 'applied', persistence: 'self-saved', after: null }, 'AirRate 4', ['g24']);
   assert.match(full(g24.note), /self-saving/);
   assert.deepEqual(g24.state.unsaved, []);
