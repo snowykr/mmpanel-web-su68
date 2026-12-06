@@ -247,8 +247,11 @@ function SingleKey({ status, debug, snapshot, restorePosition, onApply, onRestor
             </select>
           </label>}
           <div className="card-actions">
-            <button className="quiet" type="button" disabled={reading || !canRestore} onClick={onRestore}>Restore previous</button>
+            <button className="quiet" type="button" disabled={reading || !canRestore} onClick={onRestore}
+              title={restorePosition ? `Writes ${su68Labels[restorePosition.row]?.[restorePosition.column] ?? 'the last edited key'}${debug ? ` (row ${restorePosition.row}, column ${restorePosition.column})` : ''}` : undefined}>Restore previous</button>
             {onResetMagnetic && <button className="quiet" type="button" disabled={resetBlocked}
+              title={!record ? undefined : isResetDefault ? 'This key already holds the firmware default'
+                : reserved !== undefined && reserved !== 0 ? 'Not available for this key' : undefined}
               onClick={() => { if (record) onResetMagnetic(record.row, record.column); }}>{magResetLabel}</button>}
           </div>
         </div>
@@ -274,11 +277,7 @@ function SingleKey({ status, debug, snapshot, restorePosition, onApply, onRestor
               {field('rtHead')}
             </div>
           </div>
-          <Hint>Written when you release the slider, press Enter or leave the field. RT head and RT press share {travelMm(RT_TRAVEL_RAW)} mm, as in MMPanel: raising one lowers the other.</Hint>
-          {restorePosition && <Hint>Restore previous writes {su68Labels[restorePosition.row]?.[restorePosition.column] ?? 'the last edited key'}{debug ? ` (row ${restorePosition.row}, column ${restorePosition.column})` : ''}.</Hint>}
-          {onResetMagnetic && record && (isResetDefault ? <Hint>This key already holds the firmware default.</Hint>
-            : reserved !== undefined && reserved !== 0 ? <Hint>Reset is not available for this key.</Hint>
-              : debug ? <Hint>Reset sets RT on, head 50, press 30, release 30, actuation 180, release 30, deadzone 0 (raw).</Hint> : null)}
+          {onResetMagnetic && record && !isResetDefault && !(reserved !== undefined && reserved !== 0) && (debug ? <Hint>Reset sets RT on, head 50, press 30, release 30, actuation 180, release 30, deadzone 0 (raw).</Hint> : null)}
         </div>
       </section>
     </Workbench>
@@ -418,8 +417,7 @@ function MultiKey({ status, debug, snapshot, batch, onApplyMagneticBatch }: Pick
             <span className="hint">{selected.length} selected · {changed} will change</span>
           </div>
           {overTravel.length > 0 && isRtPair(field) && <p className="status" role="status">
-            {fieldLabel} {batchValueText(field, value)} and the {magneticFieldNames[rtPairOther(field)]} of {overTravel.map(position => position.label).join(', ')} would
-            exceed {travelMm(RT_TRAVEL_RAW)} mm together. Nothing is sent: change {overTravel.length === 1 ? 'that key' : 'those keys'} one by one, or deselect {overTravel.length === 1 ? 'it' : 'them'}.</p>}
+            Not sent: over {travelMm(RT_TRAVEL_RAW)} mm with the {magneticFieldNames[rtPairOther(field)]} of {overTravel.map(position => position.label).join(', ')}.</p>}
           {batch && <p className="status" role={batch.failure ? 'alert' : 'status'}>
             Last batch at {batchFieldLabel(batch.field)} {batchValueText(batch.field, batch.value)}: {batch.applied} applied, {batch.skipped} skipped (already at that value).{batch.failure ? ` ${batch.failure.message}` : ''}
           </p>}
