@@ -1,29 +1,20 @@
 # Deployment
 
-SU68 Studio is a static site. The visitor's browser talks to the keyboard over WebHID, and WebHID needs HTTPS, which Vercel provides. Only `main` (production) and `develop` (preview) are deployed. The CI workflow does it, after Check and Test pass on a push to one of those branches.
+SU68 Studio is a static site. The visitor's browser talks to the keyboard over WebHID, and WebHID needs HTTPS, which Vercel provides. Vercel's Git integration deploys `main` as production and `develop` as a preview.
 
-## Why CI deploys, not Vercel's Git integration
+## Branch rule
 
-A branch could change its own `vercel.json`. With Vercel's Git integration connected, a feature branch could therefore switch its own preview deployment back on. So the integration stays disconnected. `vercel.json` also sets `git.deploymentEnabled` to `false`, but that is only a default: if the integration were ever connected, a branch could change it like any other file. Deployment runs in the `deploy` job of `.github/workflows/ci.yml`:
+`vercel.json` sets `git.deploymentEnabled` to `{"**": false, "main": true, "develop": true}`, so pushes to feature branches and their pull requests are not deployed. The rule lives in the repository, so a branch that edits its own `vercel.json` can turn its deployment back on. It keeps routine feature pushes from deploying; it is not an access control.
 
-- **Trigger.** It runs only for `push` events, which happen only on `develop` and `main`, and only after `check` and `test` succeed.
-- **Credentials.** The Vercel credentials are secrets of two GitHub environments:
-  - `production`, whose deployment branch policy admits only `main`;
-  - `preview`, whose policy admits only `develop`.
+Vercel deploys a push to `main` or `develop` as soon as it arrives, whether or not CI passes. Branch rulesets on `develop` and `main` that require a pull request with passing Check and Test (not yet configured) are what keep an untested commit off those branches.
 
-  Under GitHub's documented deployment branch policies, a job from any other ref, including a pull request that edits the workflow, cannot read those secrets. This repository has not tested that claim itself.
-- **Steps.** The job runs `vercel pull`, `vercel build` and `vercel deploy --prebuilt`, with `--prod` on `main`. Only `pull` and `deploy` get the token; the install (`npm ci --ignore-scripts`) and the build run without it.
-- **CLI pin.** The CLI is pinned to one version (`vercel@68.6.0`) but not to an integrity hash, unlike the SHA-pinned actions.
-- **Before setup.** The job runs only when the repository variable `VERCEL_DEPLOY` is `true`. Until then it is skipped, so no deployment is recorded.
+## Build settings
+
+`vercel.json` sets the framework (Vite), the install command (`npm ci --ignore-scripts`), the build (`npm run build`) and the output directory (`web/dist`). Node 22 comes from `engines.node` in `package.json`. It also sends `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options` and a `Permissions-Policy` that allows WebHID only on the site itself.
 
 ## One-time setup
 
-1. **Create the Vercel project without connecting Git.** For example, run `npx vercel@68.6.0 link` in a checkout and create a new project. Its build settings come from `vercel.json`: `npm ci`, `npm run build`, output `web/dist`, Node 22 from `engines.node`. If the dashboard offers to connect the GitHub repository, decline.
-2. **Note the IDs.** Read the organization and project IDs from `.vercel/project.json`, which `vercel link` writes and Git ignores.
-3. **Create a Vercel access token.**
-4. **Check the GitHub environments.** In GitHub, Settings → Environments, `production` should admit only the `main` branch and `preview` only `develop`.
-5. **Add the secrets.** In each environment, add `VERCEL_TOKEN`, `VERCEL_ORG_ID` and `VERCEL_PROJECT_ID`.
-6. **Turn deployment on.** Set the repository variable `VERCEL_DEPLOY` to `true`.
-7. **Optional: a fixed preview address.** Set the repository variable `VERCEL_PREVIEW_ALIAS` (for example `su68-driver-develop.vercel.app`) to alias each `develop` deployment to one stable address.
-
-The next push to `develop` or `main` deploys. The run's environment link shows the URL.
+1. In the Vercel dashboard, **Add New → Project** and import this GitHub repository. Keep the detected settings; `vercel.json` overrides them.
+2. Under **Settings → Git**, keep `main` as the production branch.
+3. Deploy. `main` is served at the project's production domain; each `develop` push gets a preview URL, shown on its deployment page. A stable address for `develop` can be assigned as a domain of the project (not yet tried).
+4. Check the branch rule once: push a feature branch and confirm that Vercel creates no deployment for it, and that a push to `develop` does. The `"**": false` precedence, including branch names with a slash, has not been observed yet.

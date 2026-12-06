@@ -2,7 +2,7 @@ name: CI
 
 # A feature branch commit is tested once, by its pull request run; a
 # develop -> main promotion PR tests the develop commit again. Pushes run only
-# for the integration branches, where they test the merged result and deploy.
+# for the integration branches, where they test the merged result.
 # Edits are not a trigger: an `edited` run would leave skipped or cancelled
 # Check/Test results on the head that gate reviews read. After changing a pull
 # request's base branch, close and reopen it (or push) so CI tests the new merge
@@ -86,65 +86,3 @@ jobs:
           cache: npm
       - run: npm ci --ignore-scripts
       - run: npm test
-
-  # Deploys only from pushes to main (production) and develop (preview), after
-  # the checks pass. The Vercel credentials are secrets of the GitHub
-  # environments "production" and "preview", whose deployment branch policies
-  # admit only main and develop respectively, so no other branch, pull request
-  # or edited workflow can read them. Vercel's own Git integration stays
-  # disconnected (see docs/DEPLOYMENT.md).
-  deploy:
-    name: Deploy
-    # Runs once the repository variable VERCEL_DEPLOY is "true" (set after the
-    # one-time setup in docs/DEPLOYMENT.md); until then it is skipped.
-    if: github.event_name == 'push' && vars.VERCEL_DEPLOY == 'true'
-    needs: [check, test]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    environment:
-      name: ${{ github.ref_name == 'main' && 'production' || 'preview' }}
-      url: ${{ steps.deploy.outputs.url }}
-    env:
-      VERCEL_CLI: vercel@68.6.0
-      VERCEL_ENV: ${{ github.ref_name == 'main' && 'production' || 'preview' }}
-      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
-      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ env.CI_SOURCE_SHA }}
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-          cache: npm
-      # The token is given only to the two steps that talk to Vercel; the
-      # install and build run without it.
-      - name: Pull the Vercel project settings
-        env:
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-        run: |
-          if [ -z "$VERCEL_TOKEN" ] || [ -z "$VERCEL_ORG_ID" ] || [ -z "$VERCEL_PROJECT_ID" ]; then
-            echo "VERCEL_DEPLOY is true but the $VERCEL_ENV environment lacks VERCEL_TOKEN, VERCEL_ORG_ID or VERCEL_PROJECT_ID"
-            exit 1
-          fi
-          npx --yes "$VERCEL_CLI" pull --yes --environment="$VERCEL_ENV" --token="$VERCEL_TOKEN"
-      - name: Build
-        run: |
-          prod=()
-          if [ "$VERCEL_ENV" = production ]; then prod=(--prod); fi
-          npx --yes "$VERCEL_CLI" build "${prod[@]}"
-      - name: Deploy
-        id: deploy
-        env:
-          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-          PREVIEW_ALIAS: ${{ vars.VERCEL_PREVIEW_ALIAS }}
-        run: |
-          prod=()
-          if [ "$VERCEL_ENV" = production ]; then prod=(--prod); fi
-          url="$(npx --yes "$VERCEL_CLI" deploy --prebuilt "${prod[@]}" --token="$VERCEL_TOKEN")"
-          if [ "$VERCEL_ENV" = preview ] && [ -n "$PREVIEW_ALIAS" ]; then
-            npx --yes "$VERCEL_CLI" alias set "$url" "$PREVIEW_ALIAS" --token="$VERCEL_TOKEN"
-            url="https://$PREVIEW_ALIAS"
-          fi
-          echo "url=$url" >> "$GITHUB_OUTPUT"
