@@ -41,6 +41,8 @@ const sliders: Record<TravelKey, { min: number; max: number }> = {
   rtHead: { min: 0, max: RT_HEAD_RAW_MAX },
 };
 const isRtPair = (key: MagneticField): key is RtPairField => key === 'rtHead' || key === 'rtPress';
+type RtField = RtPairField | 'rtRelease';
+const isRtField = (key: MagneticField): key is RtField => isRtPair(key) || key === 'rtRelease';
 const labelOf = (key: MagneticField) => rawFields.find(entry => entry.key === key)!.label;
 type MatrixPosition = { row: number; column: number };
 type Snapshot = BankSnapshot;
@@ -211,17 +213,20 @@ function SingleKey({ status, debug, snapshot, restorePosition, onApply, onRestor
   const resetBlocked = editDisabled || !record || reserved !== 0 || isResetDefault;
   const [row, column] = selected.split(':').map(Number);
   const keyName = su68Labels[row]?.[column] ?? 'Key';
-  // RT head and RT press share the travel, as in the stock RT view: setting one pulls the other
-  // back when together they would exceed 3.400 mm. Debug mode writes exactly what is entered.
-  const [preview, setPreview] = useState<{ key: RtPairField; raw: number } | null>(null);
+  // As in the stock RT view: RT head and RT press share the travel (setting one pulls the other
+  // back when together they would exceed 3.400 mm), and changing an RT value turns rapid trigger
+  // on. Debug mode writes exactly what is entered.
+  const [preview, setPreview] = useState<{ key: RtField; raw: number } | null>(null);
   const changeOf = (key: MagneticField, raw: number): Partial<KeyPatch> => {
-    const other = isRtPair(key) && !debug && record ? rtPairGivesWay(key, raw, record[rtPairOther(key)]) : null;
-    return other === null || !isRtPair(key) ? { [key]: raw } : { [key]: raw, [rtPairOther(key)]: other };
+    if (debug || !record || !isRtField(key)) return { [key]: raw };
+    const other = isRtPair(key) ? rtPairGivesWay(key, raw, record[rtPairOther(key)]) : null;
+    return { [key]: raw, ...(isRtPair(key) && other !== null ? { [rtPairOther(key)]: other } : {}), ...(record.rtFlag === 0 ? { rtFlag: 1 } : {}) };
   };
-  const previewed = preview && record && !reading ? changeOf(preview.key, preview.raw) : {};
+  const previewed = preview && record && !reading && preview.raw !== record[preview.key] ? changeOf(preview.key, preview.raw) : {};
   const value = (key: MagneticField) => pending[key] ?? (preview?.key === key ? undefined : previewed[key]) ?? record?.[key];
-  // Every change is one verified write of the whole record with that field changed (and, for RT
-  // head or RT press, the other one when it has to give way).
+  // Every change is one verified write of the whole record with that field changed (and, for an
+  // RT value, the rapid trigger flag when it was off and the other of head and press when it has
+  // to give way).
   const commit = (key: MagneticField, raw: number) => {
     if (fieldsDisabled || !record || !Number.isInteger(raw) || raw < 0 || raw > TRAVEL_RAW_MAX || raw === record[key]) return;
     const { row: recordRow, column: recordColumn, ...fields } = record;
@@ -231,7 +236,7 @@ function SingleKey({ status, debug, snapshot, restorePosition, onApply, onRestor
   };
   const field = (key: TravelKey) => <TravelField key={key} label={labelOf(key)} raw={value(key)} slider={sliders[key]}
     disabled={fieldsDisabled} debug={debug} onCommit={raw => commit(key, raw)} zeroLabel={key === 'rtHead' ? 'Off' : undefined}
-    onPreview={isRtPair(key) ? raw => setPreview(current => raw === null ? (current?.key === key ? null : current) : { key, raw }) : undefined} />;
+    onPreview={isRtField(key) ? raw => setPreview(current => raw === null ? (current?.key === key ? null : current) : { key, raw }) : undefined} />;
   const rtOn = value('rtFlag') === 1;
 
   return (

@@ -36,7 +36,7 @@ export const magneticValueText = (field: MagneticFieldKey, value: number) =>
     : field === 'rtHead' && value === 0 ? 'off' : `${travelMm(value)} mm`;
 
 // The limits of stock MMPanel's RT view on this keyboard, seen on the operator's
-// screen on 2026-12-06 (docs/MMPanel_STATIC_ANALYSIS.md): Trig (RT press) and
+// screen on 2026-12-06 with MMPanel 5.4.1.0 (docs/MMPanel_STATIC_ANALYSIS.md): Trig (RT press) and
 // Release end at 3.400 mm, Head at 1.500 mm, Head 0 reads "OFF" ("full RT
 // mode"), and Head + Trig never exceed 3.400 mm: moving one pulls the other
 // back. Whether the firmware needs that sum is not measured; it is the stock

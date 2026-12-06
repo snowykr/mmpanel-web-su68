@@ -128,14 +128,29 @@ export async function verifyLiveKeyEditor(page) {
       const pairOf = patch => [patch.rtHead, patch.rtPress, patch.rtRelease];
       await render(matrix(180), { debug: false });
       const ranges = ['RT press', 'RT release', 'RT head'].map(label => host.querySelector(`input[type="range"][aria-label="${label}"]`).max);
+      // Changing an RT value turns rapid trigger on, as stock's RT view does when it saves: the
+      // switch shows it while typing and the flag goes in the same record. Typing the stored value
+      // previews nothing.
+      const rtSwitch = () => host.querySelector('button[role="switch"]').getAttribute('aria-checked');
+      const switchBefore = rtSwitch();
+      await typeIn('RT press', '0.15');
+      const switchSame = rtSwitch();
       await typeIn('RT press', '3.4');
       const pressPreview = [rt('RT head').value, host.querySelector('.travel-zero')?.textContent ?? ''];
+      const switchPreview = rtSwitch();
       await leaveOf('RT press');
       const pressToTop = pairOf(patches.at(-1));
+      const rtAuto = [switchBefore, switchSame, switchPreview, patches.at(-1).rtFlag];
       // Release is independent, and a head that still fits moves nothing else.
       await typeIn('RT release', '3.4');
       await leaveOf('RT release');
       const releaseToTop = pairOf(patches.at(-1));
+      rtAuto.push(patches.at(-1).rtFlag);
+      // An actuation edit leaves the flag alone.
+      const actuation = host.querySelector('input[type="number"][aria-label="Actuation point (mm)"]');
+      await act(() => { setValue(actuation, '1'); actuation.dispatchEvent(new Event('input', { bubbles: true })); });
+      await act(() => { actuation.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); });
+      rtAuto.push(patches.at(-1).fixedPress, patches.at(-1).rtFlag);
       await typeIn('RT head', '1.5');
       await leaveOf('RT head');
       const headFits = pairOf(patches.at(-1));
@@ -157,6 +172,7 @@ export async function verifyLiveKeyEditor(page) {
       await typeIn('RT head', '1.5');
       await leaveOf('RT head');
       const debugPair = pairOf(patches.at(-1));
+      rtAuto.push(patches.at(-1).rtFlag);
       // A stored pair beyond the limit is shown exactly, and showing it writes nothing.
       const over = matrix(180);
       over.records[0] = { ...over.records[0], rtHead: 300, rtPress: 680 };
@@ -225,7 +241,7 @@ export async function verifyLiveKeyEditor(page) {
       const reconciliation = [...readbackRows()].map(row => [...row.cells].slice(1).map(cell => cell.textContent));
       const collateral = host.textContent.includes('2 changed byte(s) outside the selected records.');
       return { initial, typing, escaped, committed, refusedTexts, writing, written, dragging, released, grid, offGrid, lastApplied, boardValue,
-        droppedOnDisable, debugBeyond, storedBeyond, refusedOutside, insideRange, ranges, pressPreview, pressToTop, releaseToTop, headFits, headOff,
+        droppedOnDisable, debugBeyond, storedBeyond, refusedOutside, insideRange, ranges, pressPreview, rtAuto, pressToTop, releaseToTop, headFits, headOff,
         headPreview, headSmall, headToTop, debugPair, storedOver, highPreview, highWritten, batchMany, batchRefused, batchAllowed, batchSent, batchHeadOff, applied: applied.slice(0, 4), unresolved, reconciliation, collateral, width: innerWidth, height: innerHeight };
     } finally {
       await act(() => root.unmount());
@@ -242,6 +258,8 @@ export async function verifyLiveKeyEditor(page) {
     lastApplied: [2, 1, 185, 1, 50], boardValue: '0.925',
     droppedOnDisable: ['0.925', 4], debugBeyond: [2, 1, 1000, 0, 50],
     storedBeyond: ['6.000', '2', '400'], refusedOutside: 0, insideRange: [2, 1, 400, 0, 50],
+    // Off, still off for the stored value, previewed on, written on (press, release); actuation 1.000 keeps off; debug keeps off.
+    rtAuto: ['false', 'false', 'true', 1, 1, 200, 0, 0],
     ranges: ['680', '680', '300'], pressPreview: ['0.000', 'Off'], pressToTop: [0, 680, 30], releaseToTop: [50, 30, 680], headFits: [300, 30, 30],
     headOff: 'Off', headPreview: '3.350', headSmall: [10, 670, 30], headToTop: [300, 380, 30], debugPair: [300, 680, 30],
     storedOver: ['1.500', '3.400', 0],
