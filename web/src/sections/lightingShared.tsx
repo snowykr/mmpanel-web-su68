@@ -16,13 +16,13 @@ export const lightLabels: Record<J2w68LightCfgField, string> = {
 };
 
 // A zone switch: one LIGHT_CFG write of the other value.
-export function LightSwitch({ field, busy, light, onWrite, hint }: Pick<WriteProps, 'busy' | 'onWrite'> & {
-  field: J2w68LightCfgField; light: Uint8Array | undefined; hint?: string;
+export function LightSwitch({ field, busy, light, onWrite, info }: Pick<WriteProps, 'busy' | 'onWrite'> & {
+  field: J2w68LightCfgField; light: Uint8Array | undefined; info?: string;
 }) {
   if (!light) return null;
   const label = lightLabels[field];
   const on = light[J2W68_LIGHT_CFG_FIELDS.indexOf(field)] !== 0;
-  return <Toggle label={label} on={on} disabled={busy} hint={hint}
+  return <Toggle label={label} on={on} disabled={busy} info={info}
     onClick={() => onWrite({ kind: 'light', field, value: on ? 0 : 1 }, `${label} ${on ? 'off' : 'on'}`)} />;
 }
 

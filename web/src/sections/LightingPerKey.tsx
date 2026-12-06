@@ -5,9 +5,9 @@ import type { J2w68WriteRequest } from '../liveReadSession';
 import {
   J2W68_ME_MODE, J2W68_MT_MODE, decodeJ2w68MixEnterHeader, decodeJ2w68MixEnterRecord, decodeJ2w68MixTopRecord,
 } from '../../../protocol/j2w68_protocol';
-import { ColourInput, Hint, NumberField, SelectField, TabPanel, Tabs, Workbench, hex, rgbHex, valid } from '../ui';
+import { ColourInput, Info, NumberField, SelectField, TabPanel, Tabs, Workbench, hex, rgbHex, valid } from '../ui';
 import type { WriteProps } from './types';
-import { LightNumber, LightSwitch } from './lightingShared';
+import { LightNumber, LightSwitch, lightLabels } from './lightingShared';
 
 // Per-key lighting: MixTop (page 0x07, the resting per-key colours shown with
 // Single Light) and MixEnter (page 0x08, the press effects shown with Enter Light).
@@ -144,7 +144,7 @@ export function PerKeyColours(props: WriteProps & { state: PerKeyState }) {
     <>
       <section className="card" aria-label="Single Light">
         <div className="card-body row-wrap zone-row">
-          {light ? <LightSwitch field="topActived" busy={busy} light={light} onWrite={onWrite} hint="Shows the per-key colours." />
+          {light ? <LightSwitch field="topActived" busy={busy} light={light} onWrite={onWrite} />
             : <p className="hint" role="status">Read the per-key lighting to show its switch.</p>}
           {light && <LightNumber field="mtBreathSpeed" busy={busy} light={light} onWrite={onWrite} />}
           {light && <LightNumber field="mtGradientSpeed" busy={busy} light={light} onWrite={onWrite} />}
@@ -170,12 +170,14 @@ export function PerKeyColours(props: WriteProps & { state: PerKeyState }) {
           {!several ? <>
             <div className="button-row">
               <button className="primary" type="button" disabled={busy || !topMeasured || !argbValid} onClick={() => single('mt-static')}>Set static colour</button>
-              <button className="primary" type="button" disabled={busy || !topMeasured || !breathValid} onClick={() => single('mt-breath')}>Set breathing colour</button>
+              <span className="with-info">
+                <button className="primary" type="button" disabled={busy || !topMeasured || !breathValid} onClick={() => single('mt-breath')}>Set breathing colour</button>
+                {top?.active === 0 && <Info>Breathing keeps the key off; set a static colour to turn it on.</Info>}
+              </span>
               <button className="quiet" type="button" disabled={busy || !topMeasured} onClick={() => single('mt-gradient')}>Set gradient</button>
               <button className="quiet" type="button" disabled={busy || !topMeasured} onClick={() => single('mt-off')}>Turn off</button>
               <button className="quiet" type="button" disabled={busy || !topMeasured} onClick={() => single('mt-reset')}>Reset key</button>
             </div>
-            {top?.active === 0 && <Hint>Breathing keeps the key off; set a static colour to turn it on.</Hint>}
             {debug && <div className="button-row">
               <button className="quiet" type="button" disabled={busy || !topMeasured} onClick={() => single('mt-mode0')}>Set MixTop mode 0 (turns the key on)</button>
               <button className="quiet" type="button" disabled={busy || !topMeasured} onClick={() => single('mt-mode4')}>Set MixTop mode 4 (keeps on/off)</button>
@@ -218,7 +220,7 @@ export function PressEffects(props: WriteProps & { state: PerKeyState }) {
     <>
       <section className="card" aria-label="Enter Light">
         <div className="card-body row-wrap zone-row">
-          {light ? <LightSwitch field="enterActived" busy={busy} light={light} onWrite={onWrite} hint="Enables the press effects on every key." />
+          {light ? <LightSwitch field="enterActived" busy={busy} light={light} onWrite={onWrite} />
             : <p className="hint" role="status">Read the per-key lighting to show its switch.</p>}
           {light && <LightSwitch field="enterUnify" busy={busy} light={light} onWrite={onWrite} />}
           {light && <LightNumber field="meArgbSpeed" busy={busy} light={light} onWrite={onWrite} />}
@@ -260,10 +262,11 @@ export function PressEffects(props: WriteProps & { state: PerKeyState }) {
       </Workbench>
       <section className="card" aria-label="All keys effect">
         <div className="card-head"><h3>All keys effect</h3>
+          <Info>Used for every key when "{lightLabels.enterUnify}" is on.</Info>
           {header && <span className="pill" role="status">{meModeText(header.unifyMode)}{header.unifyCustomRgb ? `, ${rgbHex(header.unifyR, header.unifyG, header.unifyB)}` : ', rainbow'}</span>}</div>
         <div className="card-body">
-          <p className="hint" role="status">{!me ? 'Read the per-key lighting to show the all-keys effect.'
-            : `Used for every key when "${'Same press effect on all keys'}" is on${debug ? `. Header (page 0x08 bytes 6–10): mode ${header!.unifyMode}, custom ${header!.unifyCustomRgb}, R,G,B ${bytesText(header!.unifyR, header!.unifyG, header!.unifyB)}` : ''}.`}</p>
+          {(!me || debug) && <p className="hint" role="status">{!me ? 'Read the per-key lighting to show the all-keys effect.'
+            : `Used for every key when "${'Same press effect on all keys'}" is on. Header (page 0x08 bytes 6–10): mode ${header!.unifyMode}, custom ${header!.unifyCustomRgb}, R,G,B ${bytesText(header!.unifyR, header!.unifyG, header!.unifyB)}.`}</p>}
           <div className="field-grid">
             <SelectField label="All keys effect" value={unify.mode} options={meModes.filter(([mode]) => mode <= J2W68_ME_MODE.RIPPLE)} onChange={mode => setUnify({ ...unify, mode })} />
             <label className="check"><input type="checkbox" checked={unify.custom === 1} onChange={event => setUnify({ ...unify, custom: event.currentTarget.checked ? 1 : 0 })} /> Use this colour (off: rainbow)</label>
@@ -272,9 +275,11 @@ export function PressEffects(props: WriteProps & { state: PerKeyState }) {
           <div className="button-row">
             <button className="primary" type="button" disabled={busy || !me || !colourValid(unify, ['r', 'g', 'b'])}
               onClick={() => onWrite({ kind: 'me-unify', ...unify }, 'All keys press effect')}>Set all keys effect</button>
-            <button className="quiet" type="button" disabled={busy || !me || header?.unifyCustomRgb !== 0}
-              onClick={() => onWrite({ kind: 'me-unify-reset' }, 'All keys press effect reset')}>Reset all keys effect</button>
-            {me && header?.unifyCustomRgb !== 0 && <Hint>Reset needs the rainbow setting.</Hint>}
+            <span className="with-info">
+              <button className="quiet" type="button" disabled={busy || !me || header?.unifyCustomRgb !== 0}
+                onClick={() => onWrite({ kind: 'me-unify-reset' }, 'All keys press effect reset')}>Reset all keys effect</button>
+              {me && header?.unifyCustomRgb !== 0 && <Info>Reset needs the rainbow setting.</Info>}
+            </span>
           </div>
         </div>
       </section>

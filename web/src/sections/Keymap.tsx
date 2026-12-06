@@ -1,6 +1,6 @@
 import { useId, useState } from 'react';
 import { readJ2w68CounterStrafe } from '../../../protocol/j2w68_expect';
-import { Hint, RefreshButton, TabPanel, Tabs } from '../ui';
+import { Info, RefreshButton, TabPanel, Tabs } from '../ui';
 import { activeLayerOf, keyEditsRefused, layerByte, macLayerReason, programmingKeys, type WriteProps } from './types';
 import { matrixIndexOf } from './keymapShared';
 import { KeymapAssign } from './KeymapAssign';
@@ -63,13 +63,12 @@ export function Keymap(props: WriteProps & { macroDraft: MacroDraft; setMacroDra
       {perLayer && shownLayer === 'mac'
         ? <p className="hint" role="status">Mac layer can't be read yet. It swaps Win and Alt.</p>
         : perLayer && typeof shownLayer === 'number' && shownLayer !== active
-          ? <p className="hint" role="status">Layer {shownLayer + 1} is not active. Studio edits the active layer; use layer {shownLayer + 1} to edit it.</p>
+          ? <p className="hint" role="status">Layer {shownLayer + 1} is not active.</p>
           : perLayer && <>
             {tab === 'assign' && <KeymapAssign {...props} page={page} position={position} setPosition={setPosition} onOpenMacros={() => setTab('macros')} boardControls={layoutToggle} />}
             {tab === 'macros' && <KeymapMacros {...props} page={page} position={position} setPosition={setPosition} draft={props.macroDraft} setDraft={props.setMacroDraft} boardControls={layoutToggle} />}
           </>}
       </TabPanel>
-      {perLayer && !dev && <Hint>Read the keyboard to see the layers.</Hint>}
       {tab === 'combos' && <KeymapCombos {...props} />}
       {tab === 'strafe' && <CounterStrafe {...props} />}
       </TabPanel>
@@ -87,17 +86,19 @@ function CounterStrafe({ busy, scene, onWriteCounterStrafe }: WriteProps) {
   const strafeBlocked = busy || !dev || !layer3 || strafe === null || refused;
   return (
     <section className="card inspector" aria-label="Counter-strafe">
-      <div className="card-head"><h3>Counter-strafe</h3></div>
+      <div className="card-head"><h3>Counter-strafe</h3>
+        <Info>SNAP: the last pressed of A and D wins. Counter-strafe lives on layer 3: Studio switches to it, and it is saved with layer 3.</Info>
+      </div>
       <div className="card-body">
-        <p className="hint" role="status">{refused ? macLayerReason : !layer3 || !dev ? 'Read the keyboard first.'
-          : strafe === null ? 'The current counter-strafe state is not recognised; no change is offered.'
-            : `Counter-strafe: ${strafeNames[strafe]}.`}</p>
+        {/* The pressed button shows the mode; a line only for what the buttons cannot show. */}
+        {refused ? <p className="hint" role="status">{macLayerReason}</p>
+          : layer3 && dev && strafe === null ? <p className="hint" role="status">The current counter-strafe state is not recognised; no change is offered.</p>
+            : layer3 && dev && strafe === 'mixed' && <p className="hint" role="status">Counter-strafe: {strafeNames[strafe]}.</p>}
         <div className="button-row">
           <button className="quiet" type="button" aria-pressed={strafe === 'off'} disabled={strafeBlocked} onClick={() => onWriteCounterStrafe('off')}>Off</button>
           <button className="quiet" type="button" aria-pressed={strafe === 'wasdDks'} disabled={strafeBlocked} onClick={() => onWriteCounterStrafe('wasdDks')}>WASD DKS</button>
           <button className="quiet" type="button" aria-pressed={strafe === 'snap'} disabled={strafeBlocked} onClick={() => onWriteCounterStrafe('snap')}>SNAP</button>
         </div>
-        <Hint>SNAP: the last pressed of A and D wins. Counter-strafe lives on layer 3 (Studio switches to it) and is saved with layer 3.</Hint>
       </div>
     </section>
   );

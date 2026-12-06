@@ -8,7 +8,7 @@ import {
 } from '../../../protocol/j2w68_protocol';
 import { J2W68_MB_STORED_FIELDS, J2W68_MC_STORED_FIELDS } from '../../../protocol/j2w68_expect';
 import { J2W68_LIGHT_SWITCH_FIELDS } from '../../../protocol/j2w68_transaction';
-import { ColourInput, Hint, NumberField, RefreshButton, SelectField, TabPanel, Tabs, valid } from '../ui';
+import { ColourInput, Info, NumberField, RefreshButton, SelectField, TabPanel, Tabs, valid } from '../ui';
 import type { WriteProps } from './types';
 import { PerKeyColours, PressEffects, usePerKeyState } from './LightingPerKey';
 import { LightNumber, LightSwitch, lightLabels } from './lightingShared';
@@ -129,7 +129,6 @@ function Backlight({ busy, debug, scene, onWrite }: WriteProps) {
           {mb && <div className="preset-detail">
             <h4>{presetLabel(preset)}{mbDecoded?.mode === preset ? ' (active)' : ''}</h4>
             {!isEq && <>
-              {presetModeOnly && <Hint>This preset has no settings of its own.</Hint>}
               <div className="field-grid">
                 {stored.includes('rgb') && <ColourInput label="Colour" r={presetValue('r')} g={presetValue('g')} b={presetValue('b')} disabled={!mb}
                   onChange={setPresetValues} />}
@@ -142,11 +141,9 @@ function Backlight({ busy, debug, scene, onWrite }: WriteProps) {
                 <button className="primary" type="button" disabled={busy || !mb || !presetValid}
                   onClick={() => onWrite({ kind: 'mb', mode: preset, patch: Object.fromEntries(presetInputs.map(([name]) => [name, presetValue(name)])) },
                     `Backlight preset ${presetLabel(preset)}`)}>Apply preset</button>
-                {!presetValid && <Hint>Enter a valid value in every field.</Hint>}
               </div>
             </>}
             {isEq && <>
-              <Hint>EQ settings can be sent but the keyboard cannot report the gains back.</Hint>
               <div className="field-grid">
                 <NumberField label="EQ mode" value={eqValue('mode')} min={0} max={255} disabled={!mb} onChange={mode => setEq({ ...eq, mode })} />
                 <NumberField label="EQ back mode" value={eqValue('backMode')} min={0} max={255} disabled={!mb} onChange={backMode => setEq({ ...eq, backMode })} />
@@ -160,7 +157,7 @@ function Backlight({ busy, debug, scene, onWrite }: WriteProps) {
                 <button className="primary" type="button" disabled={busy || !mb || !eqValid}
                   onClick={() => onWrite({ kind: 'mb-eq', mode: eqValue('mode'), backMode: eqValue('backMode'), backSpeed: eqValue('backSpeed'),
                     specStyle: eqValue('specStyle'), mainGain: eq.mainGain, specGains: eq.gains }, 'EQ')}>Send EQ</button>
-                <Hint>Sent, not verifiable: only the preset and the four EQ settings are checked.</Hint>
+                <Info align="end">The keyboard cannot report the gains back: only the preset and the four EQ settings are verified.</Info>
               </div>
             </>}
           </div>}
@@ -193,7 +190,7 @@ function Underglow({ busy, debug, scene, onWrite }: WriteProps) {
     <>
       <section className="card" aria-label="Underglow switch">
         <div className="card-body row-wrap zone-row">
-          {light ? <LightSwitch field="circleActived" busy={busy} light={light} onWrite={onWrite} hint="Turning Back Light off also darkens the underglow." />
+          {light ? <LightSwitch field="circleActived" busy={busy} light={light} onWrite={onWrite} info="Turning Back Light off also darkens the underglow." />
             : <p className="hint" role="status">Read the lighting to show the underglow.</p>}
           {light && <LightNumber field="circleBright" busy={busy} light={light} onWrite={onWrite} />}
           {light && <LightSwitch field="circleSync" busy={busy} light={light} onWrite={onWrite} />}
@@ -216,7 +213,6 @@ function Underglow({ busy, debug, scene, onWrite }: WriteProps) {
           </div>
           {mc && <div className="preset-detail">
             <h4>{mixCircleLabel(mcMode)}{mcDecoded?.mode === mcMode ? ' (active)' : ''}</h4>
-            {mcModeOnly && <Hint>This mode has no settings of its own.</Hint>}
             <div className="field-grid">
               {mcStored.includes('rgb') && <ColourInput label="Colour" r={mcValue('r')} g={mcValue('g')} b={mcValue('b')} disabled={!mc} onChange={setMcValues} />}
               {mcStored.includes('isCustomRgb') && <label className="check"><input type="checkbox" checked={mcValue('isCustomRgb') === 1} disabled={!mc}
@@ -228,7 +224,6 @@ function Underglow({ busy, debug, scene, onWrite }: WriteProps) {
               <button className="primary" type="button" disabled={busy || !mc || !mcValid}
                 onClick={() => onWrite({ kind: 'mc', mode: mcMode, patch: Object.fromEntries(mcInputs.map(([name]) => [name, mcValue(name)])) },
                   `Underglow ${mixCircleLabel(mcMode)}`)}>Apply mode</button>
-              {!mcValid && <Hint>Enter a valid value in every field.</Hint>}
             </div>
           </div>}
         </div>

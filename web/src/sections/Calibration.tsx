@@ -4,7 +4,7 @@ import type { J2w68CalibrationRun } from '../../../protocol/j2w68_transaction';
 import { Su68Board } from '../Su68Board';
 import { missingBackupImages, type DeviceBackupFile } from '../deviceBackup';
 import type { LiveScene } from '../liveReadSession';
-import { Hint, RefreshButton } from '../ui';
+import { Hint, Info, RefreshButton } from '../ui';
 import { downloadBackup } from './Backup';
 
 const indexOf = new Map(J2W68_CAL_KEYS.map(({ row, col }, i) => [`${row},${col}`, i]));
@@ -72,11 +72,12 @@ export function Calibration({ busy, debug, scene, firmware, calibration, run, ch
             <div className="card-head"><h3>Calibrate keys</h3></div>
             <div className="card-body">
               {!running && !confirming && <>
-                <p className="hint">Start, press every key once all the way down, then finish. The keyboard saves the calibration and restarts.</p>
                 <div className="button-row">
-                  <button className="primary" type="button" disabled={!canStart} onClick={() => setConfirming(true)}>Calibrate…</button>
+                  <span className="with-info">
+                    <button className="primary" type="button" disabled={!canStart} onClick={() => setConfirming(true)}>Calibrate…</button>
+                    {!cal && !run && <Info>Read the keyboard first.</Info>}
+                  </span>
                 </div>
-                {!cal && !run && <Hint>Read the keyboard first.</Hint>}
                 {run && <p className="status" role="status">{run.keys.length < J2W68_CAL_KEYS.length
                   ? `Last run: ${run.keys.length} of ${J2W68_CAL_KEYS.length} keys pressed; not verifiable. Read the keyboard to see its calibration.`
                   : 'Last run: 68 of 68 keys. Read the keyboard to verify it.'}</p>}

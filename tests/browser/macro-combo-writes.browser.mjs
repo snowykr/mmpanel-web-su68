@@ -102,7 +102,12 @@ async function run(page, url, scenario) {
         await note('Mouse left button');
         await click('Disable key');
         notes.push(await note('Lock T: verified by complete readback'));
-        await note('This key is disabled (locked)');
+        // A locked key shows "locked" and takes only Unlock: assigning is disabled, and the Info note beside it says why.
+        await note('Mouse left button · locked');
+        await poll('locked key: assign disabled with its reason', () => {
+          const assign = [...document.querySelectorAll('button')].find(el => el.textContent.trim() === 'Assign mouse action');
+          return assign?.disabled && assign.parentElement.querySelector('[role="tooltip"]')?.textContent === 'Unlock the key first.';
+        });
         await click('Unlock key');
         notes.push(await note('Unlock T: verified by complete readback'));
         await click('Reset key to default');
@@ -135,7 +140,9 @@ async function run(page, url, scenario) {
       } else {
         await readLayers();
         await tab('Macros');
-        await note('T on layer 1: default');
+        // A default key has no line of its own: the editor names the key and layer, and Set macro is offered.
+        await poll('macro editor on T', () => document.querySelector('section[aria-label="Macro"] h3')?.textContent === 'Macro on T · Layer 1'
+          && ![...document.querySelectorAll('section[aria-label="Macro"] [role="status"]')].some(el => el.textContent.includes('on layer 1:')));
         await click('Set macro');
         if (scenario === 'stray') {
           notes.push(await note('was not confirmed'));

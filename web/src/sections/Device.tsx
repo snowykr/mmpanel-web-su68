@@ -3,7 +3,7 @@ import { pfmModeNames, pickedOrDevice, type DevicePick } from '../liveState';
 import { decodeJ2w68DevConfig, decodeJ2w68G24Config } from '../../../protocol/j2w68_protocol';
 import type { J2w68DevWritableField } from '../../../protocol/j2w68_transaction';
 import type { J2w68RebootDevField } from '../../../protocol/j2w68_frames';
-import { Hint, NumberField, RefreshButton, SelectField, Toggle, valid } from '../ui';
+import { Hint, Info, NumberField, RefreshButton, SelectField, Toggle, valid } from '../ui';
 import { layerByte, type WriteProps } from './types';
 
 // Device settings: one DEV_INIT field per write; FPS Enhance and the performance
@@ -49,6 +49,8 @@ export function Device({ busy, debug, scene, onReadScene, onWrite, onSetRebootSe
   const confirmation = rebootConfirm === null ? null : rebootConfirmation(rebootConfirm.field, rebootConfirm.value);
   const debugShown = shownOf(debugField, debugPick);
   const [debugLabel, debugMax] = devLabels[debugField];
+  // Why the reboot buttons are disabled, beside them.
+  const pendingInfo = pendingDraft ? <Info>Apply or clear the changed sleep delay{debug ? ' or raw device setting' : ''} first.</Info> : null;
   const rebootName = rebootConfirm === null ? '' : rebootConfirm.field === 'pfmMode'
     ? `switch the performance mode to ${pfmModeNames[rebootConfirm.value]}` : `turn FPS Enhance ${rebootConfirm.value ? 'on' : 'off'}`;
   return (
@@ -59,7 +61,6 @@ export function Device({ busy, debug, scene, onReadScene, onWrite, onSetRebootSe
         {dev ? <RefreshButton label="Read device settings" disabled={busy} onClick={() => onReadScene(['dev', 'g24'])} />
           : <button className="primary" type="button" disabled={busy} onClick={() => onReadScene(['dev', 'g24'])}>Read device settings</button>}
       </div>
-      {!config && <p className="hint" role="status">Read the keyboard to change its settings.</p>}
       <section className="card" aria-label="Device settings">
         <div className="card-body">
           <div className="toggle-grid">
@@ -67,7 +68,7 @@ export function Device({ busy, debug, scene, onReadScene, onWrite, onSetRebootSe
               const value = current(field);
               const [label] = devLabels[field];
               return <Toggle key={field} label={label} on={value === 1} disabled={busy || !dev || !(value === 0 || value === 1)}
-                hint={config && value !== 0 && value !== 1 ? `Raw value ${value}` : field === 'cbkActived' ? 'Combo slots are set under Keymap.' : undefined}
+                hint={config && value !== 0 && value !== 1 ? `Raw value ${value}` : undefined}
                 onClick={() => onWrite({ kind: 'dev', field, value: value === 1 ? 0 : 1 }, label)} />;
             })}
           </div>
@@ -98,12 +99,13 @@ export function Device({ busy, debug, scene, onReadScene, onWrite, onSetRebootSe
       </section>
 
       <section className="card" aria-label="Reboot settings">
-        <div className="card-head"><h3>Performance</h3><Hint>These save device settings and reboot the keyboard.</Hint></div>
+        <div className="card-head"><h3>Performance</h3></div>
         <div className="card-body">
           <div className="setting-line">
             <span role="status">{!config ? 'FPS Enhance: read device settings first.' : `FPS Enhance: ${config.fpsEnhance === 1 ? 'on' : config.fpsEnhance === 0 ? 'off' : `raw ${config.fpsEnhance}`}.`}</span>
             <button className="quiet" type="button" disabled={busy || fpsTarget === null || pendingDraft || rebootConfirm !== null}
               onClick={() => fpsTarget !== null && setRebootConfirm({ field: 'fpsEnhance', value: fpsTarget })}>Turn FPS Enhance {fpsTarget === 0 ? 'off' : 'on'}</button>
+            {pendingInfo}
           </div>
           <div className="setting-line">
             <span role="status">{!config ? 'Performance mode: read device settings first.' : `Performance mode: ${pfmModeNames[config.pfmMode] ?? `unknown (${config.pfmMode})`}.`}</span>
@@ -111,8 +113,8 @@ export function Device({ busy, debug, scene, onReadScene, onWrite, onSetRebootSe
               <button key={value} className="quiet" type="button" disabled={busy || !config || pfm === value || (pfm !== 0 && pfm !== 1) || pendingDraft || rebootConfirm !== null}
                 onClick={() => setRebootConfirm({ field: 'pfmMode', value })}>Switch to {pfmModeNames[value]}</button>
             ))}
+            {pendingInfo}
           </div>
-          {pendingDraft && <Hint>Apply or clear the changed sleep delay{debug ? ' or raw device setting' : ''} first.</Hint>}
           {config && pfm !== 0 && pfm !== 1 && <Hint>Studio does not change the performance mode from {pfmModeNames[pfm ?? -1] ?? `mode ${pfm}`}.</Hint>}
           {confirmation && rebootConfirm !== null && <div className="confirm" role="group" aria-label={rebootConfirm.field === 'pfmMode' ? 'Confirm performance mode' : 'Confirm FPS Enhance'}>
             <p className="status" role="alert">Reboot the keyboard to {rebootName}? Device settings are saved; every other unsaved change on the keyboard is lost.{macSelected

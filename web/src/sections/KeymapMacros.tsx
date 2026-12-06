@@ -4,7 +4,7 @@ import { J2W68_MACRO_INTERVAL_MAX, J2W68_MACRO_MAX_STEPS, decodeJ2w68KeyRecord }
 import { isJ2w68KeyRecordDefault, isJ2w68KeyRecordMacro, isJ2w68KeyRecordResettable } from '../../../protocol/j2w68_expect';
 import { validateJ2w68MacroSteps } from '../../../protocol/j2w68_transaction';
 import type { J2w68MacroStep } from '../../../protocol/j2w68_frames';
-import { Hint, NumberField, SelectField, TabPanel, Tabs, Workbench, keyLabel, valid } from '../ui';
+import { Info, NumberField, SelectField, TabPanel, Tabs, Workbench, keyLabel, valid } from '../ui';
 import { activeLayerOf, keyEditsRefused, macLayerReason, programmingKeys, type WriteProps } from './types';
 import { KeymapBoard, keyIndexOf, macroKeyOptions, macroKeys, modeNames } from './keymapShared';
 
@@ -110,11 +110,12 @@ export function KeymapMacros({ busy, debug, scene, macroSteps, onWrite, position
       <div className="card-body">
         {keyEditsRefused(scene) && <p className="hint" role="status">{macLayerReason}</p>}
         {macroIndex < 0 && <p className="status" role="status">Fn cannot hold a macro. Pick another key.</p>}
-        <p className="hint" role="status">{active === null || !page ? 'Read the layers to set a macro.'
-          : `${target} on layer ${active + 1}: ${isMacro ? `macro with ${record!.prog.step} step(s)${debug ? `, is_roll ${record!.prog.isRoll}, is_combo ${record!.prog.isCombo}, repeat gap ${record!.prog.rollDelay}` : ''}`
-            : isDefault ? 'default' : `${modeNames[record!.mode] ?? `mode ${record!.mode}`} (a macro replaces it)`}.${
+        {/* What the key holds, when it is not the default. */}
+        {active !== null && page && !isDefault && <p className="hint" role="status">{
+          `${target} on layer ${active + 1}: ${isMacro ? `macro with ${record!.prog.step} step(s)${debug ? `, is_roll ${record!.prog.isRoll}, is_combo ${record!.prog.isCombo}, repeat gap ${record!.prog.rollDelay}` : ''}`
+            : `${modeNames[record!.mode] ?? `mode ${record!.mode}`} (a macro replaces it)`}.${
             isMacro ? known ? ` Steps written in this session: ${describeSteps(known)}.` : entry === 'unconfirmed'
-              ? ' A macro write on this key was not confirmed; its steps are unknown.' : ' Its steps are not known to this session.' : ''}`}</p>
+              ? ' A macro write on this key was not confirmed; its steps are unknown.' : ' Its steps are not known to this session.' : ''}`}</p>}
         <div className="inspector-split">
         <div className="inspector-group">
         <div className="step-head"><span>Steps ({steps.length} of {J2W68_MACRO_MAX_STEPS})</span>
@@ -132,13 +133,15 @@ export function KeymapMacros({ busy, debug, scene, macroSteps, onWrite, position
           <NumberField label="Repeat gap (ms, 1–6000)" value={rollDelay} min={1} max={J2W68_MACRO_INTERVAL_MAX} onChange={value => setDraft(old => ({ ...old, rollDelay: value }))} />
         </div>
         <div className="button-row">
-          <button className="primary" type="button" disabled={busy || keyEditsRefused(scene) || !page || !request || record?.locked !== 0 || !(isDefault || isMacro || (page && isJ2w68KeyRecordResettable(page, row, col))) || stepsError !== '' || !delayValid}
-            onClick={() => request && onWrite(request, `Macro on ${target}`)}>Set macro</button>
+          <span className="with-info">
+            <button className="primary" type="button" disabled={busy || keyEditsRefused(scene) || !page || !request || record?.locked !== 0 || !(isDefault || isMacro || (page && isJ2w68KeyRecordResettable(page, row, col))) || stepsError !== '' || !delayValid}
+              onClick={() => request && onWrite(request, `Macro on ${target}`)}>Set macro</button>
+            {record && record.locked !== 0 ? <Info>Unlock the key first.</Info>
+              : steps.length > 100 && <Info>Long macros take a while to send (about 25 s for 300 steps). Keep the page open until the result appears.</Info>}
+          </span>
           <button className="quiet" type="button" disabled={busy || keyEditsRefused(scene) || !page || active === null || !isMacro || macroIndex < 0}
             onClick={() => active !== null && onWrite({ kind: 'key-reset', layer: active, row, col }, `Clear macro on ${target}`)}>Clear macro</button>
-          {record && record.locked !== 0 && <Hint>Unlock the key first.</Hint>}
         </div>
-        {steps.length > 100 && <Hint>Long macros take a while to send (about 25 s for 300 steps). Keep the page open until the result appears.</Hint>}
         </div>
         </div>
       </div>
@@ -154,7 +157,7 @@ type StepChange = (index: number, change: Partial<StepDraft>) => void;
 const StepList = memo(function StepList({ steps, onChange, onRemove }: { steps: readonly StepDraft[]; onChange: StepChange; onRemove: (index: number) => void }) {
   return (
     <div className="step-list" role="group" aria-label="Macro steps">
-      {steps.length === 0 && <p className="hint">No steps. Use Add steps and click keys on the board.</p>}
+      {steps.length === 0 && <p className="hint">No steps.</p>}
       {steps.map((step, i) => <StepRow key={i} index={i} step={step} onChange={onChange} onRemove={onRemove} />)}
     </div>
   );
