@@ -307,7 +307,8 @@ async function run(page, url, scenario) {
         const shared = () => ({ scenario, opened: fake.device.opened, viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth });
         await poll('M1 editor', () => editor()?.querySelector('h3')?.textContent.includes('M1'));
         if (scenario === 'auto') {
-          // Two edits one second apart: the second one postpones the save, so M1 is saved once.
+          // One edit, then a value typed and not yet committed: nothing is saved while it is being
+          // typed, and it is still there. Leaving the field writes it, and M1 is then saved once.
           await key('Q');
           await setTravel('Actuation point', '0.850');
           await note('M1 row 1, column 1');
@@ -315,30 +316,53 @@ async function run(page, url, scenario) {
           const pending = why();
           await wait(1000);
           const early = frames('08c9');
-          await key('W');
-          await setTravel('Actuation point', '0.800');
+          const typing = await poll('RT press', () => editor()?.querySelector('input[type="number"][aria-label="RT press (mm)"]:not([disabled])'));
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(typing, '0.2');
+          typing.dispatchEvent(new Event('input', { bubbles: true }));
+          await wait(3500);
+          const whileTyping = [frames('08c9'), typing.value, typing.disabled];
+          typing.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
           await poll('M1 saved', () => frames('08c9') === 1 && count().includes('All saved'));
+          await idle();
           const order = fake.log.writes.map(frame => frame.slice(0, 4));
+          // The save keeps "Restore previous" of the last edit.
+          const restoreAfterSave = buttons('Restore previous').some(el => !el.disabled);
           await nav('Lighting');
           (await poll('Back Light', () => document.querySelector('[role="switch"][aria-label="Back Light"]:not([disabled])'))).click();
           await poll('settings saved', () => frames('08f2') === 1 && count().includes('All saved'));
           await idle();
           await wait(2500);
           const settled = [frames('08c9'), frames('08f2')];
+          // An open confirmation holds the save: what it lists stays true. Cancel lets it go on.
+          await nav('Key travel');
+          await key('Q');
+          await setTravel('Actuation point', '0.900');
+          await note('M1 row 1, column 1');
+          await idle();
+          await nav('Device');
+          await click('Turn FPS Enhance off');
+          await note('Reboot the keyboard to turn FPS Enhance off?');
+          const confirm = document.querySelector('.confirm').textContent;
+          await wait(3500);
+          const whileConfirming = [frames('08c9'), count()];
+          await click('Cancel');
+          await poll('saved after Cancel', () => frames('08c9') === 2 && count().includes('All saved'));
+          await idle();
           // Off: the change stays unsaved. On again: it is saved.
           toggle().click();
           await poll('switched off', () => toggle().getAttribute('aria-pressed') === 'false' && localStorage.getItem('su68.autosave') === '0');
           const off = [toggle().textContent, localStorage.getItem('su68.autosave')];
           await nav('Key travel');
           await key('Q');
-          await setTravel('Actuation point', '0.900');
+          await setTravel('Actuation point', '0.850');
           await note('M1 row 1, column 1');
           await idle();
           await wait(3000);
           const whileOff = [frames('08c9'), count()];
           toggle().click();
-          await poll('saved after switching on', () => frames('08c9') === 2 && count().includes('All saved'));
-          return { ...shared(), initial, pending, early, order, settled, off, whileOff, stored: localStorage.getItem('su68.autosave') };
+          await poll('saved after switching on', () => frames('08c9') === 3 && count().includes('All saved'));
+          return { ...shared(), initial, pending, early, whileTyping, order, restoreAfterSave, settled, confirm, whileConfirming, off, whileOff,
+            stored: localStorage.getItem('su68.autosave') };
         }
         if (scenario === 'autoFail') {
           await key('Q');
@@ -388,7 +412,13 @@ async function run(page, url, scenario) {
         await poll('settings saved', () => frames('08f2') === 1);
         await idle();
         await wait(4500);
-        return { ...shared(), sent: fake.log.writes.slice(before).map(frame => frame.slice(0, 4)), count: count(), why: why(), list: unsaved() };
+        const left = { sent: fake.log.writes.slice(before).map(frame => frame.slice(0, 4)), count: count(), why: why(), list: unsaved() };
+        // Once the user makes layer 2 active, it is saved by itself, and so is the layer selection.
+        const then = fake.log.writes.length;
+        await tab('Layer 2');
+        await click('Use layer 2');
+        await poll('layer 2 and settings saved', () => frames('08c2') === 1 && frames('08f2') === 2 && count().includes('All saved'));
+        return { ...shared(), ...left, afterUse: fake.log.writes.slice(then).map(frame => frame.slice(0, 4)) };
       }
       if (scenario === 'keepBank') {
         await poll('M1 editor', () => editor()?.querySelector('h3')?.textContent.includes('M1'));
@@ -512,10 +542,14 @@ async function run(page, url, scenario) {
       assert.deepEqual(result.initial, ['Auto-save on', 'true'], 'auto-save is on by default');
       assert.deepEqual(result.pending, ['Saving when you pause…']);
       assert.equal(result.early, 0, 'no save one second after an edit');
+      assert.deepEqual(result.whileTyping, [0, '0.2', false], 'a value being typed holds the save and is kept');
       assert.deepEqual(result.order, ['0831', '0831', '08c9'], 'two edits, then one Save M1');
+      assert.equal(result.restoreAfterSave, true, 'Restore previous survives the automatic save');
       assert.deepEqual(result.settled, [1, 1], 'each table was saved once and nothing follows');
+      assert.match(result.confirm, /M1/, 'the confirmation lists the unsaved M1 edit');
+      assert.deepEqual(result.whileConfirming, [1, '1 unsaved ▾'], 'an open confirmation holds the save');
       assert.deepEqual(result.off, ['Auto-save off', '0']);
-      assert.deepEqual(result.whileOff, [1, '1 unsaved ▾'], 'nothing is saved while auto-save is off');
+      assert.deepEqual(result.whileOff, [2, '1 unsaved ▾'], 'nothing is saved while auto-save is off');
       assert.equal(result.stored, '1');
     } else if (scenario === 'autoFail') {
       assert.match(result.alert, /Save M1 was not confirmed/);
@@ -528,6 +562,7 @@ async function run(page, url, scenario) {
       assert.match(result.count, /^1 unsaved/);
       assert.deepEqual(result.why, ['Use layer 2 to save it.']);
       assert.match(result.list, /Layer 2:.*Use layer 2 to save it\./);
+      assert.deepEqual(result.afterUse, ['0802', '08c2', '08f2'], 'using layer 2 lets its save and the settings save follow');
     } else if (scenario === 'keepBank') {
       assert.equal(result.restoreBefore, true);
       assert.equal(result.focusAfter, 'Actuation point (mm)', 'the edited field has the focus again after its write');

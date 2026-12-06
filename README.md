@@ -21,6 +21,7 @@ This is an independent project. It is not affiliated with or endorsed by the key
 - **Saves once you stop editing.** Most edits live in the keyboard's RAM until saved. Auto-save, on by default (the "Auto-save" button in the save bar, or `?autosave=0`), saves each changed table about two seconds after the last edit; the save bar lists what is unsaved and keeps a Save button.
   - A save the keyboard did not confirm is not repeated by itself: read the keyboard and press Save.
   - A layer that is not the active one is saved once you switch to it.
+  - Closing the tab within those two seconds leaves the edit unsaved, and releasing Fn on the keyboard during a save can leave it unconfirmed.
 - **Some things save without Studio's save:**
   - Combo and AirRate writes save themselves at once;
   - every Fn release on the keyboard saves the device settings and lighting (not the magnetic banks, Programming layers or press effects);

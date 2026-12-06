@@ -28,7 +28,7 @@ test('text that is not a value of the 16-bit field is refused', () => {
 
 test('a typed value just outside a bound is refused, not rounded onto it', () => {
   // Without bounds: the 16-bit field.
-  for (const text of ['-0.001', '-0.0000001', '327.676']) assert.equal(travelRaw(text), null, text);
+  for (const text of ['-0.001', '-0.0000001', '-0.000000001', '-1e-12', '327.676']) assert.equal(travelRaw(text), null, text);
   assert.ok(Object.is(travelRaw('-0'), 0), 'minus zero is zero');
   // With a field's bounds (raw 10–400, as the actuation slider has).
   for (const text of ['0.049', '0.0499', '2.001', '2.0024', '0']) assert.equal(travelRaw(text, 10, 400), null, text);

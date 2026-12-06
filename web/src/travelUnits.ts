@@ -17,7 +17,7 @@ export const travelMm = (raw: number) => (raw / TRAVEL_RAW_PER_MM).toFixed(3);
 export function travelRaw(text: string, min = 0, max = TRAVEL_RAW_MAX): number | null {
   if (text.trim() === '') return null;
   const mm = Number(text);
-  if (!Number.isFinite(mm)) return null;
+  if (!Number.isFinite(mm) || mm < 0) return null;
   const scaled = mm * TRAVEL_RAW_PER_MM;
   // 0.05 mm × 200 is 10.000000000000002: allow for the binary fraction, far below half a raw unit.
   if (scaled < min - 1e-6 || scaled > max + 1e-6) return null;

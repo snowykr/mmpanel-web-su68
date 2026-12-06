@@ -185,16 +185,20 @@ export function adoptScene(current: LiveState, next: LiveScene): LiveState {
   const state = resetUnsavedForDevice(current, next);
   const scene = mergeLiveScene(state.scene, next);
   let snapshot = state.snapshot;
+  const same = (a?: Uint8Array, b?: Uint8Array) => a === b || (!!a && !!b && a.length === b.length && a.every((v, i) => v === b[i]));
   if (snapshot) {
     const updated = snapshotFromScene(mergeLiveScene(sceneFromSnapshot(snapshot), next), snapshot.bank);
-    const same = (a?: Uint8Array, b?: Uint8Array) => a === b || (!!a && !!b && a.length === b.length && a.every((v, i) => v === b[i]));
     const unchanged = updated && updated.crc === snapshot.crc && same(updated.rawBank, snapshot.rawBank) &&
       same(updated.configuration, snapshot.configuration);
     if (updated && !unchanged && isSameLiveDevice(updated, snapshot)) snapshot = updated;
   }
   // A fresh read of a self-saving page shows what an interrupted write left.
   const selfSavedUnknown = state.selfSavedUnknown.filter(entry => !next.images[entry.image]);
-  const adopted = { ...state, scene, snapshot, selfSavedUnknown };
+  // A save gives the bank a new token and leaves its bytes alone: "Restore previous" of the last
+  // edit still refers to this bank, so it follows the snapshot. Any other change ends it, as before.
+  const previous = state.previous && snapshot && state.snapshot && snapshot !== state.snapshot && state.previous.snapshot === state.snapshot
+    && same(snapshot.rawBank, state.snapshot.rawBank) ? { ...state.previous, snapshot } : state.previous;
+  const adopted = { ...state, scene, snapshot, previous, selfSavedUnknown };
   return selfSavedUnknown.length === state.selfSavedUnknown.length ? adopted : releaseUnsavedDevice(adopted);
 }
 

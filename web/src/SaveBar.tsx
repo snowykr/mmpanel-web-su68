@@ -95,8 +95,14 @@ export function SaveBar({ busy, scene, unsaved, selfSavedUnknown, onSave, onRead
   latestSaveAll.current = saveAll;
   useEffect(() => {
     if (!due) return;
-    let timer = setTimeout(() => latestSaveAll.current(true), autoSaveIdleMs);
-    const restart = () => { clearTimeout(timer); timer = setTimeout(() => latestSaveAll.current(true), autoSaveIdleMs); };
+    // A save disables every control, which would drop a value still being typed or dragged
+    // (`data-editing`), and would change what an open confirmation lists: wait for both.
+    const fire = () => {
+      if (document.querySelector('[data-editing], .confirm')) timer = setTimeout(fire, autoSaveIdleMs);
+      else latestSaveAll.current(true);
+    };
+    let timer = setTimeout(fire, autoSaveIdleMs);
+    const restart = () => { clearTimeout(timer); timer = setTimeout(fire, autoSaveIdleMs); };
     for (const name of activityEvents) document.addEventListener(name, restart, true);
     return () => { clearTimeout(timer); for (const name of activityEvents) document.removeEventListener(name, restart, true); };
   }, [due]);
