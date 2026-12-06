@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { travelMm, travelRaw } from '../../web/src/travelUnits.ts';
+import { magneticValueText, rtPairGivesWay, rtPairOther, RT_HEAD_RAW_MAX, RT_TRAVEL_RAW, travelMm, travelRaw } from '../../web/src/travelUnits.ts';
 
 test('raw magnetic values are shown at the stock scale of 0.005 mm per unit', () => {
   assert.equal(travelMm(180), '0.900');
@@ -36,4 +36,25 @@ test('a typed value just outside a bound is refused, not rounded onto it', () =>
   assert.equal(travelRaw('0.05', 10, 400), 10);
   assert.equal(travelRaw('2', 10, 400), 400);
   assert.equal(travelRaw('0.902', 10, 400), 180);
+});
+
+test('RT head and RT press share 3.400 mm of travel, as on the stock screen', () => {
+  assert.equal(travelMm(RT_TRAVEL_RAW), '3.400');
+  assert.equal(travelMm(RT_HEAD_RAW_MAX), '1.500');
+  assert.deepEqual([rtPairOther('rtHead'), rtPairOther('rtPress')], ['rtPress', 'rtHead']);
+  // The three points seen in MMPanel: press 3.400 turns the head off, head 1.500 leaves press
+  // 1.900, and head 0.050 leaves press 3.350.
+  assert.equal(rtPairGivesWay(680, 50), 0);
+  assert.equal(rtPairGivesWay(300, 680), 380);
+  assert.equal(rtPairGivesWay(10, 680), 670);
+  // A pair that fits is left alone, the limit itself included.
+  assert.equal(rtPairGivesWay(300, 30), null);
+  assert.equal(rtPairGivesWay(300, 380), null);
+  assert.equal(rtPairGivesWay(0, 680), null);
+  // Never below zero, whatever is entered.
+  assert.equal(rtPairGivesWay(700, 50), 0);
+  // The head's zero reads as off, like the stock "OFF".
+  assert.equal(magneticValueText('rtHead', 0), 'off');
+  assert.equal(magneticValueText('rtHead', 50), '0.250 mm');
+  assert.equal(magneticValueText('rtPress', 0), '0.000 mm');
 });

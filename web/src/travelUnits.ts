@@ -32,4 +32,20 @@ export const magneticFieldNames = {
 } as const;
 export type MagneticFieldKey = keyof typeof magneticFieldNames;
 export const magneticValueText = (field: MagneticFieldKey, value: number) =>
-  field === 'rtFlag' ? (value === 1 ? 'on' : value === 0 ? 'off' : `flag ${value}`) : `${travelMm(value)} mm`;
+  field === 'rtFlag' ? (value === 1 ? 'on' : value === 0 ? 'off' : `flag ${value}`)
+    : field === 'rtHead' && value === 0 ? 'off' : `${travelMm(value)} mm`;
+
+// The limits of stock MMPanel's RT view on this keyboard, seen on the operator's
+// screen on 2026-12-06 (docs/MMPanel_STATIC_ANALYSIS.md): Trig (RT press) and
+// Release end at 3.400 mm, Head at 1.500 mm, Head 0 reads "OFF" ("full RT
+// mode"), and Head + Trig never exceed 3.400 mm: moving one pulls the other
+// back. Whether the firmware needs that sum is not measured; it is the stock
+// screen's rule, which Studio follows outside debug mode.
+export const RT_TRAVEL_RAW = 680;
+export const RT_HEAD_RAW_MAX = 300;
+export type RtPairField = 'rtHead' | 'rtPress';
+export const rtPairOther = (field: RtPairField): RtPairField => field === 'rtHead' ? 'rtPress' : 'rtHead';
+// What the other field of the Head/Trig pair becomes when one is set, or null when it can stay.
+export function rtPairGivesWay(value: number, other: number): number | null {
+  return value + other > RT_TRAVEL_RAW ? Math.max(0, RT_TRAVEL_RAW - value) : null;
+}
