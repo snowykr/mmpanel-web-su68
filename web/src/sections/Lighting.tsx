@@ -2,7 +2,7 @@ import { useId, useState } from 'react';
 import {
   backlightModeOnlyPresets, mixCircleModeOnlyModes, offeredMixCircleModes, pickedOrDevice, shownBacklightPreset, shownMixCircleMode, type DevicePick,
 } from '../liveState';
-import { lightEffects } from '../../../protocol/encode_j2w68_remap';
+import { lightEffects } from '../../../protocol/j2w68_page_probe';
 import {
   J2W68_LIGHT_CFG_FIELDS, J2W68_MB_LIGHTS, J2W68_MB_MODE, J2W68_MC_LIGHTS, decodeJ2w68MixButtom, decodeJ2w68MixCircle, type J2w68LightCfgField,
 } from '../../../protocol/j2w68_protocol';

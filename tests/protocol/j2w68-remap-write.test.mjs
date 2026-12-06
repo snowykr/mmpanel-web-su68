@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readJ2w68MacroDescriptor } from '../../protocol/decode_j2w68.ts';
 import { readJ2w68PageOnOpenHidDevice } from '../../protocol/read_j2w68_webhid.ts';
-import { readCounterStrakeMode, readProgrammingBindings } from '../../protocol/encode_j2w68_remap.ts';
+import { readCounterStrakeMode, readProgrammingBindings } from '../../protocol/j2w68_page_probe.ts';
 
 
 const txMask = Buffer.from('8e96ce6af272994858612758e89a7f0195eeed2f', 'hex');

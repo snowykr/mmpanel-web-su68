@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { key5TypeOffset } from '../../protocol/encode_j2w68_remap.ts';
+import { key5TypeOffset } from '../../protocol/j2w68_page_probe.ts';
 import { J2W68_KEY_FIELD, j2w68KeyRecordOffset } from '../../protocol/j2w68_protocol.ts';
 
 

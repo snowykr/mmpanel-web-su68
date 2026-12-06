@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { lightEffects } from '../../../protocol/encode_j2w68_remap';
+import { lightEffects } from '../../../protocol/j2w68_page_probe';
 import { j2w68ComboPageSelector } from '../../../protocol/decode_j2w68';
 import { J2W68_KEY_MODE, decodeJ2w68ProgrammingPage } from '../../../protocol/j2w68_protocol';
 import type { J2w68ImageKey, LiveScene } from '../liveReadSession';
