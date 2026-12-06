@@ -173,7 +173,7 @@ export function isJ2w68KeyRecordMacro(page: Uint8Array, row: number, col: number
 }
 
 // The six LE32 words of a record lie in the firmware RAM range a macro write produced.
-export function hasJ2w68MacroRamWords(page: Uint8Array, row: number, col: number) {
+function hasJ2w68MacroRamWords(page: Uint8Array, row: number, col: number) {
   const start = j2w68KeyRecordOffset(row, col) + wordsOffset;
   const view = new DataView(page.buffer, page.byteOffset, page.byteLength);
   for (let i = 0; i < J2W68_MACRO_WORD_COUNT; i++) {
@@ -291,7 +291,7 @@ function writeTarget(after: Uint8Array, typeAt: number, logical: Uint8Array) {
   }
 }
 
-export type J2w68ProgrammingExpectation = {
+type J2w68ProgrammingExpectation = {
   // The expected page; words of `macroRecords` are copied from the preimage.
   expected: Uint8Array;
   // Records whose six words the firmware reassigns and that are masked by matches().
@@ -610,7 +610,7 @@ export function expectJ2w68LightConfigAfter(page: Uint8Array, frame: J2w68Frame)
 // fields into its mb_light record; speed2 is never stored. EQ stores mode,
 // back_mode, back_speed and spec_style at page[2..8); its gains are not readable.
 
-export type J2w68MbStoredField = 'dir' | 'isCustomRgb' | 'rgb' | 'speed1';
+type J2w68MbStoredField = 'dir' | 'isCustomRgb' | 'rgb' | 'speed1';
 const allStored: readonly J2w68MbStoredField[] = ['dir', 'isCustomRgb', 'rgb', 'speed1'];
 const colourStored: readonly J2w68MbStoredField[] = ['isCustomRgb', 'rgb', 'speed1'];
 
@@ -669,7 +669,7 @@ export function expectJ2w68MixButtomAfter(page: Uint8Array, frame: J2w68Frame) {
 // (page[0]) and stores only these fields of its mc_light record; speed2 is never
 // stored. Modes 0, 14 and 15 change only page[0]; other mode ids throw.
 
-export type J2w68McStoredField = 'isCustomRgb' | 'rgb' | 'speed1';
+type J2w68McStoredField = 'isCustomRgb' | 'rgb' | 'speed1';
 
 // Every mode measured natively (claude-x-gaps2-20261123t144238z); speed2 is never
 // stored. Modes 0, 14 and 15 have no record and change only the mode byte.
@@ -739,10 +739,10 @@ export function expectJ2w68MixCircleAfter(page: Uint8Array, frame: J2w68Frame) {
 // is accepted as a preimage (the frames above were measured on modes 0–2 only;
 // the complete readback decides).
 
-export const J2W68_MT_DEFAULT_NORMALLY = [0xff, 0xff, 0x00, 0xff] as const;
-export const J2W68_MT_DEFAULT_BREATH = [0x00, 0xff, 0x00, 0xff] as const;
+const J2W68_MT_DEFAULT_NORMALLY = [0xff, 0xff, 0x00, 0xff] as const;
+const J2W68_MT_DEFAULT_BREATH = [0x00, 0xff, 0x00, 0xff] as const;
 // The default MixTop record: active 0, mode 1, normally A,R,G,B, breath A,R,G,B.
-export const J2W68_MT_DEFAULT_RECORD = [0x00, J2W68_MT_MODE.NORMALLY, ...J2W68_MT_DEFAULT_NORMALLY, ...J2W68_MT_DEFAULT_BREATH] as const;
+const J2W68_MT_DEFAULT_RECORD = [0x00, J2W68_MT_MODE.NORMALLY, ...J2W68_MT_DEFAULT_NORMALLY, ...J2W68_MT_DEFAULT_BREATH] as const;
 
 export function expectJ2w68MixTopAfter(page: Uint8Array, frame: J2w68Frame) {
   requireImage(page, J2W68_IMAGE_BYTES.MT, 'MT_INIT page');
@@ -814,7 +814,7 @@ export function expectJ2w68MixTopAfter(page: Uint8Array, frame: J2w68Frame) {
 // locked and follow bytes 0); cmd 2 resets a record to locked 0, mode 1, custom
 // 0, R,G,B ff 00 ff (also from locked 1), and at ff ff the header to mode 1,
 // R,G,B ff 00 ff (measured with custom 0, which stayed 0).
-export const J2W68_ME_DEFAULT_RGB = [0xff, 0x00, 0xff] as const;
+const J2W68_ME_DEFAULT_RGB = [0xff, 0x00, 0xff] as const;
 
 export function expectJ2w68MixEnterAfter(page: Uint8Array, frame: J2w68Frame) {
   requireImage(page, J2W68_IMAGE_BYTES.ME, 'ME_INIT page');

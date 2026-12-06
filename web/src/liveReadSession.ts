@@ -3,13 +3,13 @@ import { decodeJ2w68BankBytes, j2w68BankBytes, j2w68MagneticRecordBytes, j2w68Pa
 import type { J2w68Bank, J2w68Trace } from '../../protocol/read_j2w68.ts';
 import {
   J2W68_BANK_KEYS, j2w68BankKey, readJ2w68ImagesOnOpenHidDevice, runJ2w68CalibrationOnOpenHidDevice, runJ2w68DevRebootOnOpenHidDevice, runJ2w68MagBatchOnOpenHidDevice, runJ2w68SaveOnOpenHidDevice, runJ2w68StepsOnOpenHidDevice, runJ2w68WriteOnOpenHidDevice, runJ2w68WritesOnOpenHidDevice, type J2w68ImageKey, type J2w68Images, type J2w68MagFields,
-  type J2w68CalibrationKey, type J2w68CalibrationResult, type J2w68CalibrationRun, type J2w68DevRebootResult, type J2w68FpsEnhanceResult, type J2w68RunResult, type J2w68RunStep, type J2w68SaveRequest, type J2w68SaveResult, type J2w68Scene, type J2w68WriteRequest, type J2w68WriteResult,
+  type J2w68CalibrationKey, type J2w68CalibrationResult, type J2w68CalibrationRun, type J2w68DevRebootResult, type J2w68RunResult, type J2w68RunStep, type J2w68SaveRequest, type J2w68SaveResult, type J2w68Scene, type J2w68WriteRequest, type J2w68WriteResult,
 } from '../../protocol/j2w68_transaction.ts';
 import type { J2w68RebootDevField } from '../../protocol/j2w68_frames.ts';
 import { isSu68SettingsDevice, requestSu68Device, type HidChooser, type HidDeviceMetadata } from './hidIdentity.ts';
 import { su68Matrix } from './su68Matrix.ts';
 
-export type LiveHidDevice = HidDeviceMetadata & EventTarget & {
+type LiveHidDevice = HidDeviceMetadata & EventTarget & {
   readonly opened: boolean;
   readonly productName?: string;
   open(): Promise<void>;
@@ -24,11 +24,7 @@ export type LiveSnapshot = {
   configuration?: Uint8Array;
 };
 export type LiveScene = J2w68Scene;
-export type LivePage = Awaited<ReturnType<typeof readJ2w68PageOnOpenHidDevice>>;
-export type {
-  J2w68WriteRequest, J2w68WriteResult, J2w68SaveRequest, J2w68SaveResult, J2w68ImageKey, J2w68Images, J2w68FpsEnhanceResult,
-  J2w68DevRebootResult, J2w68RebootDevField, J2w68RunStep, J2w68RunResult, J2w68CalibrationKey, J2w68CalibrationResult, J2w68CalibrationRun,
-};
+export type { J2w68WriteRequest, J2w68WriteResult, J2w68SaveRequest, J2w68SaveResult, J2w68ImageKey, J2w68Images };
 
 type OpenDevice = Parameters<typeof readJ2w68M1OnOpenHidDevice>[0];
 // Every snapshot, scene and page read here is bound to the device it came from;
@@ -46,7 +42,7 @@ export function isBoundLiveDevice(bound: object | null | undefined, event: Event
   return device !== undefined && device === (event as Event & { device?: LiveHidDevice }).device;
 }
 
-export type Su68BatchPosition = { row: number; column: number };
+type Su68BatchPosition = { row: number; column: number };
 export type Su68BatchChange =
   | { field: 'fixedPress' | 'rtHead' | 'rtPress' | 'rtRelease'; value: number }
   | { field: 'rtFlag'; value: 0 | 1 };
@@ -608,12 +604,6 @@ type RebootSessionOptions = {
 // is expected; `onSent` runs right before the frame so the caller can treat it
 // so. The returning keyboard is opened, checked (firmware, DEV_INIT) and closed
 // again; the result's `after` is bound to it.
-export function setOwnedSu68FpsEnhance(
-  hid: LiveHid, signal: AbortSignal, value: 0 | 1, base: Uint8Array, bound: object, options: RebootSessionOptions = {},
-): Promise<J2w68FpsEnhanceResult> {
-  return setOwnedSu68DevReboot(hid, signal, 'fpsEnhance', value, base, bound, options);
-}
-
 export async function setOwnedSu68DevReboot(
   hid: LiveHid, signal: AbortSignal, field: J2w68RebootDevField, value: 0 | 1, base: Uint8Array, bound: object,
   { trace, onSent, disconnectTimeoutMs, reconnectTimeoutMs }: RebootSessionOptions = {},

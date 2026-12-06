@@ -39,8 +39,8 @@ export function SelectField({ label, value, options, disabled, onChange }: {
 // End move focus and select, skipping disabled tabs. Each tab has an id and
 // aria-controls; the content it shows goes in <TabPanel tabs={id} value={…}>.
 // `id` ties the two together (React's useId() in the caller).
-export const tabElementId = (tabs: string, value: string | number) => `${tabs}-tab-${String(value)}`;
-export const tabPanelId = (tabs: string) => `${tabs}-panel`;
+const tabElementId = (tabs: string, value: string | number) => `${tabs}-tab-${String(value)}`;
+const tabPanelId = (tabs: string) => `${tabs}-panel`;
 
 export function Tabs<T extends string | number>({ id, label, value, options, onChange, disabled, size = 'normal' }: {
   id: string; label: string; value: T | null;
@@ -110,15 +110,6 @@ export function Hint({ children }: { children: ReactNode }) {
   return <span className="hint">{children}</span>;
 }
 
-export function Card({ title, actions, children, label }: { title?: ReactNode; actions?: ReactNode; children: ReactNode; label?: string }) {
-  return (
-    <section className="card" aria-label={label}>
-      {(title || actions) && <div className="card-head">{title && <h3>{title}</h3>}{actions && <div className="card-actions">{actions}</div>}</div>}
-      <div className="card-body">{children}</div>
-    </section>
-  );
-}
-
 export function downloadJson(data: unknown, filename: string) {
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
@@ -135,7 +126,7 @@ export function rgbHex(r: number, g: number, b: number) {
   return `#${part(r)}${part(g)}${part(b)}`;
 }
 
-export function parseRgb(value: string) {
+function parseRgb(value: string) {
   return { r: parseInt(value.slice(1, 3), 16), g: parseInt(value.slice(3, 5), 16), b: parseInt(value.slice(5, 7), 16) };
 }
 

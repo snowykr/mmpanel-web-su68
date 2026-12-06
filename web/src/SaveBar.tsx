@@ -1,13 +1,13 @@
 import { useRef, useState, type ReactNode } from 'react';
 import { J2W68_DRIVER_SAVE_KEYS } from '../../protocol/j2w68_transaction';
 import type { J2w68SaveRequest, LiveScene } from './liveReadSession';
-import type { UnsavedEntry, UnsavedFamily } from './liveState';
+import type { UnsavedFamily } from './liveState';
 import { activeLayerOf, keyEditsRefused, macLayerReason, programmingKeys, type WriteProps } from './sections/types';
 
 // The global save bar: how many changes are only in keyboard RAM, one Save for
 // all of them, and a menu with every table and its own save action.
 
-export const familyLabels: Record<UnsavedFamily, string> = {
+const familyLabels: Record<UnsavedFamily, string> = {
   m1: 'M1', m2: 'M2', m3: 'M3', p1: 'Layer 1', p2: 'Layer 2', p3: 'Layer 3', driver: 'Device settings & lighting', me: 'Press effects (MixEnter)',
 };
 const saveOrder: readonly UnsavedFamily[] = ['m1', 'm2', 'm3', 'p1', 'p2', 'p3', 'driver', 'me'];

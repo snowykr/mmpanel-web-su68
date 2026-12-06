@@ -11,7 +11,7 @@ import { positionId } from './KeyTravel';
 
 // Debug mode only: raw reads, the protocol transcript, raw matrices and tables.
 
-export type DebugProps = {
+type DebugProps = {
   status: 'idle' | 'reading' | 'ready' | 'error';
   snapshot: BankSnapshot | null;
   scene: LiveScene | null;

@@ -48,9 +48,9 @@ export const restoreSaveLabels: Record<RestoreSave, string> = {
   p3: 'Save Programming layer 3', me: 'Save MixEnter', driver: 'Save device settings and lighting (08 f2)',
 };
 
-export type PlannedStep = J2w68RunStep & { family: RestoreFamily; label: string };
+type PlannedStep = J2w68RunStep & { family: RestoreFamily; label: string };
 // `cal`: the key calibration a backup archives; it is never restored.
-export type NotRestored = { family: RestoreFamily | 'cal'; item: string; reason: string };
+type NotRestored = { family: RestoreFamily | 'cal'; item: string; reason: string };
 export type RestorePlan = {
   // Set when nothing can be planned (missing images, another firmware).
   refused: string | null;
@@ -66,7 +66,7 @@ export type RestorePlan = {
   macros: readonly { layer: number; row: number; col: number }[];
 };
 
-export type RestoreOptions = {
+type RestoreOptions = {
   families?: readonly RestoreFamily[];
   saves?: readonly RestoreSave[];
   // Clear stale macro RAM-address words where the backup has none (macro, remap over it, reset).
@@ -79,7 +79,7 @@ export type RestoreOptions = {
 
 const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((v, i) => v === b[i]);
 const hex = (value: number, width = 2) => `0x${value.toString(16).padStart(width, '0')}`;
-export const restoreKeyName = (row: number, col: number) => `${su68Labels[row]?.[col] ?? 'unlabelled position'} (row ${row}, column ${col})`;
+const restoreKeyName = (row: number, col: number) => `${su68Labels[row]?.[col] ?? 'unlabelled position'} (row ${row}, column ${col})`;
 
 function reasonOf(failure: unknown) {
   const text = failure instanceof Error ? failure.message : String(failure);
@@ -300,7 +300,7 @@ const describe = (request: J2w68WriteRequest | null) => {
 
 // claude-x-wipe2-20261123t144608z: a 2-step macro, a remap over it (which zeroes
 // the six words) and a reset leave the factory record byte for byte.
-export function staleWordWipe(layer: 0 | 1 | 2, row: number, col: number): (readonly [J2w68WriteRequest, string])[] {
+function staleWordWipe(layer: 0 | 1 | 2, row: number, col: number): (readonly [J2w68WriteRequest, string])[] {
   const name = `${restoreKeyName(row, col)} on layer ${layer + 1}`;
   return [
     [{ kind: 'key-macro', layer, row, col, isRoll: 0, isCombo: 0, rollDelay: 30,

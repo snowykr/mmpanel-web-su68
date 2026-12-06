@@ -65,7 +65,7 @@ export function matchesJ2w68Type1Receipt(layer: number, logical: Uint8Array): bo
 const bankOpcodes = [0x19, 0x1a, 0x1b] as const;
 const crcOpcodes = [0xc7, 0xc8, 0xc9] as const;
 const startupOpcodes = [0x00, 0x0f, 0x01, 0x11, 0x18] as const;
-export type J2w68StartupOpcode = typeof startupOpcodes[number];
+type J2w68StartupOpcode = typeof startupOpcodes[number];
 type Bank = 1 | 2 | 3;
 
 // Only the captured startup prefix. No reset, calibration-start, or IAP selector.

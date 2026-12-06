@@ -4,13 +4,14 @@ import { bases, cases, programmingTokens } from '../fixtures/j2w68-hardware.mjs'
 import { decodeJ2w68BankBytes } from '../../protocol/decode_j2w68.ts';
 import { decodeJ2w68MixButtom } from '../../protocol/j2w68_protocol.ts';
 import * as frames from '../../protocol/j2w68_frames.ts';
+import { predictJ2w68Write } from '../../protocol/j2w68_transaction.ts';
 
 const {
   J2w68RebootRequiredError, assertJ2w68SettingsFrameAllowed, encodeJ2w68ComboCommand, encodeJ2w68ComboReset,
   encodeJ2w68ComboTrigger, encodeJ2w68DevConfig, encodeJ2w68DriverEnd, encodeJ2w68G24Speed, encodeJ2w68KeyDks,
   encodeJ2w68KeyFn, encodeJ2w68KeyMedia, encodeJ2w68KeyRemap, encodeJ2w68KeyReset, encodeJ2w68KeySave,
   encodeJ2w68LightConfig, encodeJ2w68MagSave, encodeJ2w68MagSingleSet, encodeJ2w68MixEnterSave, encodeJ2w68Macro, encodeJ2w68MacroHeader,
-  encodeJ2w68MacroSteps, encodeJ2w68MbEq, encodeJ2w68MbPreset, encodeJ2w68MbPresetFromPage, j2w68FrameLogical,
+  encodeJ2w68MacroSteps, encodeJ2w68MbEq, encodeJ2w68MbPreset, j2w68FrameLogical,
 } = frames;
 
 const hex = bytes => Buffer.from(bytes).toString('hex');
@@ -195,7 +196,9 @@ test('MB preset frames reproduce the per-preset trials and stored-record restora
       speed1: (light.speed1 + 0x0101) & 0xffff, speed2: (light.speed2 + 0x0203) & 0xffff,
     };
     assert.equal(logical(encodeJ2w68MbPreset(trial)), byName(`mb set ${light.mode}`).frames[0], light.name);
-    assert.equal(logical(encodeJ2w68MbPresetFromPage(unhex(bases.mb), light.mode)), byName(`mb stored record ${light.mode}`).frames[0]);
+    // A preset request without a patch rewrites the stored record as read from page 0x06.
+    assert.equal(hex(predictJ2w68Write({ kind: 'mb', mode: light.mode }, { images: { mb: unhex(bases.mb) } }).frames[0]),
+      byName(`mb stored record ${light.mode}`).frames[0]);
   }
   assert.equal(logical(encodeJ2w68MbEq({ mode: 2, backMode: 5, backSpeed: 500, specStyle: 1, mainGain: 0x47, specGains: [1, 2, 3, 4, 5, 6] })),
     byName('mb eq distinctive gains').frames[0]);

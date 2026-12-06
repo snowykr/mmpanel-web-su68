@@ -11,13 +11,13 @@ import {
 import { j2w68WriteTarget } from '../../protocol/j2w68_transaction.ts';
 import type { J2w68Trace } from '../../protocol/read_j2w68.ts';
 
-export const counterStrafeLabels: Record<J2w68CounterStrafeMode, string> = {
+const counterStrafeLabels: Record<J2w68CounterStrafeMode, string> = {
   off: 'Counter-strafe off', wasdDks: 'Counter-strafe WASD DKS', snap: 'Counter-strafe SNAP',
 };
 const selectLabel = 'Select Programming layer 3';
 
-export type CounterStrafeStep = { request: J2w68WriteRequest; base: Uint8Array; label: string };
-export type CounterStrafePlan =
+type CounterStrafeStep = { request: J2w68WriteRequest; base: Uint8Array; label: string };
+type CounterStrafePlan =
   | { kind: 'refused'; error: string }
   | { kind: 'nothing'; note: LiveNote }
   | { kind: 'run'; mode: J2w68CounterStrafeMode; steps: readonly CounterStrafeStep[]; selectsLayer: boolean; owner: object;

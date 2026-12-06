@@ -13,7 +13,7 @@ export const responseModes = ['Balanced', 'Beast', 'Eye'] as const;
 // (last-input priority on A and D); there is no configurable pair or neutral mode.
 export const socdModes = ['Off', 'WASD DKS', 'A/D SNAP'] as const;
 export const dksPhases = ['Press', 'Bottom', 'Release', 'Rest'] as const;
-export type DksPhase = typeof dksPhases[number];
+type DksPhase = typeof dksPhases[number];
 export type Trigger = { actuationMm: number; enabled: boolean; pressMm: number; releaseMm: number };
 export type Profile = {
   trigger: Trigger;

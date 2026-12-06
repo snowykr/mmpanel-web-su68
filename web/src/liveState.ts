@@ -22,22 +22,21 @@ export const disconnectedNote = 'The keyboard disconnected. Unsaved RAM edits on
 export const ramOnlyNote = 'Applied (RAM only): lost on reconnect or power cycle until it is saved to the keyboard.';
 // Every Fn release on the keyboard makes the firmware run the 08 f2 save itself
 // (unsolicited SAVE_END, claude-fn-save-* 2026-11-23); banks and layers are not saved.
-export const fnSaveNote = 'Pressing Fn on the keyboard makes the firmware save device settings and lighting, including MixTop (as 08 f2 does), so those edits may already be saved; magnetic, Programming and MixEnter edits are not affected. A Fn press during a Studio read makes it fail, and during a write or save it usually makes it unconfirmed; its SAVE_END looks like any other, so a Combo write or save whose own SAVE_END went missing at that moment rests on its readback alone.';
 export const driverRamOnlyNote = 'Applied (RAM only): lost on reconnect or power cycle unless saved; any Fn release on the keyboard also saves device settings and lighting.';
 // MixEnter has its own save (08 c5); a Fn release did not keep it (claude-phys2-20261123t065213z).
-export const meRamOnlyNote = 'Applied (RAM only): lost on reconnect or power cycle until "Save MixEnter" saves it; a Fn release on the keyboard does not save MixEnter.';
+const meRamOnlyNote = 'Applied (RAM only): lost on reconnect or power cycle until "Save MixEnter" saves it; a Fn release on the keyboard does not save MixEnter.';
 // The sequence pages report saved steps only (claude-f-macro, claude-w-limits-*).
-export const macroStepsNote = 'The steps were sent once, but the keyboard cannot report unsaved macro steps; "Save Programming layer" saves them and then reads them back.';
-export const comboSavedNote = 'Combo writes save themselves: the keyboard wrote the slot to flash at once (there is nothing to save and no unsaved entry).';
+const macroStepsNote = 'The steps were sent once, but the keyboard cannot report unsaved macro steps; "Save Programming layer" saves them and then reads them back.';
+const comboSavedNote = 'Combo writes save themselves: the keyboard wrote the slot to flash at once (there is nothing to save and no unsaved entry).';
 
-export function ramOnlyNoteFor(family: UnsavedFamily | null) {
+function ramOnlyNoteFor(family: UnsavedFamily | null) {
   return family === 'driver' ? driverRamOnlyNote : family === 'me' ? meRamOnlyNote : ramOnlyNote;
 }
 
 // One entry per table a save command persists.
 export type UnsavedFamily = 'm1' | 'm2' | 'm3' | 'p1' | 'p2' | 'p3' | 'driver' | 'me';
 export type UnsavedEntry = { family: UnsavedFamily; changes: readonly string[] };
-export const unsavedFamilyLabels: Record<UnsavedFamily, string> = {
+const unsavedFamilyLabels: Record<UnsavedFamily, string> = {
   m1: 'Magnetic bank M1', m2: 'Magnetic bank M2', m3: 'Magnetic bank M3',
   p1: 'Programming layer 1', p2: 'Programming layer 2', p3: 'Programming layer 3',
   driver: 'Device settings and lighting (08 f2)', me: 'MixEnter',
@@ -93,10 +92,6 @@ export function unconfirmedMacroRecords(state: LiveState, layer: number, owner: 
     .map(([key]) => Number(key.split(':')[1]));
 }
 
-export function knownMacroStepsOf(state: LiveState, layer: number, row: number, col: number) {
-  return state.macroSteps[macroKey(layer, row, col)];
-}
-
 // KEY writes that can replace a macro: a macro write, a reset, and since a set
 // over a macro record ends it (claude-x-keyover-20261123t144443z) every set.
 const keySetKinds: readonly J2w68WriteRequest['kind'][] = ['key-remap', 'key-mouse', 'key-dks', 'key-dks-mouse', 'key-fn', 'key-media'];
@@ -123,13 +118,8 @@ function setMacroSteps(state: LiveState, layer: number, row: number, col: number
   return { ...state, macroSteps, macroDevice: empty ? null : sameDevice && state.macroDevice ? state.macroDevice : owner };
 }
 
-// A task's outcome applies only if no disconnect happened since it started.
-export function isCurrent(state: LiveState, generation: number) {
-  return state.generation === generation;
-}
-
 // Something on the keyboard is now RAM-only: list it under its save family.
-export function recordUnsaved(state: LiveState, family: UnsavedFamily | null, change: string, owner: object): LiveState {
+function recordUnsaved(state: LiveState, family: UnsavedFamily | null, change: string, owner: object): LiveState {
   if (!family) return state;
   const sameDevice = state.unsavedDevice === null || isSameLiveDevice(state.unsavedDevice, owner);
   return {
@@ -486,11 +476,6 @@ export function afterMagneticEdit(state: LiveState, outcome: {
     detail: `${where}: verified against all three banks and DEV_INIT. ${ramOnlyNote}` } };
 }
 
-// Run a task's transition only if no disconnect happened since it started.
-export function applyIfCurrent<T extends { state: LiveState }>(state: LiveState, generation: number, transition: (state: LiveState) => T): T | null {
-  return isCurrent(state, generation) ? transition(state) : null;
-}
-
 // A batch of one-record writes on one handle (per-key lighting), each its own
 // verified transaction, stopped at the first result that is not applied or
 // unchanged or at the first refusal. Every result that ran is adopted like a
@@ -579,10 +564,6 @@ export function rebootSettingLabel(field: J2w68RebootDevField, value: number) {
 // be saved (the shown image, only that field changed) and every unsaved entry of
 // this keyboard, all of which the reboot discards (DEV changes in the 08 f2 entry
 // are saved with DEV_INIT).
-export function fpsEnhanceConfirmation(state: LiveState, value: 0 | 1) {
-  return rebootConfirmation(state, 'fpsEnhance', value);
-}
-
 export function rebootConfirmation(state: LiveState, field: J2w68RebootDevField, value: 0 | 1) {
   const setting = rebootSettings[field];
   const index = J2W68_DEV_CFG_FIELDS.indexOf(field);
@@ -608,10 +589,6 @@ export function rebootConfirmation(state: LiveState, field: J2w68RebootDevField,
 // generation is kept, so the reboot task itself still reports its outcome.
 export function rebootedState(state: LiveState): LiveState {
   return { ...emptyLiveState, generation: state.generation };
-}
-
-export function afterFpsEnhance(state: LiveState, result: J2w68DevRebootResult, value: 0 | 1) {
-  return afterDevReboot(state, result, value);
 }
 
 export function afterDevReboot(state: LiveState, result: J2w68DevRebootResult, value: 0 | 1): { state: LiveState; note: LiveNote } {

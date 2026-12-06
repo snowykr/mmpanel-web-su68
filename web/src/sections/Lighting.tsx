@@ -22,7 +22,7 @@ import { LightNumber, LightSwitch, lightLabels } from './lightingShared';
 const modeOnlyPresetLabels: Record<number, string> = {
   [J2W68_MB_MODE.NONE]: 'None', [J2W68_MB_MODE.ASSOCIATE]: 'Associate', [J2W68_MB_MODE.DARK]: 'Dark',
 };
-export const presetLabel = (mode: number) => lightEffects.find(effect => effect.index === mode)?.label ?? modeOnlyPresetLabels[mode] ?? `Preset ${mode}`;
+const presetLabel = (mode: number) => lightEffects.find(effect => effect.index === mode)?.label ?? modeOnlyPresetLabels[mode] ?? `Preset ${mode}`;
 const mcLabels: Record<string, string> = {
   breath: 'Breath', gradient: 'Gradient', stream: 'Stream', star: 'Star', apmGradient: 'APM gradient', apmStream: 'APM stream',
   normally: 'Static', blink: 'Blink', apmReptile: 'APM reptile', timer: 'Timer', bump: 'Bump', lazer: 'Laser', horse: 'Horse',

@@ -13,7 +13,7 @@ import { encodeJ2w68KeyEdit } from './encode_j2w68_edit.ts';
 import {
   J2W68_CBK_CMD, J2W68_COLUMNS, J2W68_COMBO_PAIRS, J2W68_COMBO_SLOTS, J2W68_DEV_CFG_FIELDS, J2W68_FORBIDDEN_MASTER_CMD,
   J2W68_FORBIDDEN_SUBTYPE, J2W68_HEAD, J2W68_IMAGE_BYTES, J2W68_KEY_CRC_IDS, J2W68_KEY_MODE, J2W68_MAG_CFG_CMD, J2W68_MAG_CRC_IDS,
-  J2W68_MASTER_CMD, J2W68_MB_LIGHTS, J2W68_MB_MODE, J2W68_PROG_CMD, J2W68_ROWS, J2W68_SEQ_CMD, j2w68MbLightOffset,
+  J2W68_MASTER_CMD, J2W68_MB_LIGHTS, J2W68_MB_MODE, J2W68_PROG_CMD, J2W68_ROWS, J2W68_SEQ_CMD,
   j2w68McLightOffset, J2W68_KEY_LOCK_BIT, J2W68_KEY_TYPE, J2W68_ME_CMD, J2W68_ME_UNIFY_ADDRESS, J2W68_RAPID_FIRE_MAX_INTERVAL,
   J2W68_RAPID_FIRE_MIN_INTERVAL, J2W68_REMAP_MODE, J2W68_STEP_TYPE, j2w68MouseActionOf,
   requireJ2w68KeyPosition, type J2w68DevCfgField, type J2w68MouseFields,
@@ -112,7 +112,7 @@ function keyFrame(command: number, { row, col, keyMem = 0, allStep = 0 }: KeyAdd
 // and 2 (rapid fire, stock "IsHot") with `interval` (LE16 at 17, mod.interval).
 // DES_ROW 4 / DES_COL 0 is the physical left Shift position, not a special slot.
 // Byte 8 carries the lock bit 0: the record must be unlocked (J2W68_KEY_LOCK_BIT).
-export type J2w68KeyRemap = KeyAddress & { desRow: number; desCol: number; mode?: 0 | 1 | 2; interval?: number };
+type J2w68KeyRemap = KeyAddress & { desRow: number; desCol: number; mode?: 0 | 1 | 2; interval?: number };
 
 function remapMode(mode: number, interval: number) {
   int('remap mode', mode, 0, 2);
@@ -148,7 +148,7 @@ function writeMouse(logical: Uint8Array, fields: J2w68MouseFields) {
 // MOD with KEY_TYPE 1: a mouse target (claude-x-key2-20261123t150743z: left
 // click → type 1, ms_button 1, mode 1; wheel up; move up y −8). Every frame
 // rewrites all four mouse fields; the type-0 target row/column stay as they are.
-export type J2w68KeyMouseRemap = KeyAddress & { mouse: J2w68MouseFields; mode?: 1 | 2; interval?: number };
+type J2w68KeyMouseRemap = KeyAddress & { mouse: J2w68MouseFields; mode?: 1 | 2; interval?: number };
 
 export function encodeJ2w68KeyMouseRemap({ mouse, mode = 1, interval = 0, ...address }: J2w68KeyMouseRemap) {
   if (mode !== 1 && mode !== 2) throw new RangeError('A mouse remap uses mode 1 or 2 (rapid fire)');
@@ -164,7 +164,7 @@ export function encodeJ2w68KeyMouseRemap({ mouse, mode = 1, interval = 0, ...add
 // LOCK (stock "disable", 禁用): byte 8 = locked << 4 and nothing from byte 9 on.
 // A frame whose lock bit differs from the record's changes only key_t.locked
 // (claude-x-key2, both directions). Physical effect not observed.
-export type J2w68KeyLock = KeyAddress & { locked: 0 | 1 };
+type J2w68KeyLock = KeyAddress & { locked: 0 | 1 };
 
 export function encodeJ2w68KeyLock({ locked, ...address }: J2w68KeyLock) {
   const logical = keyFrame(J2W68_PROG_CMD.PROG_SINGE_SET, address);
@@ -174,7 +174,7 @@ export function encodeJ2w68KeyLock({ locked, ...address }: J2w68KeyLock) {
 
 // FN: KEY_MODE 3 with LAYER_NUM at byte 9. Stock sends 1. A complete-page
 // effect of LAYER_NUM (layer_key_t.layer_num) has not been measured.
-export type J2w68KeyFn = KeyAddress & { layerNum?: number };
+type J2w68KeyFn = KeyAddress & { layerNum?: number };
 
 export function encodeJ2w68KeyFn({ layerNum = 1, ...address }: J2w68KeyFn) {
   const logical = keyFrame(J2W68_PROG_CMD.PROG_SINGE_SET, address);
@@ -185,7 +185,7 @@ export function encodeJ2w68KeyFn({ layerNum = 1, ...address }: J2w68KeyFn) {
 
 // MEDIA: KEY_MODE 2 with media_key_t { index, data } at bytes 9 and 10
 // (MEIDA_BYTE, MEIDA_DATA) and MEIDA_UP_CLEAR at byte 11 (stock sends 0).
-export type J2w68KeyMedia = KeyAddress & { index: number; data: number; upClear?: number };
+type J2w68KeyMedia = KeyAddress & { index: number; data: number; upClear?: number };
 
 export function encodeJ2w68KeyMedia({ index, data, upClear = 0, ...address }: J2w68KeyMedia) {
   const logical = keyFrame(J2W68_PROG_CMD.PROG_SINGE_SET, address);
@@ -202,7 +202,7 @@ export function encodeJ2w68KeyMedia({ index, data, upClear = 0, ...address }: J2
 // MMPanel sends its DKS "apply to all": the target takes the DKS assignment and
 // every one of the 75 records of the active page takes dks.interval (record
 // +62, LE16) (claude-x-dksall-20261123t181930z, interval 42 on layer 1).
-export type J2w68KeyDks = KeyAddress & { desRow: number; desCol: number; interval: number; intervalToAll?: boolean };
+type J2w68KeyDks = KeyAddress & { desRow: number; desCol: number; interval: number; intervalToAll?: boolean };
 
 export function encodeJ2w68KeyDks({ desRow: row1, desCol: col0, interval, intervalToAll = false, ...address }: J2w68KeyDks) {
   if (typeof intervalToAll !== 'boolean') throw new RangeError('intervalToAll must be true or false');
@@ -219,7 +219,7 @@ export function encodeJ2w68KeyDks({ desRow: row1, desCol: col0, interval, interv
 // dks type 1, dks ms_button 1; the DKS pair row/column stay as they are).
 // The stock DKS mouse method stores the same codes as the remap; Studio offers
 // the three buttons only.
-export type J2w68KeyDksMouse = KeyAddress & { button: 1 | 2 | 4; interval: number };
+type J2w68KeyDksMouse = KeyAddress & { button: 1 | 2 | 4; interval: number };
 
 export function encodeJ2w68KeyDksMouse({ button, interval, ...address }: J2w68KeyDksMouse) {
   if (button !== 1 && button !== 2 && button !== 4) throw new RangeError('A DKS mouse target is button 1, 2 or 4');
@@ -233,7 +233,7 @@ export function encodeJ2w68KeyDksMouse({ button, interval, ...address }: J2w68Ke
 // PROG_SINGE_RESET: restores the key_t to its factory default except the six
 // macro words. `allStep` is the page's total macro step count that remains
 // after the reset (stock ResetKey writes it at bytes 4–5).
-export type J2w68KeyReset = KeyAddress;
+type J2w68KeyReset = KeyAddress;
 
 export function encodeJ2w68KeyReset(address: J2w68KeyReset) {
   return settingsFrame(keyFrame(J2W68_PROG_CMD.PROG_SINGE_RESET, address));
@@ -273,7 +273,7 @@ export function encodeJ2w68CounterStrafe(mode: J2w68CounterStrafeMode, allStep: 
 export type J2w68MacroStep = { row: number; col: number; down: boolean; interval: number; button?: 1 | 2 | 4 };
 
 export const isJ2w68MouseStep = (step: { button?: number }) => step.button !== undefined && step.button !== 0;
-export type J2w68Macro = KeyAddress & {
+type J2w68Macro = KeyAddress & {
   allStep: number; isRoll: 0 | 1; isCombo: 0 | 1; rollDelay: number; steps: readonly J2w68MacroStep[];
 };
 
@@ -335,7 +335,7 @@ export function encodeJ2w68Macro(macro: J2w68Macro) {
 // is taken as that LE32 value. Each save is answered by SAVE_END after ~615 ms
 // (KEY), ~340 ms (ME) or ~175 ms (MAG).
 
-export type J2w68Token = Uint8Array | number;
+type J2w68Token = Uint8Array | number;
 
 function tokenBytes(token: J2w68Token) {
   if (token instanceof Uint8Array) {
@@ -387,7 +387,7 @@ export function encodeJ2w68DriverEnd() {
 // sent in a brief enumeration window, and 3 (Energy) was never tried.
 
 const frozenDevFields: readonly J2w68DevCfgField[] = ['devMode', 'transMode'];
-export const J2W68_REBOOT_DEV_FIELDS = ['fpsEnhance', 'pfmMode'] as const satisfies readonly J2w68DevCfgField[];
+const J2W68_REBOOT_DEV_FIELDS = ['fpsEnhance', 'pfmMode'] as const satisfies readonly J2w68DevCfgField[];
 export type J2w68RebootDevField = typeof J2W68_REBOOT_DEV_FIELDS[number];
 const devFlagFields: readonly J2w68DevCfgField[] = [
   'cbkActived', 'isWinLock', 'wirelessSleep', 'fastSleep', 'isFnAltSwap', 'fpsEnhance',
@@ -476,24 +476,10 @@ export function encodeJ2w68MbPreset({ mode, dir, speed1, speed2, isCustomRgb, r,
   return settingsFrame(logical);
 }
 
-// The frame that writes a preset's stored record back as read from page 0x06.
-// Hardware: this restored every one of the 21 records and activated the preset.
-export function encodeJ2w68MbPresetFromPage(page: Uint8Array, mode: number) {
-  if (!(page instanceof Uint8Array) || page.length !== J2W68_IMAGE_BYTES.MB) {
-    throw new RangeError('MB restoration requires a complete 218-byte page 0x06');
-  }
-  const o = j2w68MbLightOffset(mode);
-  const view = new DataView(page.buffer, page.byteOffset, page.byteLength);
-  return encodeJ2w68MbPreset({
-    mode, dir: page[o], isCustomRgb: page[o + 2], r: page[o + 3], g: page[o + 4], b: page[o + 5],
-    speed1: view.getUint16(o + 6, true), speed2: view.getUint16(o + 8, true),
-  });
-}
-
 // EQ variant (MODE 1). back_speed and spec_style ride in the SPEED1/SPEED2
 // positions; the main and six spectrum gains are sent but no readable page
 // reflects them, so they cannot be verified or restored from the device.
-export type J2w68MbEq = {
+type J2w68MbEq = {
   mode: number; backMode: number; backSpeed: number; specStyle: number; mainGain: number; specGains: readonly number[];
 };
 
@@ -532,19 +518,6 @@ export function encodeJ2w68McMode({ mode, speed1, speed2, isCustomRgb, r, g, b }
   return settingsFrame(logical);
 }
 
-// The frame that writes a mode's mc_light record back as read from page 0x09.
-export function encodeJ2w68McModeFromPage(page: Uint8Array, mode: number) {
-  if (!(page instanceof Uint8Array) || page.length !== J2W68_IMAGE_BYTES.MC) {
-    throw new RangeError('MC restoration requires a complete 106-byte page 0x09');
-  }
-  const o = j2w68McLightOffset(mode);
-  const view = new DataView(page.buffer, page.byteOffset, page.byteLength);
-  return encodeJ2w68McMode({
-    mode, isCustomRgb: page[o], r: page[o + 1], g: page[o + 2], b: page[o + 3],
-    speed1: view.getUint16(o + 4, true), speed2: view.getUint16(o + 6, true),
-  });
-}
-
 // ---------------------------------------------------------------------------
 // MT (`08 08 01 <col> <row> <actived> <mode> <a> <r> <g> <b>`): one MixTop record
 // (single set; the all-data start 7 is not encoded). No reply frame. actived is
@@ -554,7 +527,7 @@ export function encodeJ2w68McModeFromPage(page: Uint8Array, mode: number) {
 // (record col × 5 + row). Which fields a frame stores is in j2w68_expect.ts.
 // MT and MC/MB are saved by DRIVER_ED, ME by ME_CRC.
 
-export type J2w68MixTopFrame = { row: number; col: number; actived: number; mode: number; a: number; r: number; g: number; b: number };
+type J2w68MixTopFrame = { row: number; col: number; actived: number; mode: number; a: number; r: number; g: number; b: number };
 
 export function encodeJ2w68MixTop({ row, col, actived, mode, a, r, g, b }: J2w68MixTopFrame) {
   requireJ2w68KeyPosition(row, col);
@@ -565,7 +538,7 @@ export function encodeJ2w68MixTop({ row, col, actived, mode, a, r, g, b }: J2w68
   return settingsFrame(logical);
 }
 
-export type J2w68MixEnterFrame = {
+type J2w68MixEnterFrame = {
   row: number; col: number; locked: number; mode: number; follow?: number; custom: number; r: number; g: number; b: number;
 };
 
@@ -583,7 +556,7 @@ export function encodeJ2w68MixEnter({ row, col, locked, mode, follow = 0, custom
 // [8..11), all as sent (modes 4 and 2); the locked byte is sent as 0 (stock
 // skips it for ff ff). LIGHT_CFG enter_unify selects the header effect for all
 // keys (static; physical effect not observed). Modes 1–4 (stock me_mode_t).
-export type J2w68MixEnterUnify = { mode: number; custom: number; r: number; g: number; b: number };
+type J2w68MixEnterUnify = { mode: number; custom: number; r: number; g: number; b: number };
 
 export function encodeJ2w68MixEnterUnify({ mode, custom, r, g, b }: J2w68MixEnterUnify) {
   const logical = new Uint8Array(20);
@@ -614,7 +587,7 @@ export function encodeJ2w68MixEnterReset(at: { row: number; col: number } | 'hea
 // ~170 ms. The physical effect of a combo has not been tested.
 
 export type J2w68ComboKey = { row: number; col: number };
-export type J2w68ComboSet = { slot: number; actived?: 0 | 1; keys: readonly J2w68ComboKey[] };
+type J2w68ComboSet = { slot: number; actived?: 0 | 1; keys: readonly J2w68ComboKey[] };
 
 function comboFrame(command: number, { slot, actived = 1, keys }: J2w68ComboSet) {
   if (!Array.isArray(keys) || keys.length < 1 || keys.length > J2W68_COMBO_PAIRS) {
@@ -648,7 +621,7 @@ export function encodeJ2w68ComboReset(slot: number) {
 // out as CBK_TRIG_SET with the trigger pairs and 1 as CBK_CMD_SET with the
 // command pairs; a trigger set with 1 over 0 and a command set with 0 were not
 // measured and cannot be produced here. No stock frame carries is_actived 0.
-export type J2w68ComboPair = { row: number; col: number };
+type J2w68ComboPair = { row: number; col: number };
 export function encodeJ2w68ComboActive({ slot, actived, pairs }: { slot: number; actived: 0 | 1; pairs: readonly J2w68ComboPair[] }) {
   if (!Array.isArray(pairs) || pairs.length !== J2W68_COMBO_PAIRS) throw new RangeError('The slot\'s five stored pairs are required');
   const unused = ({ row, col }: J2w68ComboPair) => row === 0xff && col === 0xff;

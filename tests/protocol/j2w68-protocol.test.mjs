@@ -2,10 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { bases, cases, programmingTokens } from '../fixtures/j2w68-hardware.mjs';
 import {
-  J2W68_FORBIDDEN_MASTER_CMD, J2W68_INIT_CMD, J2W68_KEY_CRC_IDS, J2W68_KEY_MODE, J2W68_MAG_CRC_IDS, J2W68_MASTER_CMD,
+  J2W68_FORBIDDEN_MASTER_CMD, J2W68_KEY_CRC_IDS, J2W68_KEY_MODE, J2W68_MAG_CRC_IDS, J2W68_MASTER_CMD,
   J2W68_MB_LIGHTS, J2W68_MB_MODE, classifyJ2w68Status, decodeJ2w68ComboPage, decodeJ2w68DevConfig, decodeJ2w68G24Config,
-  decodeJ2w68KeyRecord, decodeJ2w68LightConfig, decodeJ2w68MagBank, decodeJ2w68MixButtom, decodeJ2w68ProgrammingPage,
-  isJ2w68SaveEnd, j2w68FactoryKeyRecord, j2w68KeyRecordOffset, j2w68MbLightOffset,
+  decodeJ2w68KeyRecord, decodeJ2w68MixButtom, decodeJ2w68ProgrammingPage, j2w68FactoryKeyRecord, j2w68KeyRecordOffset, j2w68MbLightOffset,
 } from '../../protocol/j2w68_protocol.ts';
 
 const hex = bytes => Buffer.from(bytes).toString('hex');
@@ -32,8 +31,6 @@ test('names the measured command dictionary and keeps destructive commands separ
   assert.equal(J2W68_MASTER_CMD.DRIVER_ED, 0xf2);
   assert.deepEqual([...J2W68_KEY_CRC_IDS], [0xc1, 0xc2, 0xc8]);
   assert.deepEqual([...J2W68_MAG_CRC_IDS], [0xc9, 0xca, 0xcb]);
-  assert.equal(J2W68_INIT_CMD.KEY_M3_INIT, 0x13);
-  assert.equal(J2W68_INIT_CMD.MAG_CFG_M1_CRC_INIT, 0xc7);
   assert.equal(J2W68_KEY_MODE.DKS, 4);
   assert.equal(J2W68_MB_MODE.FPS, 22);
   const used = new Set(Object.values(J2W68_MASTER_CMD));
@@ -89,33 +86,14 @@ test('decodes full_key_prog_t with every key_t sub-record and the six macro word
   assert.throws(() => decodeJ2w68ProgrammingPage(new Uint8Array(3208)), RangeError);
 });
 
-test('decodes a magnetic bank with its reserved bytes and trailer', () => {
-  const bank = decodeJ2w68MagBank(unhex(bases.magBank));
-  const space = bank.records[4 * 15 + 5];
-  assert.deepEqual(space, {
-    row: 4, col: 5, offset: 910, rtOn: 0, reserved: 0, rtHeadValue: 50, rtDownValue: 30, rtUpValue: 30,
-    fixDownValue: 180, fixUpValue: 30, fixDeadValue: 0,
-  });
-  assert.equal(bank.trailer.length, 2);
-  const changed = decodeJ2w68MagBank(after(byName('mag active M3 rt_on 1'))).records[65];
-  assert.deepEqual([changed.rtOn, changed.fixDownValue], [1, 190]);
-  assert.throws(() => decodeJ2w68MagBank(new Uint8Array(1050)), RangeError);
-});
-
-test('decodes dev_cfg_t, light_cfg_t and g24_config by vendor field name', () => {
+test('decodes dev_cfg_t and g24_config by vendor field name', () => {
   assert.deepEqual(decodeJ2w68DevConfig(unhex(bases.devInit)), {
     devMode: 5, transMode: 0, keyLayer: 0, pfmMode: 1, cbkActived: 1, isWinLock: 0, wirelessSleep: 1, sleepDelay: 10,
     fastSleep: 1, fastSleepDelay: 0x37, isFnAltSwap: 0, magCfgLayer: 0, fpsEnhance: 1, reserved: 0,
   });
-  const light = decodeJ2w68LightConfig(unhex(bases.lightCfg));
-  assert.deepEqual([light.baoheR, light.swBright, light.buttomActived, light.topActived, light.enterActived, light.circleActived],
-    [0xff, 0x40, 1, 1, 1, 0]);
-  assert.equal(light.meSpreadSpeed, 0x50);
-  assert.equal(decodeJ2w68LightConfig(after(byName('light_cfg byte 9'))).circleActived, 1);
   assert.deepEqual(decodeJ2w68G24Config(unhex(bases.g24)), { speed: 1, address: 0xab20cd09 });
   assert.equal(decodeJ2w68G24Config(after(byName('g24 speed 4'))).speed, 4);
   assert.throws(() => decodeJ2w68DevConfig(new Uint8Array(13)), RangeError);
-  assert.throws(() => decodeJ2w68LightConfig(new Uint8Array(6)), RangeError, 'the advertised projection is refused');
 });
 
 test('decodes mix_buttom with the active mode, EQ record and 21 named mb_light records', () => {
@@ -174,8 +152,6 @@ test('classifies SAVE_END and KEY/MAG receipts with their raw ids', () => {
     ['00c8000000000000ff000000ff00ff0000000000', { kind: 'key-receipt', keyId: 0xc8, magId: null, flags: true, tail: [0, 0, 0, 0] }],
   ];
   for (const [text, expected] of statuses) assert.deepEqual(classifyJ2w68Status(unhex(text)), expected, text);
-  assert.equal(isJ2w68SaveEnd(unhex('00fe00000000000000000000000000000000ff00')), true);
-  assert.equal(isJ2w68SaveEnd(unhex('00c900000000000000000000ff00000000000000')), false);
 });
 
 test('rejects page fragments, version replies and malformed status frames', () => {

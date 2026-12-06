@@ -20,9 +20,9 @@ export function encodeJ2w68CalibrationEnd() {
 
 // Page 0x18: 75 records of 6 bytes, `{ u16 first field, u16 min, u16 max }` (LE).
 export const J2W68_CAL_PAGE_BYTES = 450;
-export const J2W68_CAL_RECORD_BYTES = 6;
+const J2W68_CAL_RECORD_BYTES = 6;
 // Every record after Fn + O and on a factory keyboard (claude-phys17c-after-20261205t140553z).
-export const J2W68_CAL_UNCALIBRATED_RECORD = [0x00, 0x00, 0xfc, 0x08, 0xc4, 0x09] as const;
+const J2W68_CAL_UNCALIBRATED_RECORD = [0x00, 0x00, 0xfc, 0x08, 0xc4, 0x09] as const;
 
 // The 68 stock-labelled positions in row-major order (row 0: 15 keys, row 1: 15,
 // row 2: 14, row 3: 14, row 4: 10). The stream's key index (byte 5) counts these
@@ -32,9 +32,8 @@ export const J2W68_CAL_UNCALIBRATED_RECORD = [0x00, 0x00, 0xfc, 0x08, 0xc4, 0x09
 // press order.
 export const J2W68_CAL_KEYS: readonly { row: number; col: number }[] = Array.from({ length: J2W68_ROWS }, (_, row) =>
   Array.from({ length: J2W68_COLUMNS }, (_, col) => ({ row, col }))).flat().filter(({ row, col }) => isJ2w68StockKey(row, col));
-export const J2W68_CAL_KEY_COUNT = J2W68_CAL_KEYS.length; // 68
 
-export type J2w68CalRecord = { row: number; col: number; stock: boolean; first: number; min: number; max: number };
+type J2w68CalRecord = { row: number; col: number; stock: boolean; first: number; min: number; max: number };
 
 export function decodeJ2w68CalibrationPage(page: Uint8Array): J2w68CalRecord[] {
   if (!(page instanceof Uint8Array) || page.length !== J2W68_CAL_PAGE_BYTES) {

@@ -22,7 +22,6 @@ import type { J2w68CounterStrafeMode, J2w68RebootDevField } from '../../protocol
 import type { J2w68Bank } from '../../protocol/read_j2w68';
 import { createTraceBuffer, type TraceBuffer } from './traceBuffer';
 
-export { ramOnlyNote };
 const traceLimit = 120;
 function hex(wire: Uint8Array) {
   return Array.from(wire, value => value.toString(16).padStart(2, '0')).join(' ');
@@ -50,7 +49,7 @@ export type LivePageSummary = {
 
 type BatchResult = Su68BatchChange & { applied: number; skipped: number; failure: Su68BatchEditError | null };
 export type LiveBatchSummary = BatchResult & { readback: ReturnType<Su68BatchEditError['compareReadback']> };
-export type LiveWriteNote = LiveNote;
+type LiveWriteNote = LiveNote;
 
 function message(failure: unknown) {
   return failure instanceof Error ? failure.message : String(failure);

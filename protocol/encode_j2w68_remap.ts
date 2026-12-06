@@ -29,7 +29,7 @@ export const modeOffTable = 0x0a;
 export const wasdDksTable = 0x09;
 export const snapOnTable = 0x0b;
 
-export type CounterStrakeMode = 'off' | 'wasdDks' | 'snap';
+type CounterStrakeMode = 'off' | 'wasdDks' | 'snap';
 
 const counterStrakeValues: Record<CounterStrakeMode, number> = { off: 0, wasdDks: J2W68_KEY_MODE.DKS, snap: J2W68_KEY_MODE.SNAP };
 
@@ -80,7 +80,7 @@ function isOrdinaryProgrammingRecord(candidate: Uint8Array | null, keyIndex: num
     candidate[start + 20] === 0 && candidate[start + 21] === 0;
 }
 
-export type ProgrammingBindingReadback = { keyIndex: number } & (
+type ProgrammingBindingReadback = { keyIndex: number } & (
   | { kind: 'target'; row: number; column: number }
   | { kind: 'media'; mediaType: number; mediaIndex: number }
   | { kind: 'fn' | 'dks' | 'unknown' }

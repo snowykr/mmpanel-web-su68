@@ -4,7 +4,7 @@ import { bases, cases } from '../fixtures/j2w68-hardware.mjs';
 import { frameJ2w68Output } from '../../protocol/decode_j2w68.ts';
 import {
   encodeJ2w68ComboCommand, encodeJ2w68ComboTrigger, encodeJ2w68DevConfig, encodeJ2w68KeyDks, encodeJ2w68KeyFn, encodeJ2w68KeyMedia,
-  encodeJ2w68KeyRemap, encodeJ2w68KeyReset, encodeJ2w68Macro, encodeJ2w68MacroHeader, encodeJ2w68MbPreset, encodeJ2w68McMode, encodeJ2w68McModeFromPage,
+  encodeJ2w68KeyRemap, encodeJ2w68KeyReset, encodeJ2w68Macro, encodeJ2w68MacroHeader, encodeJ2w68MbPreset, encodeJ2w68McMode,
   encodeJ2w68MagSingleReset, j2w68FrameLogical,
 } from '../../protocol/j2w68_frames.ts';
 import {
@@ -13,6 +13,7 @@ import {
   expectJ2w68ProgrammingAfter, hasJ2w68MacroLeftovers, maskJ2w68MacroWords,
 } from '../../protocol/j2w68_expect.ts';
 import { J2W68_MB_LIGHTS } from '../../protocol/j2w68_protocol.ts';
+import { predictJ2w68Write } from '../../protocol/j2w68_transaction.ts';
 
 const unhex = text => Uint8Array.from(Buffer.from(text, 'hex'));
 const hex = bytes => Buffer.from(bytes).toString('hex');
@@ -272,9 +273,11 @@ test('MC expectations reproduce the measured MixCircle modes (claude-k-auxlight,
   for (const [frame, changes] of cases) {
     assert.deepEqual(expectJ2w68MixCircleAfter(mcPage, frameJ2w68Output(unhex(frame))), patch(changes), frame);
   }
-  // The restoration frames written in the run reproduce the original records.
-  assert.equal(Buffer.from(j2w68FrameLogical(encodeJ2w68McModeFromPage(mcPage, 3))).toString('hex'), '080b00037017000000ff00ff0000000000000000');
-  assert.equal(Buffer.from(j2w68FrameLogical(encodeJ2w68McModeFromPage(mcPage, 1))).toString('hex'), '080b0001d4300000000000000000000000000000');
+  // The restoration frames written in the run reproduce the original records: a MixCircle
+  // request without a patch rewrites the mode's stored record as read from page 0x09.
+  const restore = mode => Buffer.from(predictJ2w68Write({ kind: 'mc', mode }, { images: { mc: mcPage } }).frames[0]).toString('hex');
+  assert.equal(restore(3), '080b00037017000000ff00ff0000000000000000');
+  assert.equal(restore(1), '080b0001d4300000000000000000000000000000');
   // gradient (record k1 at 10) stores speed1 only; blink (k7 at 58) custom, r, g, b and speed1.
   assert.deepEqual(diffJ2w68Images(mcPage, expectJ2w68MixCircleAfter(mcPage, encodeJ2w68McMode({ mode: 4, speed1: 0x0201, speed2: 9, isCustomRgb: 1, r: 1, g: 2, b: 3 }))),
     [0, 14, 15]);

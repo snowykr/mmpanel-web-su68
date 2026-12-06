@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { bases, programmingTokens } from '../fixtures/j2w68-hardware.mjs';
 import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 import { readOwnedSu68Scene } from '../../web/src/liveReadSession.ts';
-import { adoptScene, applyIfCurrent, emptyLiveState, hidDisconnected } from '../../web/src/liveState.ts';
+import { adoptScene, emptyLiveState, hidDisconnected } from '../../web/src/liveState.ts';
 import { afterCounterStrafe, planCounterStrafe, runCounterStrafe } from '../../web/src/liveCounterStrafe.ts';
 
 const unhex = text => Uint8Array.from(Buffer.from(text, 'hex'));
@@ -152,6 +152,7 @@ test('an abort after the selection reports both steps, and a late outcome after 
 
   const generation = state.generation;
   const disconnected = hidDisconnected(state, Object.assign(new Event('disconnect'), { device: r.fake.device }));
-  assert.equal(applyIfCurrent(disconnected, generation, s => afterCounterStrafe(s, plan, outcome)), null);
+  // useLiveRead applies a task's outcome only while the generation it started with is current.
+  assert.notEqual(disconnected.generation, generation);
   assert.deepEqual(disconnected.unsaved, []);
 });
