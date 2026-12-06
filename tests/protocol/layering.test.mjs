@@ -2,18 +2,15 @@ import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import ts from 'typescript';
+import { importSpecifiers as specifiersOf } from '../support/import-specifiers.mjs';
 
 // The device library must stay usable without the app: protocol/ imports only
 // itself, and the app reaches device code only through protocol/, never the
-// offline analysis scripts in tools/. Specifiers come from TypeScript's own
-// pre-processor, which sees every import and export form (type-only,
-// side-effect, re-export, dynamic, comments anywhere).
+// offline analysis scripts in tools/.
 const root = path.resolve(import.meta.dirname, '..', '..');
-const specifiersOf = text => ts.preProcessFile(text, true, true).importedFiles.map(file => file.fileName);
 const specifiers = file => specifiersOf(readFileSync(file, 'utf8'));
 const sources = dir => readdirSync(dir, { recursive: true, withFileTypes: true })
-  .filter(entry => entry.isFile() && /\.tsx?$/.test(entry.name))
+  .filter(entry => entry.isFile() && /\.(?:[cm]?[jt]s|[jt]sx)$/.test(entry.name))
   .map(entry => path.join(entry.parentPath, entry.name));
 
 test('the specifier scan sees every import form', () => {

@@ -101,7 +101,6 @@ test('reads M2 after the M1 exchange, matching the stock bank order', async () =
   assert.equal(snapshot.records.length, 75);
   assert.equal(snapshot.rawBank.length, 1052);
   assert.deepEqual([...snapshot.rawBank.subarray(2, 4)], [0x1a, 0x00]);
-  assert.equal(snapshot.records.length * 14, 1050);
 });
 
 test('reads M3 with the bank-3 selectors and reports the requested bank', async () => {
