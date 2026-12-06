@@ -36,6 +36,8 @@ function ramOnlyNoteFor(family: UnsavedFamily | null) {
 // One entry per table a save command persists.
 export type UnsavedFamily = 'm1' | 'm2' | 'm3' | 'p1' | 'p2' | 'p3' | 'driver' | 'me';
 export type UnsavedEntry = { family: UnsavedFamily; changes: readonly string[] };
+// Marks an unsaved entry whose operation was cut off: auto-save leaves that table to an explicit Save.
+export const outcomeUnknownMark = 'outcome unknown';
 const unsavedFamilyLabels: Record<UnsavedFamily, string> = {
   m1: 'Magnetic bank M1', m2: 'Magnetic bank M2', m3: 'Magnetic bank M3',
   p1: 'Programming layer 1', p2: 'Programming layer 2', p3: 'Programming layer 3',
@@ -183,16 +185,20 @@ export function adoptScene(current: LiveState, next: LiveScene): LiveState {
   const state = resetUnsavedForDevice(current, next);
   const scene = mergeLiveScene(state.scene, next);
   let snapshot = state.snapshot;
+  const same = (a?: Uint8Array, b?: Uint8Array) => a === b || (!!a && !!b && a.length === b.length && a.every((v, i) => v === b[i]));
   if (snapshot) {
     const updated = snapshotFromScene(mergeLiveScene(sceneFromSnapshot(snapshot), next), snapshot.bank);
-    const same = (a?: Uint8Array, b?: Uint8Array) => a === b || (!!a && !!b && a.length === b.length && a.every((v, i) => v === b[i]));
     const unchanged = updated && updated.crc === snapshot.crc && same(updated.rawBank, snapshot.rawBank) &&
       same(updated.configuration, snapshot.configuration);
     if (updated && !unchanged && isSameLiveDevice(updated, snapshot)) snapshot = updated;
   }
   // A fresh read of a self-saving page shows what an interrupted write left.
   const selfSavedUnknown = state.selfSavedUnknown.filter(entry => !next.images[entry.image]);
-  const adopted = { ...state, scene, snapshot, selfSavedUnknown };
+  // A save gives the bank a new token and leaves its bytes alone: "Restore previous" of the last
+  // edit still refers to this bank, so it follows the snapshot. Any other change ends it, as before.
+  const previous = state.previous && snapshot && state.snapshot && snapshot !== state.snapshot && state.previous.snapshot === state.snapshot
+    && same(snapshot.rawBank, state.snapshot.rawBank) ? { ...state.previous, snapshot } : state.previous;
+  const adopted = { ...state, scene, snapshot, previous, selfSavedUnknown };
   return selfSavedUnknown.length === state.selfSavedUnknown.length ? adopted : releaseUnsavedDevice(adopted);
 }
 
@@ -277,7 +283,7 @@ export function sessionDisconnected(state: LiveState, inFlight: InFlightTask | n
     };
   }
   for (const family of inFlight?.families ?? []) {
-    next = recordUnsaved(next, family, `${inFlight!.label}: outcome unknown (Disconnect was pressed while it was in progress; read the keyboard again)`, inFlight!.owner);
+    next = recordUnsaved(next, family, `${inFlight!.label}: ${outcomeUnknownMark} (Disconnect was pressed while it was in progress; read the keyboard again)`, inFlight!.owner);
   }
   return next;
 }

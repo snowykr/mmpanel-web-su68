@@ -27,6 +27,14 @@ after(async () => {
   await server?.close();
 });
 
+// Auto-save is on by default in Studio. The checks drive each save themselves, so it is off for
+// every page unless the check asks for it in its own URL.
+function autoSaveOff(href) {
+  const target = new URL(href);
+  if (!target.searchParams.has('autosave')) target.searchParams.set('autosave', '0');
+  return target.href;
+}
+
 for (const file of files) {
   const checks = Object.entries(await import(path.join(import.meta.dirname, file))).filter(([, value]) => typeof value === 'function');
   for (const [name, check] of checks) {
@@ -39,13 +47,13 @@ for (const file of files) {
         // session run only after Page.enable.
         await cdp.send('Page.enable');
         const page = {
-          goto: href => raw.goto(href),
+          goto: href => raw.goto(autoSaveOff(href)),
           url: async () => raw.url(),
           evaluate: (fn, arg) => raw.evaluate(fn, arg),
           cdp: (method, params) => cdp.send(method, params),
         };
         // Checks that take only the page expect Studio to be open already.
-        if (check.length < 2) await raw.goto(url);
+        if (check.length < 2) await raw.goto(autoSaveOff(url));
         await check(page, url);
       } finally {
         await context.close();

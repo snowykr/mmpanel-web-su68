@@ -142,8 +142,7 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit }: {
   if (disabled && (text !== null || drag !== null)) { setText(null); setDrag(null); }
   const shown = drag ?? raw;
   const limit = debug ? { min: 0, max: TRAVEL_RAW_MAX } : slider;
-  const parsed = text === null ? null : travelRaw(text);
-  const typed = parsed !== null && parsed >= limit.min && parsed <= limit.max ? parsed : null;
+  const typed = text === null ? null : travelRaw(text, limit.min, limit.max);
   const commit = (value: number | null) => { if (value !== null && raw !== undefined && value !== raw) onCommit(value); };
   const endDrag = () => { if (drag !== null) { commit(drag); setDrag(null); } };
   // A drag ends with the native change event (wherever the pointer is released); arrow keys end
@@ -160,7 +159,7 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit }: {
     return () => element.removeEventListener('change', onChange);
   }, []);
   return (
-    <div className="travel-row">
+    <div className="travel-row" data-editing={text !== null || drag !== null ? '' : undefined}>
       <span className="travel-label">{label}</span>
       <input ref={range} type="range" aria-label={label} min={slider.min} max={slider.max} step={sliderStep} disabled={disabled}
         value={Math.min(slider.max, Math.max(slider.min, shown ?? slider.min))}

@@ -12,12 +12,16 @@ export const travelMm = (raw: number) => (raw / TRAVEL_RAW_PER_MM).toFixed(3);
 
 // The raw value of a typed millimetre text, rounded to the nearest raw unit;
 // null when it is not a number or lies outside the 16-bit field.
-export function travelRaw(text: string): number | null {
+// The bounds apply to the typed value itself, before rounding: a value just outside a
+// bound (-0.001 mm, or 2.001 mm against raw 400) is refused, not rounded onto it.
+export function travelRaw(text: string, min = 0, max = TRAVEL_RAW_MAX): number | null {
   if (text.trim() === '') return null;
   const mm = Number(text);
-  if (!Number.isFinite(mm)) return null;
-  const raw = Math.round(mm * TRAVEL_RAW_PER_MM);
-  return raw >= 0 && raw <= TRAVEL_RAW_MAX ? raw : null;
+  if (!Number.isFinite(mm) || mm < 0) return null;
+  const scaled = mm * TRAVEL_RAW_PER_MM;
+  // 0.05 mm × 200 is 10.000000000000002: allow for the binary fraction, far below half a raw unit.
+  if (scaled < min - 1e-6 || scaled > max + 1e-6) return null;
+  return Math.round(scaled) + 0;
 }
 
 // The seven magnetic fields as the Key travel editor names them, and a value as

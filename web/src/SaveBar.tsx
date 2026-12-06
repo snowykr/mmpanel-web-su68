@@ -1,11 +1,18 @@
-import { useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { J2W68_DRIVER_SAVE_KEYS } from '../../protocol/j2w68_transaction';
 import type { J2w68SaveRequest, LiveScene } from './liveReadSession';
-import type { UnsavedFamily } from './liveState';
+import { autoSaveIdleMs, useAutoSave } from './autoSave';
+import { outcomeUnknownMark, type UnsavedEntry, type UnsavedFamily } from './liveState';
 import { activeLayerOf, keyEditsRefused, macLayerReason, programmingKeys, type WriteProps } from './sections/types';
 
 // The global save bar: how many changes are only in keyboard RAM, one Save for
 // all of them, and a menu with every table and its own save action.
+//
+// Auto-save runs the same queue by itself once edits stop. It never retries: a
+// table is attempted once per state of its unsaved changes, whether the attempt
+// was automatic or a pressed button, so a save that was not confirmed stays with
+// the user. It skips a blocked table (its reason is shown) instead of making it
+// saveable, for example by switching layers.
 
 const familyLabels: Record<UnsavedFamily, string> = {
   m1: 'M1', m2: 'M2', m3: 'M3', p1: 'Layer 1', p2: 'Layer 2', p3: 'Layer 3', driver: 'Device settings & lighting', me: 'Press effects (MixEnter)',
@@ -42,19 +49,36 @@ function saveActionOf(family: UnsavedFamily, busy: boolean, scene: LiveScene | n
 }
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 50));
+const signatureOf = (entry: UnsavedEntry) => entry.changes.join('\n');
+// Input that postpones an automatic save: the user is still editing.
+const activityEvents = ['pointerdown', 'keydown', 'input', 'wheel'] as const;
+// What an automatic save must wait for. A save disables every control, which would drop a value
+// still being typed or dragged (`data-editing`), and would change what an open confirmation lists.
+function autoSaveHold() {
+  if (document.querySelector('[data-editing]')) return 'Auto-save waits for the value being edited.';
+  if (document.querySelector('.confirm')) return 'Auto-save waits for the open confirmation.';
+  return '';
+}
 
-export function SaveBar({ busy, scene, unsaved, selfSavedUnknown, onSave, onReadScene, failed, notices, alerts }: Pick<WriteProps,
+export function SaveBar({ busy, scene, unsaved, selfSavedUnknown, onSave, onReadScene, failed, hold, notices, alerts }: Pick<WriteProps,
   'busy' | 'scene' | 'unsaved' | 'selfSavedUnknown' | 'onReadScene'> & {
   onSave: (request: J2w68SaveRequest, label: string) => Promise<void> | void;
   // The last outcome is an alert or an error: the Save queue stops on it.
-  failed: boolean; notices?: ReactNode; alerts?: ReactNode;
+  failed: boolean;
+  // A planned run or a calibration is in progress: nothing is saved automatically.
+  hold: boolean; notices?: ReactNode; alerts?: ReactNode;
 }) {
+  const [autoSave, setAutoSave] = useAutoSave();
+  // The unsaved changes each table held when its save was last attempted.
+  const attempted = useRef(new Map<UnsavedFamily, string>());
   const [open, setOpen] = useState(false);
   const [running, setRunning] = useState(false);
   const [queueNote, setQueueNote] = useState('');
+  // Why a due automatic save has not started (an edit in progress, an open confirmation).
+  const [heldBy, setHeldBy] = useState('');
   // The latest props, read by the Save queue between its saves.
-  const latest = useRef({ busy, scene, unsaved, failed });
-  latest.current = { busy, scene, unsaved, failed };
+  const latest = useRef({ busy, scene, unsaved, failed, autoSave, hold });
+  latest.current = { busy, scene, unsaved, failed, autoSave, hold };
   const active = activeLayerOf(scene);
   const count = unsaved.reduce((sum, entry) => sum + entry.changes.length, 0);
   const pending = new Set(unsaved.map(entry => entry.family));
@@ -64,20 +88,63 @@ export function SaveBar({ busy, scene, unsaved, selfSavedUnknown, onSave, onRead
   const rows = saveOrder.filter(family => family[0] !== 'p' || pending.has(family) || (active !== null && family === programmingKeys[active]));
   const showActiveLayer = active === null && ![...pending].some(family => family[0] === 'p');
 
-  async function saveAll() {
+  // A table auto-save may attempt: saveable, not attempted in this state, and no cut-off operation.
+  const autoDue = (entry: UnsavedEntry, action: SaveAction) => !action.blocked && attempted.current.get(entry.family) !== signatureOf(entry)
+    && !entry.changes.some(change => change.includes(outcomeUnknownMark));
+  const due = autoSave && !hold && !busy && !running && !failed
+    ? unsaved.filter(entry => autoDue(entry, saveActionOf(entry.family, busy, scene))).map(entry => `${entry.family}:${signatureOf(entry)}`).join('\n') : '';
+  // Pending tables auto-save will not attempt (their own Save, or the Save button, still does).
+  const left = autoSave && !running ? pendingActions.filter(action => !action.blocked
+    && !autoDue(unsaved.find(entry => entry.family === action.family)!, action)).map(action => familyLabels[action.family]) : [];
+  useEffect(() => {
+    // A saved table starts afresh.
+    for (const family of attempted.current.keys()) if (!unsaved.some(entry => entry.family === family)) attempted.current.delete(family);
+  }, [unsaved]);
+  const latestSaveAll = useRef(saveAll);
+  latestSaveAll.current = saveAll;
+  useEffect(() => {
+    if (!due) return;
+    const fire = () => {
+      const reason = autoSaveHold();
+      setHeldBy(reason);
+      // While held, look again soon; the input that ends the hold restarts the full wait anyway.
+      if (reason) timer = setTimeout(fire, 500);
+      else latestSaveAll.current(true);
+    };
+    let timer = setTimeout(fire, autoSaveIdleMs);
+    const restart = () => { clearTimeout(timer); timer = setTimeout(fire, autoSaveIdleMs); };
+    for (const name of activityEvents) document.addEventListener(name, restart, true);
+    return () => { clearTimeout(timer); setHeldBy(''); for (const name of activityEvents) document.removeEventListener(name, restart, true); };
+  }, [due]);
+
+  function saveOne(family: UnsavedFamily, action: SaveAction) {
+    const entry = latest.current.unsaved.find(item => item.family === family);
+    if (entry) attempted.current.set(family, signatureOf(entry));
+    return onSave(action.request, action.label);
+  }
+
+  async function saveAll(auto = false) {
     setRunning(true);
     setQueueNote('');
     try {
       for (const family of saveOrder) {
         const now = latest.current;
-        if (!now.unsaved.some(entry => entry.family === family)) continue;
+        const entry = now.unsaved.find(item => item.family === family);
+        if (!entry) continue;
         const action = saveActionOf(family, now.busy, now.scene);
-        if (action.blocked) { setQueueNote(`Stopped before ${familyLabels[family]}: ${action.reason || 'not ready.'}`); return; }
-        await onSave(action.request, action.label);
+        if (auto) {
+          if (!now.autoSave || now.hold || now.failed || autoSaveHold()) return;
+          if (!autoDue(entry, action)) continue;
+        } else if (action.blocked) { setQueueNote(`Stopped before ${familyLabels[family]}: ${action.reason || 'not ready.'}`); return; }
+        await saveOne(family, action);
         // Wait until the save task has finished and rendered (each save clears the last outcome first).
         for (let i = 0; i < 1200 && (i < 2 || latest.current.busy); i++) await settle();
         const after = latest.current;
-        if (after.busy || after.failed || after.unsaved.some(entry => entry.family === family)) { setQueueNote(`Stopped at ${familyLabels[family]}.`); return; }
+        if (after.busy || after.failed || after.unsaved.some(entry => entry.family === family)) {
+          // An automatic run needs no queue note: the outcome's own alert says what happened.
+          if (!auto) setQueueNote(`Stopped at ${familyLabels[family]}.`);
+          return;
+        }
       }
     } finally { setRunning(false); }
   }
@@ -91,12 +158,19 @@ export function SaveBar({ busy, scene, unsaved, selfSavedUnknown, onSave, onRead
         <span aria-hidden="true"> ▾</span>
       </button>
       {count > 0 && <button className="primary save-all" type="button" disabled={busy || running || pendingActions.some(action => action.blocked)}
-        title={firstBlocked?.reason} onClick={saveAll}>{running ? 'Saving…' : 'Save'}</button>}
+        title={firstBlocked?.reason} onClick={() => saveAll()}>{running ? 'Saving…' : 'Save'}</button>}
+      <button type="button" className="quiet small autosave-toggle" aria-pressed={autoSave}
+        title="Save changes to the keyboard by itself once edits stop" onClick={() => setAutoSave(value => !value)}>Auto-save {autoSave ? 'on' : 'off'}</button>
       {count > 0 && firstBlocked && !busy && <span className="save-why">{firstBlocked.reason}</span>}
       {queueNote && <span className="save-why alert" role="status">{queueNote}</span>}
+      {due && <span className="save-why" role="status">{heldBy || 'Saving when you pause…'}</span>}
+      {autoSave && failed && count > 0 && !busy && !running && <span className="save-why" role="status">Auto-save waits after a problem.</span>}
+      {!due && !busy && !failed && left.length > 0 && <span className="save-why" role="status">Not saved automatically ({left.join(', ')}): press Save.</span>}
       <div className="savebar-notices">{notices}</div>
       <section id="unsaved-list" className="unsaved-panel" aria-label="Unsaved changes" hidden={!open}>
-        <p className="hint">Changes stay in keyboard RAM until saved. Releasing Fn on the keyboard also saves device settings and lighting.</p>
+        <p className="hint">Changes stay in keyboard RAM until saved. {autoSave
+          ? 'Auto-save saves each table once edits stop; a save that was not confirmed is not repeated.'
+          : 'Auto-save is off: save with the buttons here.'} Releasing Fn on the keyboard also saves device settings and lighting.</p>
         {unsaved.length === 0 && <p className="hint" role="status">No unsaved changes recorded in this session.</p>}
         <ul className="save-rows">
           {rows.map(family => {
@@ -110,7 +184,7 @@ export function SaveBar({ busy, scene, unsaved, selfSavedUnknown, onSave, onRead
                 {entry && action.blocked && action.reason && <span className="hint"> · {action.reason}</span>}
               </div>
               <button className={entry ? 'primary small' : 'quiet small'} type="button" disabled={action.blocked}
-                onClick={() => onSave(action.request, action.label)}>{action.button}</button>
+                onClick={() => saveOne(family, action)}>{action.button}</button>
             </li>;
           })}
           {showActiveLayer && <li><div className="save-row-text"><b>Layer</b> <span className="hint">{keyEditsRefused(scene) ? macLayerReason : 'Read the layers first.'}</span></div>
