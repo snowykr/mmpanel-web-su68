@@ -17,7 +17,7 @@ import { Device } from './sections/Device';
 import { LiveProfiles } from './sections/Profiles';
 import { Backup, type ImportedBackup } from './sections/Backup';
 import { Debug } from './sections/Debug';
-import { TabPanel, Tabs } from './ui';
+import { TabPanel, Tabs, useFocusAcrossBusy } from './ui';
 
 // Device mode: the live keyboard. useLiveRead() lives here, above the section
 // switch, so a section change never aborts a running task. Each section keeps
@@ -40,6 +40,7 @@ export function DeviceStudio() {
   const pushAlert = useCallback((key: object, text: string, detail?: string) =>
     setAlerts(list => list.some(entry => entry.key === key) ? list : [...list, { key, text, detail }].slice(-4)), []);
   const busy = live.status === 'reading';
+  useFocusAcrossBusy(busy);
   const shownSection = section === 'debug' && !debug ? 'travel' : section;
   const refused = keyEditsRefused(live.scene);
   // While the Mac layer (or any layer byte outside 0–2) is active, every KEY

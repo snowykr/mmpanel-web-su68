@@ -24,13 +24,14 @@ type TravelKey = Exclude<MagneticField, 'rtFlag'>;
 type KeyPatch = Record<MagneticField, number>;
 
 // Slider ranges in raw units, in steps of 10 (0.05 mm, the stock slider step). They are Studio's
-// choice, not firmware limits. The number field takes steps of 0.005 mm within the same range, so a
+// choice, not firmware limits; actuation, release and deadzone end at raw 400, the top of the stock
+// Fixed Trigger sliders (40 units). The number field takes steps of 0.005 mm within the same range, so a
 // slip such as typing the raw 180 (180 mm) is refused; debug mode takes any value of the 16-bit
 // field. A stored value beyond a range is shown exactly while the slider rests at its end.
 const sliderStep = 10;
 const sliders: Record<TravelKey, { min: number; max: number }> = {
-  fixedPress: { min: 10, max: 800 },
-  fixedRelease: { min: 0, max: 800 },
+  fixedPress: { min: 10, max: 400 },
+  fixedRelease: { min: 0, max: 400 },
   fixedDead: { min: 0, max: 400 },
   rtPress: { min: 10, max: 200 },
   rtRelease: { min: 10, max: 200 },
@@ -174,7 +175,7 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit }: {
           onChange={event => setText(event.currentTarget.value)}
           onBlur={() => { if (text !== null) { commit(typed); setText(null); } }}
           onKeyDown={event => {
-            if (event.key === 'Enter') event.currentTarget.blur();
+            if (event.key === 'Enter') { if (text !== null) { commit(typed); setText(null); } }
             else if (event.key === 'Escape') setText(null);
           }} />
         <span aria-hidden="true">mm</span>
@@ -251,7 +252,7 @@ function SingleKey({ status, debug, snapshot, restorePosition, onApply, onRestor
               {field('rtHead')}
             </div>
           </div>
-          <Hint>A change is written to the keyboard when you release the slider or leave the field.</Hint>
+          <Hint>A change is written to the keyboard when you release the slider, press Enter or leave the field.</Hint>
           {restorePosition && <Hint>Restore previous writes {su68Labels[restorePosition.row]?.[restorePosition.column] ?? 'the last edited key'}{debug ? ` (row ${restorePosition.row}, column ${restorePosition.column})` : ''}.</Hint>}
           {onResetMagnetic && record && (isResetDefault ? <Hint>This key already holds the firmware default.</Hint>
             : reserved !== undefined && reserved !== 0 ? <Hint>Reset is not available for this key.</Hint>

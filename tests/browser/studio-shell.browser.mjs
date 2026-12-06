@@ -296,15 +296,19 @@ async function run(page, url, scenario) {
         await idle();
         await poll('M2 editor', () => editor()?.querySelector('h3')?.textContent.includes('M2'));
         (await poll('Q key', () => document.querySelector('button[aria-label^="Q, row 1, column 1"]'))).click();
+        // The field is disabled while its write runs; the keyboard focus returns to it afterwards.
+        (await poll('M2 field', () => editor()?.querySelector('input[aria-label="Actuation point (mm)"]:not([disabled])'))).focus();
         await setTravel('Actuation point', '0.850');
         notes.push(await note('M2 row 1, column 1'));
+        await idle();
+        const focusAfter = await poll('focus back', () => document.activeElement?.getAttribute('aria-label'));
         const restoreBefore = buttons('Restore previous').some(el => !el.disabled);
         const writesBefore = fake.log.writes.length;
         await click('Read keyboard');
         await idle();
         await new Promise(resolve => setTimeout(resolve, 300));
         const selected = document.querySelector('[role="tab"][aria-selected="true"][data-tab="2"]') !== null;
-        return { scenario, notes, restoreBefore, selected, layout, heading: editor()?.querySelector('h3')?.textContent,
+        return { scenario, notes, restoreBefore, selected, layout, focusAfter, heading: editor()?.querySelector('h3')?.textContent,
           restoreAfter: buttons('Restore previous').some(el => !el.disabled), readWrites: fake.log.writes.length - writesBefore,
           bankItem: [...document.querySelectorAll('.status-item')].find(el => el.textContent.startsWith('Bank'))?.textContent,
           writes: [...fake.log.writes], opened: fake.device.opened, viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
@@ -401,6 +405,7 @@ async function run(page, url, scenario) {
       ]);
     } else if (scenario === 'keepBank') {
       assert.equal(result.restoreBefore, true);
+      assert.equal(result.focusAfter, 'Actuation point (mm)', 'the edited field has the focus again after its write');
       assert.equal(result.selected, true, 'the M2 tab stays selected');
       assert.match(result.heading, /M2/);
       assert.equal(result.restoreAfter, true, 'Restore previous survives Read keyboard');

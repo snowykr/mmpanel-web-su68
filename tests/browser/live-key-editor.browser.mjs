@@ -112,9 +112,9 @@ export async function verifyLiveKeyEditor(page) {
       await render(matrix(1200), { debug: false });
       const storedBeyond = [field().value, field().max, slider().value];
       const before = applied.length;
-      for (const text of ['180', '5', '0.01']) { await type(text); await leave(); }
+      for (const text of ['180', '5', '2.005', '0.01']) { await type(text); await leave(); }
       const refusedOutside = applied.length - before;
-      await type('4');
+      await type('2');
       await leave();
       const insideRange = applied.at(-1);
       const outcomes = [{ row: 2, column: 1, state: 'verified' }, { row: 4, column: 5, state: 'stopped' },
@@ -143,7 +143,7 @@ export async function verifyLiveKeyEditor(page) {
     grid: ['4:5', '1.200', '1.200 mm', 3], offGrid: ['2:1', '0.925', '0.925 mm', 3],
     lastApplied: [2, 1, 185, 1, 50], boardValue: '0.925',
     droppedOnDisable: ['0.925', 4], debugBeyond: [2, 1, 1000, 0, 50],
-    storedBeyond: ['6.000', '4', '800'], refusedOutside: 0, insideRange: [2, 1, 800, 0, 50],
+    storedBeyond: ['6.000', '2', '400'], refusedOutside: 0, insideRange: [2, 1, 400, 0, 50],
     applied: [[2, 1, 190, 0, 50], [2, 1, 200, 0, 50], [2, 1, 300, 0, 50], [2, 1, 185, 1, 50]],
     unresolved: Array(4).fill('Not compared'),
     reconciliation: [['Applied and verified', 'Matches verified edit'], ['Stopped here (edit unverified)', '1 byte(s) differ from pre-batch record'],

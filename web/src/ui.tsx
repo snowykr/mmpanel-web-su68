@@ -1,4 +1,4 @@
-import type { KeyboardEvent, ReactNode } from 'react';
+import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
 import { su68Labels } from './su68Matrix';
 import { focusableTab, tabForKey } from './tabsKeys';
 
@@ -158,4 +158,32 @@ export function Workbench({ board, children, above }: { board: ReactNode; childr
       <div className="workbench-side">{children}</div>
     </div>
   );
+}
+
+// Controls are disabled while a task runs, and Chrome drops the keyboard focus of a disabled
+// element. This remembers where the focus was (or was about to go, for a Tab that started the
+// task) when `busy` begins and gives it back when the task ends, unless the user moved it.
+export function useFocusAcrossBusy(busy: boolean) {
+  const held = useRef<HTMLElement | null>(null);
+  const next = useRef<HTMLElement | null>(null);
+  const was = useRef(busy);
+  if (busy && !was.current) {
+    const active = document.activeElement;
+    held.current = active instanceof HTMLElement && active !== document.body ? active : next.current;
+  }
+  was.current = busy;
+  useEffect(() => {
+    // Capture phase: before React handles the blur that may start a task.
+    const out = (event: FocusEvent) => { next.current = event.relatedTarget instanceof HTMLElement ? event.relatedTarget : null; };
+    const into = () => { next.current = null; };
+    document.addEventListener('focusout', out, true);
+    document.addEventListener('focusin', into, true);
+    return () => { document.removeEventListener('focusout', out, true); document.removeEventListener('focusin', into, true); };
+  }, []);
+  useEffect(() => {
+    if (busy) return;
+    const element = held.current;
+    held.current = null;
+    if (element?.isConnected && document.activeElement === document.body) element.focus({ preventScroll: true });
+  }, [busy]);
 }
