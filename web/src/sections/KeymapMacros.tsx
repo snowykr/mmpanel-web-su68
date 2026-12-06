@@ -96,7 +96,6 @@ export function KeymapMacros({ busy, debug, scene, macroSteps, onWrite, position
     <Tabs id={boardTabs} label="Board" size="small" value={boardMode} onChange={setBoardMode}
       options={[{ id: 'source', label: 'Choose key' }, { id: 'steps', label: 'Add steps' }]} />
     {boardMode === 'steps' && <>
-      <span>Click a key: press + release.</span>
       {[-1, -2, -3].map(key => <button key={key} className="quiet small" type="button" title={`Add a ${mouseStepNames[mouseStepButtons[key]].toLowerCase()} click`}
         onClick={() => addTap(key)}>+ {mouseStepNames[mouseStepButtons[key]].replace('Mouse ', '').replace(' button', '')}</button>)}
     </>}

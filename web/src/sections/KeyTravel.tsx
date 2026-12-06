@@ -1,10 +1,10 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { su68Labels, su68Matrix } from '../su68Matrix';
 import { Su68Board } from '../Su68Board';
-import type { Su68BatchChange } from '../liveReadSession';
+import { su68BatchPatch, type Su68BatchChange } from '../liveReadSession';
 import { su68BatchValueMax, type LiveBatchSummary } from '../useLiveRead';
 import type { BankSnapshot } from '../snapshotProfile';
-import { magneticFieldNames, magneticValueText, rtPairGivesWay, rtPairOther, RT_HEAD_RAW_MAX, RT_TRAVEL_RAW, travelMm, travelRaw, TRAVEL_RAW_MAX, TRAVEL_RAW_PER_MM,
+import { magneticFieldNames, magneticValueText, rtPairGivesWay, rtPairOther, RT_HEAD_RAW_FLOOR, RT_HEAD_RAW_MAX, RT_TRAVEL_RAW, travelMm, travelRaw, TRAVEL_RAW_MAX, TRAVEL_RAW_PER_MM,
   type RtPairField } from '../travelUnits';
 import { Hint, Info, RefreshButton, TabPanel, Tabs, Workbench } from '../ui';
 
@@ -32,15 +32,18 @@ type KeyPatch = Record<MagneticField, number>;
 // typing the raw 180 (180 mm) is refused; debug mode takes any value of the 16-bit field. A
 // stored value beyond a range is shown exactly while the slider rests at its end.
 const sliderStep = 10;
-const sliders: Record<TravelKey, { min: number; max: number }> = {
+const sliders: Record<TravelKey, { min: number; max: number; floor?: number }> = {
   fixedPress: { min: 10, max: 400 },
   fixedRelease: { min: 0, max: 400 },
   fixedDead: { min: 0, max: 400 },
   rtPress: { min: 10, max: RT_TRAVEL_RAW },
   rtRelease: { min: 10, max: RT_TRAVEL_RAW },
-  rtHead: { min: 0, max: RT_HEAD_RAW_MAX },
+  // 0 is off; the stock slider's lowest head above that is 0.050 mm.
+  rtHead: { min: 0, max: RT_HEAD_RAW_MAX, floor: RT_HEAD_RAW_FLOOR },
 };
 const isRtPair = (key: MagneticField): key is RtPairField => key === 'rtHead' || key === 'rtPress';
+type RtField = RtPairField | 'rtRelease';
+const isRtField = (key: MagneticField): key is RtField => isRtPair(key) || key === 'rtRelease';
 const labelOf = (key: MagneticField) => rawFields.find(entry => entry.key === key)!.label;
 type MatrixPosition = { row: number; column: number };
 type Snapshot = BankSnapshot;
@@ -137,7 +140,7 @@ function LiveKeyMap({ snapshot, selected, onSelect }: { snapshot: Snapshot | nul
 // values. `raw` is the stored value. `onCommit` is called once per finished change (the slider
 // released, the field left or Enter), never while dragging or typing.
 function TravelField({ label, raw, slider, disabled, debug, onCommit, onPreview, zeroLabel }: {
-  label: string; raw: number | undefined; slider: { min: number; max: number }; disabled: boolean; debug: boolean;
+  label: string; raw: number | undefined; slider: { min: number; max: number; floor?: number }; disabled: boolean; debug: boolean;
   onCommit: (raw: number) => void;
   // The value being dragged or typed before it is committed (null when there is none).
   onPreview?: (raw: number | null) => void;
@@ -149,10 +152,17 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit, onPreview,
   // An edit in progress is dropped when another task disables the field: it was never written.
   if (disabled && (text !== null || drag !== null)) { setText(null); setDrag(null); }
   const limit = debug ? { min: 0, max: TRAVEL_RAW_MAX } : slider;
-  const typed = text === null ? null : travelRaw(text, limit.min, limit.max);
+  // `floor`: the lowest value above zero the field takes outside debug mode.
+  const floor = debug ? 0 : slider.floor ?? 0;
+  const typed = text === null ? null : travelRaw(text, limit.min, limit.max, floor);
   // The slider follows a valid typed value, as the other field of an RT pair follows its preview.
   const shown = drag ?? typed ?? raw;
   const commit = (value: number | null) => { if (value !== null && raw !== undefined && value !== raw) onCommit(value); };
+  // A stored value outside the range (or between zero and the floor) is never pulled into the
+  // range by a step. The number field then carries no min and max: the browser's own step (spin
+  // buttons, wheel) would otherwise jump to the range's end, a valid value that leaving the field
+  // writes. Without them it moves one step from the stored value, which is refused like a typed one.
+  const outside = raw !== undefined && (raw < limit.min || raw > limit.max || (raw > 0 && raw < floor));
   const previewing = drag ?? typed;
   const latestPreview = useRef(onPreview);
   latestPreview.current = onPreview;
@@ -180,7 +190,7 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit, onPreview,
         onChange={event => setDrag(event.currentTarget.valueAsNumber)} onBlur={() => { keyboard.current = false; endDrag(); }}
         onKeyDown={() => { keyboard.current = true; }} onKeyUp={() => { keyboard.current = false; endDrag(); }} />
       <span className="travel-number">
-        <input type="number" inputMode="decimal" aria-label={`${label} (mm)`} min={limit.min / TRAVEL_RAW_PER_MM} max={limit.max / TRAVEL_RAW_PER_MM} step={1 / TRAVEL_RAW_PER_MM}
+        <input type="number" inputMode="decimal" aria-label={`${label} (mm)`} min={outside ? undefined : limit.min / TRAVEL_RAW_PER_MM} max={outside ? undefined : limit.max / TRAVEL_RAW_PER_MM} step={1 / TRAVEL_RAW_PER_MM}
           disabled={disabled} aria-invalid={text !== null && typed === null ? true : undefined}
           title={`${travelMm(limit.min)}–${travelMm(limit.max)} mm`}
           value={text ?? (shown === undefined ? '' : travelMm(shown))}
@@ -189,6 +199,21 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit, onPreview,
           onKeyDown={event => {
             if (event.key === 'Enter') { if (text !== null) { commit(typed); setText(null); } }
             else if (event.key === 'Escape') setText(null);
+            else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+              // The arrow keys step by 0.005 mm here, not in the browser, so that a step crosses
+              // the gap between zero and the floor in either direction. (The field's own spin
+              // buttons step through the gap; a value inside it is refused like a typed one.)
+              event.preventDefault();
+              const from = typed ?? raw;
+              // A stored value outside the range is left alone by either key: a step towards the
+              // range would be clamped to its end, a far larger change than one step.
+              if (from === undefined || (typed === null && outside)) return;
+              const up = event.key === 'ArrowUp';
+              const next = from + (up ? 1 : -1);
+              const stepped = Math.min(limit.max, Math.max(limit.min, next > 0 && next < floor ? (up ? floor : 0) : next));
+              // Only a step in the key's own direction: at the end of the range the key does nothing.
+              if (up ? stepped > from : stepped < from) setText(travelMm(stepped));
+            }
           }} />
         {zeroLabel && shown === 0 && text === null ? <span className="travel-zero">{zeroLabel}</span> : <span aria-hidden="true">mm</span>}
       </span>
@@ -212,17 +237,21 @@ function SingleKey({ status, debug, snapshot, restorePosition, onApply, onRestor
   const resetBlocked = editDisabled || !record || reserved !== 0 || isResetDefault;
   const [row, column] = selected.split(':').map(Number);
   const keyName = su68Labels[row]?.[column] ?? 'Key';
-  // RT head and RT press share the travel, as in the stock RT view: setting one pulls the other
-  // back when together they would exceed 3.400 mm. Debug mode writes exactly what is entered.
-  const [preview, setPreview] = useState<{ key: RtPairField; raw: number } | null>(null);
+  // As the stock RT view: RT head and RT press share the travel (setting one pulls the other back
+  // when together they would exceed 3.400 mm; seen on the stock screen), and changing an RT value
+  // turns rapid trigger on (stock's RT view forces the flag in the copy it saves; read from its
+  // code, a stock save was not captured). Debug mode writes exactly what is entered.
+  const [preview, setPreview] = useState<{ key: RtField; raw: number } | null>(null);
   const changeOf = (key: MagneticField, raw: number): Partial<KeyPatch> => {
-    const other = isRtPair(key) && !debug && record ? rtPairGivesWay(key, raw, record[rtPairOther(key)]) : null;
-    return other === null || !isRtPair(key) ? { [key]: raw } : { [key]: raw, [rtPairOther(key)]: other };
+    if (debug || !record || !isRtField(key)) return { [key]: raw };
+    const other = isRtPair(key) ? rtPairGivesWay(key, raw, record[rtPairOther(key)]) : null;
+    return { [key]: raw, ...(isRtPair(key) && other !== null ? { [rtPairOther(key)]: other } : {}), ...(record.rtFlag === 0 ? { rtFlag: 1 } : {}) };
   };
-  const previewed = preview && record && !reading ? changeOf(preview.key, preview.raw) : {};
+  const previewed = preview && record && !reading && preview.raw !== record[preview.key] ? changeOf(preview.key, preview.raw) : {};
   const value = (key: MagneticField) => pending[key] ?? (preview?.key === key ? undefined : previewed[key]) ?? record?.[key];
-  // Every change is one verified write of the whole record with that field changed (and, for RT
-  // head or RT press, the other one when it has to give way).
+  // Every change is one verified write of the whole record with that field changed (and, for an
+  // RT value, the rapid trigger flag when it was off and the other of head and press when it has
+  // to give way).
   const commit = (key: MagneticField, raw: number) => {
     if (fieldsDisabled || !record || !Number.isInteger(raw) || raw < 0 || raw > TRAVEL_RAW_MAX || raw === record[key]) return;
     const { row: recordRow, column: recordColumn, ...fields } = record;
@@ -232,7 +261,7 @@ function SingleKey({ status, debug, snapshot, restorePosition, onApply, onRestor
   };
   const field = (key: TravelKey) => <TravelField key={key} label={labelOf(key)} raw={value(key)} slider={sliders[key]}
     disabled={fieldsDisabled} debug={debug} onCommit={raw => commit(key, raw)} zeroLabel={key === 'rtHead' ? 'Off' : undefined}
-    onPreview={isRtPair(key) ? raw => setPreview(current => raw === null ? (current?.key === key ? null : current) : { key, raw }) : undefined} />;
+    onPreview={isRtField(key) ? raw => setPreview(current => raw === null ? (current?.key === key ? null : current) : { key, raw }) : undefined} />;
   const rtOn = value('rtFlag') === 1;
 
   return (
@@ -299,7 +328,7 @@ const batchValueText = magneticValueText;
 
 const batchOutcomeLabels = {
   verified: 'Applied and verified',
-  skipped: 'Skipped (already at requested value)',
+  skipped: 'Skipped (already set)',
   stopped: 'Stopped here (edit unverified)',
   'not-attempted': 'Not attempted',
 } as const;
@@ -349,13 +378,20 @@ function MultiKey({ status, debug, snapshot, batch, onApplyMagneticBatch }: Pick
   const eligibleByPosition = new Map(eligible.map(position => [position.id, position] as const));
   const selected = eligible.filter(position => selection.has(position.id));
   const fieldLabel = batchFieldLabel(field);
-  const valid = Number.isInteger(value) && value >= 0 && value <= su68BatchValueMax(field);
-  const change: Su68BatchChange | null = !valid ? null : field === 'rtFlag' ? { field, value: value as 0 | 1 } : { field, value };
-  const changed = change ? selected.filter(({ record }) => record[field] !== value).length : 0;
-  // A batch writes one field per key. Where RT head and RT press would together exceed the travel,
-  // the other field would have to give way too, so those keys are refused here (not in debug mode).
-  const overTravel = !debug && isRtPair(field) && valid
-    ? selected.filter(({ record }) => record[field] !== value && rtPairGivesWay(field, value, record[rtPairOther(field)]) !== null) : [];
+  // Outside debug mode the value stays within the field's range (a value committed in debug mode
+  // may be left here when debug mode is switched off).
+  const bounds = field === 'rtFlag' ? null : sliders[field];
+  const valid = Number.isInteger(value) && value >= 0 && value <= su68BatchValueMax(field)
+    && (debug || !bounds || (value >= bounds.min && value <= bounds.max && !(value > 0 && value < (bounds.floor ?? 0))));
+  // Outside debug mode an RT value also turns rapid trigger on where it is off, as a single edit does.
+  const change: Su68BatchChange | null = !valid ? null : field === 'rtFlag' ? { field, value: value as 0 | 1 }
+    : field === 'fixedPress' ? { field, value } : { field, value, rtOn: !debug };
+  const written = change ? selected.filter(({ record }) => su68BatchPatch(change, record) !== null) : [];
+  const changed = written.length;
+  // A batch never moves the other field of the RT head and RT press pair. Where the two would
+  // together exceed the travel, those keys are refused here (not in debug mode).
+  const overTravel = !debug && isRtPair(field)
+    ? written.filter(({ record }) => rtPairGivesWay(field, value, record[rtPairOther(field)]) !== null) : [];
   const interactionBlocked = busy || !hasBank;
   const allSelected = eligible.length > 0 && selected.length === eligible.length;
   function toggle(id: string) {
@@ -423,7 +459,7 @@ function MultiKey({ status, debug, snapshot, batch, onApplyMagneticBatch }: Pick
           {overTravel.length > 0 && isRtPair(field) && <p className="status" role="status">
             Not sent: over {travelMm(RT_TRAVEL_RAW)} mm with the {magneticFieldNames[rtPairOther(field)]} of {overTravel.slice(0, 3).map(position => position.label).join(', ')}{overTravel.length > 3 ? ` and ${overTravel.length - 3} more` : ''}.</p>}
           {batch && <p className="status" role={batch.failure ? 'alert' : 'status'}>
-            Last batch at {batchFieldLabel(batch.field)} {batchValueText(batch.field, batch.value)}: {batch.applied} applied, {batch.skipped} skipped (already at that value).{batch.failure ? ` ${batch.failure.message}` : ''}
+            Last batch at {batchFieldLabel(batch.field)} {batchValueText(batch.field, batch.value)}: {batch.applied} applied, {batch.skipped} skipped (already set).{batch.failure ? ` ${batch.failure.message}` : ''}
           </p>}
         </div>
       </section>

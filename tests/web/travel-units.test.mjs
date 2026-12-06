@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { magneticValueText, rtPairGivesWay, rtPairOther, RT_HEAD_RAW_MAX, RT_TRAVEL_RAW, travelMm, travelRaw } from '../../web/src/travelUnits.ts';
+import { magneticValueText, rtPairGivesWay, rtPairOther, RT_HEAD_RAW_FLOOR, RT_HEAD_RAW_MAX, RT_TRAVEL_RAW, travelMm, travelRaw } from '../../web/src/travelUnits.ts';
 
 test('raw magnetic values are shown at the stock scale of 0.005 mm per unit', () => {
   assert.equal(travelMm(180), '0.900');
@@ -58,8 +58,23 @@ test('RT head and RT press share 3.400 mm of travel, as on the stock screen', ()
   assert.equal(rtPairGivesWay('rtPress', 300, 400), RT_HEAD_RAW_MAX);
   assert.equal(rtPairGivesWay('rtPress', 100, 400), null);
   assert.equal(rtPairGivesWay('rtHead', 300, 700), 380);
+  // A head that would land between off and its lowest value goes off.
+  assert.equal(rtPairGivesWay('rtPress', 675, 50), 0);
+  assert.equal(rtPairGivesWay('rtPress', 670, 50), RT_HEAD_RAW_FLOOR);
   // The head's zero reads as off, like the stock "OFF".
   assert.equal(magneticValueText('rtHead', 0), 'off');
   assert.equal(magneticValueText('rtHead', 50), '0.250 mm');
   assert.equal(magneticValueText('rtPress', 0), '0.000 mm');
+});
+
+test('a floor is checked on the entered value, before rounding', () => {
+  // The RT head takes 0 (off) or 0.050 mm and above.
+  assert.equal(travelRaw('0', 0, 300, RT_HEAD_RAW_FLOOR), 0);
+  assert.equal(travelRaw('0.05', 0, 300, RT_HEAD_RAW_FLOOR), 10);
+  assert.equal(travelRaw('0.055', 0, 300, RT_HEAD_RAW_FLOOR), 11);
+  // 0.049 mm would round to raw 10 and 0.001 mm to raw 0: both are refused, like 0.020 mm.
+  for (const text of ['0.049', '0.0499', '0.001', '0.0001', '0.02', '0.045']) assert.equal(travelRaw(text, 0, 300, RT_HEAD_RAW_FLOOR), null, text);
+  // Without a floor the same texts round as before.
+  assert.equal(travelRaw('0.049', 0, 300), 10);
+  assert.equal(travelRaw('0.001', 0, 300), 0);
 });

@@ -30,7 +30,7 @@ export async function verifyLiveKeyEditor(page) {
     // Debug mode shows the matrix-key select the test drives besides the board.
     const props = {
       status: 'ready', debug: true, batch: null, restorePosition: null, bank: 1, canRestore: false,
-      onApplyMagneticBatch: (positions, change) => { batches.push([positions.length, change.field, change.value]); },
+      onApplyMagneticBatch: (positions, change) => { batches.push([positions.length, change.field, change.value, change.rtOn]); },
       onApply: (row, column, patch) => { applied.push([row, column, patch.fixedPress, patch.rtFlag, patch.rtHead]); patches.push(patch); },
     };
     const render = (snapshot, options = {}) => act(() => root.render(React.createElement(KeyTravel, { ...props, snapshot, ...options })));
@@ -114,6 +114,21 @@ export async function verifyLiveKeyEditor(page) {
       const debugBeyond = applied.at(-1);
       await render(matrix(1200), { debug: false });
       const storedBeyond = [field().value, field().max, slider().value];
+      // An arrow key never pulls a stored value beyond the range into it: on 6.000 mm (above the
+      // field's 2.000) neither ArrowUp nor ArrowDown does anything, and leaving the field writes nothing.
+      const beforeBeyond = applied.length;
+      const beyondAfter = [];
+      for (const key of ['ArrowUp', 'ArrowDown']) {
+        await act(() => { field().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); });
+        beyondAfter.push(field().value);
+        await leave();
+      }
+      // Nor does the field's own step (spin buttons, wheel): with no max on the field it moves one
+      // step from the stored value, which is refused like a typed one.
+      await act(() => { field().stepDown(); field().dispatchEvent(new Event('input', { bubbles: true })); });
+      beyondAfter.push(field().value);
+      await leave();
+      const beyondStep = [...beyondAfter, field().value, applied.length - beforeBeyond];
       const before = applied.length;
       for (const text of ['180', '5', '2.005', '2.001', '0.049', '0.01']) { await type(text); await leave(); }
       const refusedOutside = applied.length - before;
@@ -128,22 +143,69 @@ export async function verifyLiveKeyEditor(page) {
       const pairOf = patch => [patch.rtHead, patch.rtPress, patch.rtRelease];
       await render(matrix(180), { debug: false });
       const ranges = ['RT press', 'RT release', 'RT head'].map(label => host.querySelector(`input[type="range"][aria-label="${label}"]`).max);
+      // Changing an RT value turns rapid trigger on, as stock's RT view does when it saves: the
+      // switch shows it while typing and the flag goes in the same record. Typing the stored value
+      // previews nothing.
+      const rtSwitch = () => host.querySelector('button[role="switch"]').getAttribute('aria-checked');
+      const switchBefore = rtSwitch();
+      await typeIn('RT press', '0.15');
+      const switchSame = rtSwitch();
       await typeIn('RT press', '3.4');
       const pressPreview = [rt('RT head').value, host.querySelector('.travel-zero')?.textContent ?? ''];
+      const switchPreview = rtSwitch();
       await leaveOf('RT press');
       const pressToTop = pairOf(patches.at(-1));
+      const rtAuto = [switchBefore, switchSame, switchPreview, patches.at(-1).rtFlag];
       // Release is independent, and a head that still fits moves nothing else.
       await typeIn('RT release', '3.4');
       await leaveOf('RT release');
       const releaseToTop = pairOf(patches.at(-1));
+      rtAuto.push(patches.at(-1).rtFlag);
+      // An actuation edit leaves the flag alone.
+      const actuation = host.querySelector('input[type="number"][aria-label="Actuation point (mm)"]');
+      await act(() => { setValue(actuation, '1'); actuation.dispatchEvent(new Event('input', { bubbles: true })); });
+      await act(() => { actuation.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); });
+      rtAuto.push(patches.at(-1).fixedPress, patches.at(-1).rtFlag);
       await typeIn('RT head', '1.5');
       await leaveOf('RT head');
       const headFits = pairOf(patches.at(-1));
+      // The head takes 0 (off) or 0.050 mm and above: a value between them is refused.
+      // That holds for a value that would round onto 0.050 mm or onto zero, and whether the
+      // input event carries an inputType (typing) or not (a plain event, as some entries send).
+      const beforeLow = patches.length;
+      const lowInvalid = [];
+      for (const [text, init] of [['0.02', undefined], ['0.049', undefined], ['0.001', undefined], ['0.02', { inputType: 'insertText' }]]) {
+        await act(() => { setValue(rt('RT head'), text); rt('RT head').dispatchEvent(init ? new InputEvent('input', { bubbles: true, ...init }) : new Event('input', { bubbles: true })); });
+        lowInvalid.push(rt('RT head').value, rt('RT head').getAttribute('aria-invalid'));
+        await leaveOf('RT head');
+      }
+      const headLow = [lowInvalid.join(' '), patches.length - beforeLow];
+      // The arrow keys step by 0.005 mm and cross the gap in one step: from the stored 0.250 down
+      // to 0.245, and (below) between off and 0.050 in both directions.
+      const arrow = key => act(() => { rt('RT head').dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); });
+      const escapeHead = () => act(() => { rt('RT head').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+      await arrow('ArrowDown');
+      const headSteps = [rt('RT head').value];
+      await escapeHead();
+      // A press that leaves less than 0.050 mm for the head turns the head off, in the preview and in the write.
+      await typeIn('RT press', '3.375');
+      headLow.push(rt('RT head').value);
+      await leaveOf('RT press');
+      headLow.push(...pairOf(patches.at(-1)));
       // From press 3.400 with the head off: raising the head lowers the press by as much.
+      const writesBeforeSteps = patches.length;
       const full = matrix(180);
       full.records[0] = { ...full.records[0], rtHead: 0, rtPress: 680 };
       await render(full, { debug: false });
       const headOff = host.querySelector('.travel-zero')?.textContent ?? '';
+      await arrow('ArrowUp');
+      headSteps.push(rt('RT head').value);
+      await arrow('ArrowUp');
+      headSteps.push(rt('RT head').value);
+      await arrow('ArrowDown');
+      await arrow('ArrowDown');
+      headSteps.push(rt('RT head').value, patches.length - writesBeforeSteps);
+      await escapeHead();
       await typeIn('RT head', '0.05');
       const headPreview = rt('RT press').value;
       await leaveOf('RT head');
@@ -157,6 +219,7 @@ export async function verifyLiveKeyEditor(page) {
       await typeIn('RT head', '1.5');
       await leaveOf('RT head');
       const debugPair = pairOf(patches.at(-1));
+      rtAuto.push(patches.at(-1).rtFlag);
       // A stored pair beyond the limit is shown exactly, and showing it writes nothing.
       const over = matrix(180);
       over.records[0] = { ...over.records[0], rtHead: 300, rtPress: 680 };
@@ -171,8 +234,8 @@ export async function verifyLiveKeyEditor(page) {
       const highPreview = rt('RT head').value;
       await leaveOf('RT press');
       const highWritten = pairOf(patches.at(-1));
-      // Several keys writes one field per key: a value that would need a key's other field to give
-      // way is refused with the key named, and nothing is sent.
+      // Several keys never moves the other field of the pair: a value that would need a key's other
+      // field to give way is refused with the key named, and nothing is sent.
       const many = matrix(180);
       many.records.push(...[2, 3, 4].map(column => ({ ...many.records[0], column })));
       await render(many, { debug: false });
@@ -204,6 +267,23 @@ export async function verifyLiveKeyEditor(page) {
       const batchAllowed = [applyButton().disabled, several().querySelector('p.status') === null];
       await act(() => applyButton().click());
       const batchSent = batches.at(-1);
+      // An RT value also turns rapid trigger on: A, already at the value with rapid trigger off,
+      // still counts as a change. In debug mode the batch is the one raw field, and A is skipped.
+      const willChange = () => several().querySelector('.button-row .hint')?.textContent ?? '';
+      const atValue = { ...many, records: many.records.map(record => ({ ...record, rtPress: 630 })) };
+      await render(atValue, { debug: false });
+      const batchFlagOnly = [applyButton().disabled, willChange()];
+      await act(() => applyButton().click());
+      const batchFlagSent = batches.at(-1);
+      // A flag-only key whose stored pair is over the travel is refused like any other.
+      await render({ ...many, records: many.records.map(record => ({ ...record, rtPress: 630, rtHead: 100 })) }, { debug: false });
+      const batchFlagOver = [applyButton().disabled, several().querySelector('p.status')?.textContent.replace(/\s+/g, ' ').trim() ?? ''];
+      await render(atValue, { debug: true });
+      const batchDebug = [applyButton().disabled, willChange()];
+      await render({ ...many, records: many.records.map(record => ({ ...record, rtPress: 600 })) }, { debug: true });
+      await act(() => applyButton().click());
+      const batchDebugSent = batches.at(-1);
+      await render(many, { debug: false });
       // RT head 0 reads Off in this editor too.
       await act(() => {
         const setting = several().querySelector('select');
@@ -225,8 +305,8 @@ export async function verifyLiveKeyEditor(page) {
       const reconciliation = [...readbackRows()].map(row => [...row.cells].slice(1).map(cell => cell.textContent));
       const collateral = host.textContent.includes('2 changed byte(s) outside the selected records.');
       return { initial, typing, escaped, committed, refusedTexts, writing, written, dragging, released, grid, offGrid, lastApplied, boardValue,
-        droppedOnDisable, debugBeyond, storedBeyond, refusedOutside, insideRange, ranges, pressPreview, pressToTop, releaseToTop, headFits, headOff,
-        headPreview, headSmall, headToTop, debugPair, storedOver, highPreview, highWritten, batchMany, batchRefused, batchAllowed, batchSent, batchHeadOff, applied: applied.slice(0, 4), unresolved, reconciliation, collateral, width: innerWidth, height: innerHeight };
+        droppedOnDisable, debugBeyond, storedBeyond, beyondStep, refusedOutside, insideRange, ranges, pressPreview, rtAuto, pressToTop, releaseToTop, headFits, headLow, headSteps, headOff,
+        headPreview, headSmall, headToTop, debugPair, storedOver, highPreview, highWritten, batchMany, batchRefused, batchAllowed, batchSent, batchFlagOnly, batchFlagSent, batchFlagOver, batchDebug, batchDebugSent, batchHeadOff, applied: applied.slice(0, 4), unresolved, reconciliation, collateral, width: innerWidth, height: innerHeight };
     } finally {
       await act(() => root.unmount());
       globalThis.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;
@@ -241,18 +321,26 @@ export async function verifyLiveKeyEditor(page) {
     grid: ['4:5', '1.200', '1.200 mm', 3], offGrid: ['2:1', '0.925', '0.925 mm', 3],
     lastApplied: [2, 1, 185, 1, 50], boardValue: '0.925',
     droppedOnDisable: ['0.925', 4], debugBeyond: [2, 1, 1000, 0, 50],
-    storedBeyond: ['6.000', '2', '400'], refusedOutside: 0, insideRange: [2, 1, 400, 0, 50],
+    beyondStep: ['6.000', '6.000', '5.995', '6.000', 0],
+    storedBeyond: ['6.000', '', '400'], refusedOutside: 0, insideRange: [2, 1, 400, 0, 50],
+    // Off, still off for the stored value, previewed on, written on (press, release); actuation 1.000 keeps off; debug keeps off.
+    rtAuto: ['false', 'false', 'true', 1, 1, 200, 0, 0],
     ranges: ['680', '680', '300'], pressPreview: ['0.000', 'Off'], pressToTop: [0, 680, 30], releaseToTop: [50, 30, 680], headFits: [300, 30, 30],
+    headLow: ['0.02 true 0.049 true 0.001 true 0.02 true', 0, '0.000', 0, 675, 30],
+    headSteps: ['0.245', '0.050', '0.055', '0.000', 0],
     headOff: 'Off', headPreview: '3.350', headSmall: [10, 670, 30], headToTop: [300, 380, 30], debugPair: [300, 680, 30],
     storedOver: ['1.500', '3.400', 0],
     highPreview: '1.500', highWritten: [300, 300, 30],
     batchRefused: [true, 'Not sent: over 3.400 mm with the RT head of A.', 0],
     batchMany: 'Not sent: over 3.400 mm with the RT head of A, S, D and 1 more.',
-    batchAllowed: [false, true], batchSent: [1, 'rtPress', 630], batchHeadOff: ['Off', 'Apply RT head off to 1 selected'],
+    batchAllowed: [false, true], batchSent: [1, 'rtPress', 630, true],
+    batchFlagOnly: [false, '1 selected · 1 will change'], batchFlagSent: [1, 'rtPress', 630, true],
+    batchFlagOver: [true, 'Not sent: over 3.400 mm with the RT head of A.'],
+    batchDebug: [true, '1 selected · 0 will change'], batchDebugSent: [1, 'rtPress', 630, false], batchHeadOff: ['Off', 'Apply RT head off to 1 selected'],
     applied: [[2, 1, 190, 0, 50], [2, 1, 200, 0, 50], [2, 1, 300, 0, 50], [2, 1, 185, 1, 50]],
     unresolved: Array(4).fill('Not compared'),
     reconciliation: [['Applied and verified', 'Matches verified edit'], ['Stopped here (edit unverified)', '1 byte(s) differ from pre-batch record'],
-      ['Skipped (already at requested value)', 'Matches pre-batch record'], ['Not attempted', 'Matches pre-batch record']], collateral: true,
+      ['Skipped (already set)', 'Matches pre-batch record'], ['Not attempted', 'Matches pre-batch record']], collateral: true,
     width: 1280, height: 720,
   });
   return result;

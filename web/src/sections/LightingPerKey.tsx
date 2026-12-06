@@ -158,7 +158,7 @@ export function PerKeyColours(props: WriteProps & { state: PerKeyState }) {
         <div className="card-head"><h3>{several ? `${checked.length} checked key(s)` : target}</h3>
           {!several && top && <span className="pill" role="status">{top.active === 1 ? 'On' : top.active === 0 ? 'Off' : `active ${top.active}`}, {mtModeText(top.mode)}</span>}</div>
         <div className="card-body">
-          {!several && <p className="hint" role="status">{!top ? 'Read the per-key lighting to edit this key.'
+          {!several && (!top || debug || !topMeasured) && <p className="hint" role="status">{!top ? 'Read the per-key lighting to edit this key.'
             : `${target}: ${top.active === 1 ? 'on' : top.active === 0 ? 'off' : `active ${top.active}`}, ${mtModeText(top.mode)}${debug
               ? `; record ${top.index} (page 0x07 bytes ${top.offset}–${top.offset + 9}); static A,R,G,B ${bytesText(top.normally.a, top.normally.r, top.normally.g, top.normally.b)}; breathing A,R,G,B ${bytesText(top.breath.a, top.breath.r, top.breath.g, top.breath.b)}` : ''}.${topMeasured ? '' : ' This key holds a value Studio cannot change.'}`}</p>}
           <div className="form-line">
@@ -233,9 +233,9 @@ export function PressEffects(props: WriteProps & { state: PerKeyState }) {
       <TabPanel tabs={selectionTabs} value={several ? 'multi' : 'single'}>
       <section className="card inspector" aria-label="Press effect">
         <div className="card-head"><h3>{several ? `${checked.length} checked key(s)` : target}</h3>
-          {!several && enter && <span className="pill" role="status">{meModeText(enter.mode)}{enter.locked ? ', locked' : ''}</span>}</div>
+          {!several && enter && <span className="pill" role="status">{meModeText(enter.mode)}, {enter.custom ? `colour ${rgbHex(enter.r, enter.g, enter.b)}` : 'rainbow'}{enter.locked ? ', locked' : ''}</span>}</div>
         <div className="card-body">
-          {!several && <p className="hint" role="status">{!enter ? 'Read the per-key lighting to edit this key.'
+          {!several && (!enter || debug || !enterMeasured) && <p className="hint" role="status">{!enter ? 'Read the per-key lighting to edit this key.'
             : `${target}: ${meModeText(enter.mode)}, ${enter.custom ? `colour ${rgbHex(enter.r, enter.g, enter.b)}` : 'rainbow'}${enter.locked ? ', locked' : ''}${debug
               ? `; record ${enter.index} (page 0x08 bytes ${enter.offset}–${enter.offset + 7}); mode ${enter.mode}, custom ${enter.custom}, R,G,B ${bytesText(enter.r, enter.g, enter.b)}, locked ${enter.locked}, bytes 2–3 ${bytesText(enter.follow, enter.reserved)}` : ''}.${enterMeasured ? '' : ' This key holds a value Studio cannot change.'}`}</p>}
           <div className="form-line">

@@ -14,13 +14,15 @@ export const travelMm = (raw: number) => (raw / TRAVEL_RAW_PER_MM).toFixed(3);
 // null when it is not a number or lies outside the 16-bit field.
 // The bounds apply to the typed value itself, before rounding: a value just outside a
 // bound (-0.001 mm, or 2.001 mm against raw 400) is refused, not rounded onto it.
-export function travelRaw(text: string, min = 0, max = TRAVEL_RAW_MAX): number | null {
+export function travelRaw(text: string, min = 0, max = TRAVEL_RAW_MAX, floor = 0): number | null {
   if (text.trim() === '') return null;
   const mm = Number(text);
   if (!Number.isFinite(mm) || mm < 0) return null;
   const scaled = mm * TRAVEL_RAW_PER_MM;
-  // 0.05 mm × 200 is 10.000000000000002: allow for the binary fraction, far below half a raw unit.
   if (scaled < min - 1e-6 || scaled > max + 1e-6) return null;
+  // `floor`: the lowest value above zero. Checked on what was entered, before rounding, so that
+  // 0.049 mm is not taken as 0.050 mm and 0.001 mm is not taken as zero.
+  if (floor > 0 && scaled > 0 && scaled < floor - 1e-6) return null;
   return Math.round(scaled) + 0;
 }
 
@@ -36,20 +38,24 @@ export const magneticValueText = (field: MagneticFieldKey, value: number) =>
     : field === 'rtHead' && value === 0 ? 'off' : `${travelMm(value)} mm`;
 
 // The limits of stock MMPanel's RT view on this keyboard, seen on the operator's
-// screen on 2026-12-06 (docs/MMPanel_STATIC_ANALYSIS.md): Trig (RT press) and
+// screen on 2026-12-06 with MMPanel 5.4.1.0 (docs/MMPanel_STATIC_ANALYSIS.md): Trig (RT press) and
 // Release end at 3.400 mm, Head at 1.500 mm, Head 0 reads "OFF" ("full RT
 // mode"), and Head + Trig never exceed 3.400 mm: moving one pulls the other
 // back. Whether the firmware needs that sum is not measured; it is the stock
 // screen's rule, which Studio follows outside debug mode.
 export const RT_TRAVEL_RAW = 680;
 export const RT_HEAD_RAW_MAX = 300;
+// The lowest head above 0 (off): the stock slider's first step, 0.050 mm.
+export const RT_HEAD_RAW_FLOOR = 10;
 export type RtPairField = 'rtHead' | 'rtPress';
 export const rtPairOther = (field: RtPairField): RtPairField => field === 'rtHead' ? 'rtPress' : 'rtHead';
 // What the other field of the Head/Trig pair becomes when `field` is set to `value`, or null when
-// it can stay. The other field only ever moves down, and never to a value beyond its own range: a
-// stored head above 1.500 mm that has to give way lands on 1.500 mm at most.
+// it can stay. The other field only ever moves down, and never to a value outside its own range: a
+// stored head above 1.500 mm that has to give way lands on 1.500 mm at most, and a head that would
+// land between off and its lowest value goes off.
 export function rtPairGivesWay(field: RtPairField, value: number, other: number): number | null {
   if (value + other <= RT_TRAVEL_RAW) return null;
-  const top = field === 'rtPress' ? RT_HEAD_RAW_MAX : RT_TRAVEL_RAW;
-  return Math.min(top, Math.max(0, RT_TRAVEL_RAW - value));
+  const rest = Math.max(0, RT_TRAVEL_RAW - value);
+  if (field === 'rtHead') return rest;
+  return rest < RT_HEAD_RAW_FLOOR ? 0 : Math.min(RT_HEAD_RAW_MAX, rest);
 }

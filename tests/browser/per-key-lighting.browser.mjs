@@ -85,7 +85,10 @@ async function run(page, url, scenario) {
       await click('Read per-key lighting');
       await switchOn('Single Light');
       notes.push('Single Light on');
-      await note('E: off, static colour');
+      // What the selected key holds is the pill beside its name.
+      const pill = text => poll(`E: ${text}`, () => [...document.querySelectorAll('.card-head')]
+        .some(head => head.querySelector('h3')?.textContent === 'E' && head.querySelector('.pill')?.textContent === text));
+      await pill('Off, static colour');
       if (scenario === 'collateral') {
         await click('Set static colour');
         notes.push(await note('was not confirmed'));
@@ -93,16 +96,16 @@ async function run(page, url, scenario) {
       } else if (scenario === 'lock') {
         await tab('Press effects');
         await switchOn('Enter Light');
-        await note('E: Single key, rainbow.');
+        await pill('Single key, rainbow');
         await click('Lock press effect');
         notes.push(await note('Press effect locked on E: verified by complete readback'));
-        await note('E: Single key, rainbow, locked.');
+        await pill('Single key, rainbow, locked');
         await click('Unlock press effect');
         notes.push(await note('Press effect unlocked on E: verified by complete readback'));
       } else {
         await click('Set static colour');
         notes.push(await note('Static colour on E: verified by complete readback'));
-        await note('E: on, static colour');
+        await pill('On, static colour');
         await click('Set breathing colour');
         notes.push(await note('Breathing colour on E: verified by complete readback'));
         await tab('Press effects');

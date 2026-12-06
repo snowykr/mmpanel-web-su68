@@ -552,7 +552,7 @@ export function useLiveRead() {
     setBatch(null);
     setLive(state => ({ ...state, previous: null }));
     setWriteNote(null);
-    const label = `Batch ${magneticFieldNames[field]} ${magneticValueText(field, value)} on M${baseline.bank}`;
+    const label = `Batch ${magneticFieldNames[field]} ${magneticValueText(field, value)}${'rtOn' in change && change.rtOn ? ', rapid trigger on,' : ''} on M${baseline.bank}`;
     return task(
       (hid, signal) => applyOwnedSu68MagneticBatch(hid, baseline, positions, change, signal, { trace: record }),
       result => {
