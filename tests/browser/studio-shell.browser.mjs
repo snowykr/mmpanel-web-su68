@@ -47,10 +47,14 @@ export async function verifySaveAll(page, url) {
 //              switches it off (nothing is saved) and on again, and the choice is stored.
 // autoFail:    a save that is not confirmed is not repeated, not even after Read keyboard; a new
 //              change of that table is one new attempt.
+// autoUnknown: a direct edit that was sent and not confirmed lists its bank as "outcome unknown";
+//              after Read keyboard and a later edit of that bank auto-save sends no save, and the
+//              Save button does.
 // autoBlocked: a table that cannot be saved (a layer that is not active) is left alone with its
 //              reason: no save frame for it and no layer selection.
 export async function verifyAutoSave(page, url) {
-  return { auto: await run(page, url, 'auto'), autoFail: await run(page, url, 'autoFail'), autoBlocked: await run(page, url, 'autoBlocked') };
+  return { auto: await run(page, url, 'auto'), autoFail: await run(page, url, 'autoFail'), autoBlocked: await run(page, url, 'autoBlocked'),
+    autoUnknown: await run(page, url, 'autoUnknown') };
 }
 
 const mcPage = '030000ff00ff70170000000000001027000000000000b80b000000000000c409000000000000d4300000000000008813000000ff00ff0000000000ff00ffe803000000ff00ff8813000000ff00ff8813000000ff00ffc409000000ff00ff9411000000ff00ffb0040000';
@@ -63,9 +67,12 @@ async function run(page, url, scenario) {
   assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
   function installMock(origin, createFake, pages, scenario) {
     if (location.origin !== origin) return;
+    let magWrites = 0;
     const fake = createFake({ pages }, {
       onWrite(logical, f) {
         if ((scenario === 'saveStop' || scenario === 'autoFail') && logical[1] === 0xc9) f.pages[0x19][14 * 16 + 9] ^= 1;
+        // autoUnknown: the first M1 edit reaches the keyboard and another record changes with it.
+        if (scenario === 'autoUnknown' && logical[1] === 0x31 && ++magWrites === 1) f.pages[0x19][14 * 20 + 8] ^= 1;
         return undefined;
       },
     });
@@ -423,6 +430,27 @@ async function run(page, url, scenario) {
           await wait(4500);
           return { ...shared(), alert, afterFail, afterRead, afterReconnect, afterOther, attempts: frames('08c9') };
         }
+        if (scenario === 'autoUnknown') {
+          await key('Q');
+          await setTravel('Actuation point', '0.850');
+          const alert = await note('was not confirmed');
+          await idle();
+          const listed = count();
+          // The re-read the alert asks for, then an ordinary edit of the same bank.
+          await click('Read keyboard');
+          await idle();
+          await poll('M1 editor', () => editor()?.querySelector('h3')?.textContent.includes('M1'));
+          await key('W');
+          await setTravel('Actuation point', '0.800');
+          await note('M1 row 1, column 2');
+          await idle();
+          await wait(4500);
+          const afterEdit = [frames('0831'), frames('08c9'), count(), why()];
+          // The Save button resolves it.
+          await click('Save');
+          await poll('saved by the button', () => frames('08c9') === 1 && count().includes('All saved'));
+          return { ...shared(), alert, listed, afterEdit };
+        }
         // autoBlocked: with auto-save off, leave an unsaved key on layer 2 and make layer 1 active again.
         toggle().click();
         await poll('switched off', () => toggle().getAttribute('aria-pressed') === 'false');
@@ -593,6 +621,11 @@ async function run(page, url, scenario) {
       assert.deepEqual(result.afterReconnect, [1, '1 unsaved ▾'], 'nor after Disconnect and a new read');
       assert.deepEqual(result.afterOther, [1, 1, ['Not saved automatically (M1): press Save.']], 'another table is saved, M1 is not retried');
       assert.equal(result.attempts, 2, 'a new change of the table is one new attempt');
+    } else if (scenario === 'autoUnknown') {
+      assert.match(result.alert, /was not confirmed/);
+      assert.equal(result.listed, '1 unsaved ▾', 'the bank of the unconfirmed edit is listed');
+      assert.deepEqual(result.afterEdit, [2, 0, '2 unsaved ▾', ['Not saved automatically (M1): press Save.']],
+        'after the re-read and a later edit of the bank, auto-save still sends no save');
     } else if (scenario === 'autoBlocked') {
       assert.deepEqual(result.sent, ['08f2'], 'only the settings save; no Layer 2 save and no layer selection');
       assert.match(result.count, /^1 unsaved/);

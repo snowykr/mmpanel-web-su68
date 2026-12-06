@@ -300,7 +300,7 @@ export function useLiveRead() {
       failure => {
         let error: string | undefined;
         setLive(state => {
-          const next = afterFailure(state, failure, label, target.reads);
+          const next = afterFailure(state, failure, label, target.reads, { family: unsavedFamilyOf(request), owner });
           error = next.error;
           return isPreSendFailure(failure) ? next.state : forgetMacroSteps(next.state, request, owner);
         });
@@ -335,7 +335,7 @@ export function useLiveRead() {
       (hid, signal) => writeOwnedSu68Steps(hid, signal, runs, owner, { trace: record }),
       outcome => {
         let note: LiveNote | undefined;
-        setLive(state => { const next = afterWriteBatch(state, steps, outcome, label); note = next.note; return next.state; });
+        setLive(state => { const next = afterWriteBatch(state, steps, outcome, label, owner); note = next.note; return next.state; });
         setWriteNote(note ?? null);
       },
       undefined,
@@ -514,7 +514,7 @@ export function useLiveRead() {
       },
       failure => {
         let error: string | undefined;
-        setLive(state => { const next = afterFailure(state, failure, `The ${where} edit`, reads); error = next.error; return next.state; });
+        setLive(state => { const next = afterFailure(state, failure, `The ${where} edit`, reads, { family: j2w68BankKey(baseline.bank - 1), owner: baseline }); error = next.error; return next.state; });
         return error;
       },
       { families: [j2w68BankKey(baseline.bank - 1)], label: where, owner: baseline },
@@ -537,7 +537,7 @@ export function useLiveRead() {
       },
       failure => {
         let error: string | undefined;
-        setLive(state => { const next = afterFailure(state, failure, `The ${where}`, reads); error = next.error; return next.state; });
+        setLive(state => { const next = afterFailure(state, failure, `The ${where}`, reads, { family: j2w68BankKey(baseline.bank - 1), owner: baseline }); error = next.error; return next.state; });
         return error;
       },
       { families: [j2w68BankKey(baseline.bank - 1)], label: where, owner: baseline },
@@ -563,7 +563,7 @@ export function useLiveRead() {
       failure => {
         if (failure instanceof Su68BatchEditError) setBatch({ ...change, applied: failure.applied.length, skipped: failure.skipped, failure });
         let error: string | undefined;
-        setLive(state => { const next = afterBatchFailure(state, failure, label, baseline.bank); error = next.error; return next.state; });
+        setLive(state => { const next = afterBatchFailure(state, failure, label, baseline.bank, baseline); error = next.error; return next.state; });
         return failure instanceof Su68BatchEditError ? undefined : error;
       },
       { families: [j2w68BankKey(baseline.bank - 1)], label, owner: baseline },
@@ -593,7 +593,7 @@ export function useLiveRead() {
       },
       failure => {
         let error: string | undefined;
-        setLive(state => { const next = afterFailure(state, failure, label, reads); error = next.error; return next.state; });
+        setLive(state => { const next = afterFailure(state, failure, label, reads, { family: 'driver', owner: baseline }); error = next.error; return next.state; });
         return error;
       },
       { families: ['driver'], label, owner: baseline },

@@ -131,6 +131,13 @@ function recordUnsaved(state: LiveState, family: UnsavedFamily | null, change: s
   };
 }
 
+// A write that was sent, or may have been, and was not confirmed may have reached the keyboard's
+// RAM. Its table is listed as "outcome unknown", which auto-save leaves to the Save button, so the
+// uncertain data is not saved without the user's own Save, also after the re-read and later edits.
+function recordUnknown(state: LiveState, family: UnsavedFamily | null, label: string, owner: object | null | undefined): LiveState {
+  return owner ? recordUnsaved(state, family, `${label}: ${outcomeUnknownMark} (not confirmed)`, owner) : state;
+}
+
 // Images of another device: the list of this device's unsaved edits no longer applies to what is shown.
 function resetUnsavedForDevice(current: LiveState, owner: object): LiveState {
   let state = current;
@@ -360,7 +367,7 @@ export function afterWrite(
   }
   if (result.outcome === 'unconfirmed') {
     // The written record's steps are no longer known.
-    const next = forgetMacroSteps(state, request, result.before);
+    const next = recordUnknown(forgetMacroSteps(state, request, result.before), unsavedFamilyOf(request), label, result.before);
     return {
       state: forget(next, reads),
       note: { tone: 'alert', text: `${label} was not confirmed: ${result.problems.join(' ')} Read the keyboard again.`,
@@ -421,10 +428,12 @@ export function stepCheckNote(steps: J2w68StepCheck | undefined, unconfirmed: re
 }
 
 // A write or save that threw. A pre-send failure changes nothing.
-export function afterFailure(state: LiveState, failure: unknown, label: string, reads: readonly J2w68ImageKey[]): { state: LiveState; error: string } {
+// `unknown`: the table a write that failed after its pre-send checks may have changed.
+export function afterFailure(state: LiveState, failure: unknown, label: string, reads: readonly J2w68ImageKey[],
+  unknown?: { family: UnsavedFamily | null; owner: object | null | undefined }): { state: LiveState; error: string } {
   if (isPreSendFailure(failure)) return { state, error: message(failure) };
   return {
-    state: forget(state, reads),
+    state: forget(unknown ? recordUnknown(state, unknown.family, label, unknown.owner) : state, reads),
     error: `${label} did not complete: ${message(failure)} Read the keyboard again before another write.`,
   };
 }
@@ -470,7 +479,7 @@ export function afterMagneticEdit(state: LiveState, outcome: {
   }
   if (result.outcome !== 'applied' || !snapshot) {
     return {
-      state: forget(state, reads),
+      state: forget(result.outcome === 'unconfirmed' ? recordUnknown(state, j2w68BankKey(bank - 1), where, result.before) : state, reads),
       note: { tone: 'alert', text: `The ${where} edit was not confirmed. ${result.problems.join(' ')} Read the bank again.`,
         detail: `The ${where} edit was not confirmed. ${result.problems.join(' ')} Read the bank again before another write. Nothing was retried or restored.` },
     };
@@ -489,7 +498,7 @@ export function afterMagneticEdit(state: LiveState, outcome: {
 export type WriteBatchStep = { request: J2w68WriteRequest; label: string };
 export function afterWriteBatch(
   state: LiveState, steps: readonly WriteBatchStep[], { results, failure }: { results: readonly J2w68WriteResult[]; failure?: unknown },
-  label: string,
+  label: string, owner?: object,
 ): { state: LiveState; note: LiveNote } {
   let next = state;
   let last: LiveNote | null = null;
@@ -513,7 +522,8 @@ export function afterWriteBatch(
     const index = results.length;
     if (index < steps.length) {
       // That step threw before its frame was sent (a refusal, or the pre-read failed).
-      const outcome = afterFailure(next, failure, steps[index].label, j2w68WriteTarget(steps[index].request).reads);
+      const outcome = afterFailure(next, failure, steps[index].label, j2w68WriteTarget(steps[index].request).reads,
+        { family: unsavedFamilyOf(steps[index].request), owner: owner ?? next.unsavedDevice });
       const rest = steps.length - index - 1;
       return { state: outcome.state, note: { tone: 'alert', text: `${label} did not complete: stopped before ${steps[index].label}: ${outcome.error}`,
         detail: `${label}: ${counts}; stopped before ${steps[index].label}: ${outcome.error}${rest ? ` ${rest} more key(s) were not attempted.` : ''}${ram}` } };
@@ -535,13 +545,13 @@ export function afterBatch(state: LiveState, result: { snapshot: LiveSnapshot; a
 }
 
 // A batch that stopped: verified records stay RAM-only edits; the rest is forgotten.
-export function afterBatchFailure(state: LiveState, failure: unknown, label: string, bank: number) {
+export function afterBatchFailure(state: LiveState, failure: unknown, label: string, bank: number, owner?: object) {
   let next = state;
   const stopped = failure as { applied?: readonly unknown[]; baseline?: object };
   if (stopped?.applied?.length && stopped.baseline) {
     next = recordUnsaved(next, j2w68BankKey(bank - 1), `${label} (${stopped.applied.length} record(s), then stopped)`, stopped.baseline);
   }
-  return afterFailure(next, failure, label, ['dev', 'm1', 'm2', 'm3']);
+  return afterFailure(next, failure, label, ['dev', 'm1', 'm2', 'm3'], { family: j2w68BankKey(bank - 1), owner: stopped?.baseline ?? owner });
 }
 
 // ---------------------------------------------------------------------------
@@ -680,12 +690,10 @@ export function afterRun(
   const steps = plan.steps;
   let next = state;
   let last: LiveNote | null = null;
-  // A write that was sent and not confirmed may have reached the keyboard's RAM. Its table is
-  // listed as "outcome unknown", which auto-save leaves to the Save button: the run's own save
-  // choice then still holds after the re-read and a later edit of that table.
+  // A step that threw after its pre-send checks may have sent its frame (an unconfirmed result is
+  // listed by afterWrite).
   const unknown = (current: LiveState, step: J2w68RunStep & { label: string }, device: object | null | undefined) =>
-    step.kind === 'write' && device ? recordUnsaved(current, unsavedFamilyOf(step.request),
-      `${step.label}: ${outcomeUnknownMark} (not confirmed)`, device) : current;
+    step.kind === 'write' ? recordUnknown(current, unsavedFamilyOf(step.request), step.label, device) : current;
   results.forEach((entry, i) => {
     const step = steps[i];
     const outcome = entry.kind === 'write' && step.kind === 'write'
@@ -705,8 +713,6 @@ export function afterRun(
   const stoppedAt = results.findIndex(entry => !isJ2w68RunStepConfirmed(entry));
   if (stoppedAt >= 0) {
     const rest = total - stoppedAt - 1;
-    const stopped = results[stoppedAt];
-    if (stopped.kind === 'write' && stopped.result.outcome === 'unconfirmed') next = unknown(next, steps[stoppedAt], stopped.result.before);
     return { state: next, note: { tone: 'alert', text: `${label} did not complete (${confirmed} of ${total} step(s) confirmed), stopped at step ${stoppedAt + 1}: ${(last as LiveNote | null)?.text ?? ''}`,
       detail: `${label}: ${counts}; stopped at step ${stoppedAt + 1} (${steps[stoppedAt].label}): ${(last as LiveNote | null)?.detail ?? (last as LiveNote | null)?.text ?? ''}${rest ? ` ${rest} step(s) were not attempted.` : ''} Nothing was retried or rolled back; read the keyboard again before planning again.${pending}` } };
   }

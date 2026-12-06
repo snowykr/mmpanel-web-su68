@@ -83,7 +83,9 @@ test('an unconfirmed write forgets the images it read and the snapshot of an aff
   assert.match(full(next.note), /not confirmed.*Nothing was retried or restored/);
   assert.equal(next.state.snapshot, null);
   assert.deepEqual(Object.keys(next.state.scene.images), ['light']);
-  assert.deepEqual(next.state.unsaved, []);
+  // The frame was sent, so the bank may hold the edit: it is listed as "outcome unknown", which
+  // auto-save leaves to the Save button.
+  assert.deepEqual(next.state.unsaved, [{ family: 'm3', changes: ['Space: outcome unknown (not confirmed)'] }]);
 });
 
 test('outcome wording: unverifiable EQ is never "verified"; AirRate is self-saving; tokens that do not change rest on SAVE_END', () => {
