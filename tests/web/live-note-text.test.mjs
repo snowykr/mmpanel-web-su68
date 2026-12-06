@@ -179,6 +179,11 @@ test('batches and runs: counts in detail, the stop reason with its problem in te
   assertAlert(halted.note, problem);
   assert.match(halted.note.text, /Read the keyboard again/);
   assert.match(halted.note.detail, /stopped at step 2 \(key 2\): key 2 was not confirmed.*Nothing was retried or rolled back/);
+  // The write that was sent and not confirmed leaves its table listed as "outcome unknown":
+  // auto-save leaves such a table to the Save button. (These fixture images carry no device
+  // binding; the browser check restore.browser.mjs follows the list on one keyboard.)
+  const unknownOf = state => state.unsaved.flatMap(entry => entry.changes.filter(change => change.includes('outcome unknown')).map(change => [entry.family, change]));
+  assert.deepEqual(unknownOf(halted.state), [['driver', 'key 2: outcome unknown (not confirmed)']]);
 
   const stale = afterRun(emptyLiveState, plan, { results: [{ kind: 'write', result: applied }], failure: new J2w68StaleError('The shown dev image is stale.') }, 'Restore');
   assertAlert(stale.note, 'The shown dev image is stale.');
@@ -186,6 +191,12 @@ test('batches and runs: counts in detail, the stop reason with its problem in te
   // useLiveRead shows a failed run's `text` alone as its error: it keeps the count.
   assert.match(stale.note.text, /\(1 of 3 step\(s\) confirmed\), stopped before step 2 \(key 2\)/);
   assert.match(stale.note.detail, /1 more step\(s\) were not attempted/);
+  // Refused before its frame: nothing was sent, so nothing is unknown.
+  assert.deepEqual(unknownOf(stale.state), []);
+  // A step that threw after its frame may have been sent.
+  const threw = afterRun(emptyLiveState, plan, { results: [{ kind: 'write', result: applied }], failure: new Error('No SU68 reply') }, 'Restore', scene);
+  assert.deepEqual(unknownOf(threw.state), [['driver', 'key 2: outcome unknown (not confirmed)']]);
+  assert.deepEqual(unknownOf(ran.state), []);
 
   const broke = afterRun(emptyLiveState, plan, { results: plan.steps.map(() => ({ kind: 'write', result: applied })), failure: new Error('closing failed') }, 'Restore');
   assertAlert(broke.note, 'closing failed');
