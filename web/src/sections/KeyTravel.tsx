@@ -215,7 +215,7 @@ function SingleKey({ status, debug, snapshot, restorePosition, onApply, onRestor
   // back when together they would exceed 3.400 mm. Debug mode writes exactly what is entered.
   const [preview, setPreview] = useState<{ key: RtPairField; raw: number } | null>(null);
   const changeOf = (key: MagneticField, raw: number): Partial<KeyPatch> => {
-    const other = isRtPair(key) && !debug && record ? rtPairGivesWay(raw, record[rtPairOther(key)]) : null;
+    const other = isRtPair(key) && !debug && record ? rtPairGivesWay(key, raw, record[rtPairOther(key)]) : null;
     return other === null || !isRtPair(key) ? { [key]: raw } : { [key]: raw, [rtPairOther(key)]: other };
   };
   const previewed = preview && record && !reading ? changeOf(preview.key, preview.raw) : {};
@@ -353,7 +353,7 @@ function MultiKey({ status, debug, snapshot, batch, onApplyMagneticBatch }: Pick
   // A batch writes one field per key. Where RT head and RT press would together exceed the travel,
   // the other field would have to give way too, so those keys are refused here (not in debug mode).
   const overTravel = !debug && isRtPair(field) && valid
-    ? selected.filter(({ record }) => record[field] !== value && rtPairGivesWay(value, record[rtPairOther(field)]) !== null) : [];
+    ? selected.filter(({ record }) => record[field] !== value && rtPairGivesWay(field, value, record[rtPairOther(field)]) !== null) : [];
   const interactionBlocked = busy || !hasBank;
   const allSelected = eligible.length > 0 && selected.length === eligible.length;
   function toggle(id: string) {

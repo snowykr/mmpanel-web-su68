@@ -45,7 +45,11 @@ export const RT_TRAVEL_RAW = 680;
 export const RT_HEAD_RAW_MAX = 300;
 export type RtPairField = 'rtHead' | 'rtPress';
 export const rtPairOther = (field: RtPairField): RtPairField => field === 'rtHead' ? 'rtPress' : 'rtHead';
-// What the other field of the Head/Trig pair becomes when one is set, or null when it can stay.
-export function rtPairGivesWay(value: number, other: number): number | null {
-  return value + other > RT_TRAVEL_RAW ? Math.max(0, RT_TRAVEL_RAW - value) : null;
+// What the other field of the Head/Trig pair becomes when `field` is set to `value`, or null when
+// it can stay. The other field only ever moves down, and never to a value beyond its own range: a
+// stored head above 1.500 mm that has to give way lands on 1.500 mm at most.
+export function rtPairGivesWay(field: RtPairField, value: number, other: number): number | null {
+  if (value + other <= RT_TRAVEL_RAW) return null;
+  const top = field === 'rtPress' ? RT_HEAD_RAW_MAX : RT_TRAVEL_RAW;
+  return Math.min(top, Math.max(0, RT_TRAVEL_RAW - value));
 }
