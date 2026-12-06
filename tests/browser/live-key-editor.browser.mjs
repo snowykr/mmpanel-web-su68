@@ -98,6 +98,25 @@ export async function verifyLiveKeyEditor(page) {
       await act(() => host.querySelector('[role="switch"][aria-label="Rapid trigger"]').click());
       const lastApplied = applied.at(-1);
       const boardValue = host.querySelector('button[aria-label="A, row 2, column 1"] .key-value').textContent;
+      // Typed text is dropped when another task disables the field: it was never written.
+      await type('1.1');
+      await render(matrix(185), { status: 'reading' });
+      await render(matrix(185));
+      const droppedOnDisable = [field().value, applied.length];
+      // Debug mode takes any value of the 16-bit field; otherwise a typed value must lie in the slider's
+      // range, so the raw number typed by habit (180 would be 180 mm) is refused. A stored value beyond
+      // the range is still shown exactly.
+      await type('5');
+      await leave();
+      const debugBeyond = applied.at(-1);
+      await render(matrix(1200), { debug: false });
+      const storedBeyond = [field().value, field().max, slider().value];
+      const before = applied.length;
+      for (const text of ['180', '5', '0.01']) { await type(text); await leave(); }
+      const refusedOutside = applied.length - before;
+      await type('4');
+      await leave();
+      const insideRange = applied.at(-1);
       const outcomes = [{ row: 2, column: 1, state: 'verified' }, { row: 4, column: 5, state: 'stopped' },
         { row: 0, column: 0, state: 'skipped' }, { row: 0, column: 1, state: 'not-attempted' }];
       const batch = { field: 'fixedPress', value: 220, applied: 1, skipped: 1, failure: { message: 'Stopped', outcomes }, readback: null };
@@ -109,7 +128,7 @@ export async function verifyLiveKeyEditor(page) {
       const reconciliation = [...readbackRows()].map(row => [...row.cells].slice(1).map(cell => cell.textContent));
       const collateral = host.textContent.includes('2 changed byte(s) outside the selected records.');
       return { initial, typing, escaped, committed, refusedTexts, writing, written, dragging, released, grid, offGrid, lastApplied, boardValue,
-        applied, unresolved, reconciliation, collateral, width: innerWidth, height: innerHeight };
+        droppedOnDisable, debugBeyond, storedBeyond, refusedOutside, insideRange, applied: applied.slice(0, 4), unresolved, reconciliation, collateral, width: innerWidth, height: innerHeight };
     } finally {
       await act(() => root.unmount());
       globalThis.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;
@@ -123,6 +142,8 @@ export async function verifyLiveKeyEditor(page) {
     dragging: ['2:1', '1.500', '1.500 mm', 2], released: ['2:1', '1.000', '1.000 mm', 3],
     grid: ['4:5', '1.200', '1.200 mm', 3], offGrid: ['2:1', '0.925', '0.925 mm', 3],
     lastApplied: [2, 1, 185, 1, 50], boardValue: '0.925',
+    droppedOnDisable: ['0.925', 4], debugBeyond: [2, 1, 1000, 0, 50],
+    storedBeyond: ['6.000', '4', '800'], refusedOutside: 0, insideRange: [2, 1, 800, 0, 50],
     applied: [[2, 1, 190, 0, 50], [2, 1, 200, 0, 50], [2, 1, 300, 0, 50], [2, 1, 185, 1, 50]],
     unresolved: Array(4).fill('Not compared'),
     reconciliation: [['Applied and verified', 'Matches verified edit'], ['Stopped here (edit unverified)', '1 byte(s) differ from pre-batch record'],

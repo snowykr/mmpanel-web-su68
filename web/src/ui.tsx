@@ -154,7 +154,7 @@ export function RefreshButton({ label, disabled, onClick }: { label: string; dis
 export function Workbench({ board, children, above }: { board: ReactNode; children: ReactNode; above?: ReactNode }) {
   return (
     <div className="workbench">
-      <div className="workbench-board">{above}{board}</div>
+      <div className="workbench-board">{above && <div className="workbench-above">{above}</div>}{board}</div>
       <div className="workbench-side">{children}</div>
     </div>
   );

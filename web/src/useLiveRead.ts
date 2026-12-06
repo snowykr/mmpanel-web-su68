@@ -14,6 +14,7 @@ import { lightPageSelector, readCounterStrakeMode, readProgrammingBindings } fro
 import { j2w68ComboPageSelector, readJ2w68ComboBaseline, readJ2w68DeviceConfig, readJ2w68MacroDescriptor } from '../../protocol/decode_j2w68';
 import { j2w68BankKey, j2w68WriteTarget, type J2w68CalibrationRun } from '../../protocol/j2w68_transaction';
 import { j2w68CalibrationCheckText, verifyJ2w68CalibrationRun, type J2w68CalibrationCheck } from '../../protocol/j2w68_calibration';
+import { magneticFieldNames, magneticValueText } from './travelUnits';
 import { isSameLiveDevice } from './liveReadSession';
 import { afterCounterStrafe, planCounterStrafe, runCounterStrafe, type CounterStrafeOutcome } from './liveCounterStrafe';
 import { buildDeviceBackup, deviceBackupKeys, missingBackupImages } from './deviceBackup';
@@ -551,7 +552,7 @@ export function useLiveRead() {
     setBatch(null);
     setLive(state => ({ ...state, previous: null }));
     setWriteNote(null);
-    const label = `Batch ${field} ${value} on M${baseline.bank}`;
+    const label = `Batch ${magneticFieldNames[field]} ${magneticValueText(field, value)} on M${baseline.bank}`;
     return task(
       (hid, signal) => applyOwnedSu68MagneticBatch(hid, baseline, positions, change, signal, { trace: record }),
       result => {

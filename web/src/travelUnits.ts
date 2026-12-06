@@ -19,3 +19,13 @@ export function travelRaw(text: string): number | null {
   const raw = Math.round(mm * TRAVEL_RAW_PER_MM);
   return raw >= 0 && raw <= TRAVEL_RAW_MAX ? raw : null;
 }
+
+// The seven magnetic fields as the Key travel editor names them, and a value as
+// it is shown: on or off for the rapid trigger flag, millimetres for the rest.
+export const magneticFieldNames = {
+  rtFlag: 'rapid trigger', rtHead: 'RT head', rtPress: 'RT press', rtRelease: 'RT release',
+  fixedPress: 'actuation point', fixedRelease: 'release point', fixedDead: 'deadzone',
+} as const;
+export type MagneticFieldKey = keyof typeof magneticFieldNames;
+export const magneticValueText = (field: MagneticFieldKey, value: number) =>
+  field === 'rtFlag' ? (value === 1 ? 'on' : value === 0 ? 'off' : `flag ${value}`) : `${travelMm(value)} mm`;

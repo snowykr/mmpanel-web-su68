@@ -4,19 +4,19 @@ import { Su68Board } from '../Su68Board';
 import type { Su68BatchChange } from '../liveReadSession';
 import { su68BatchValueMax, type LiveBatchSummary } from '../useLiveRead';
 import type { BankSnapshot } from '../snapshotProfile';
-import { travelMm, travelRaw, TRAVEL_RAW_MAX, TRAVEL_RAW_PER_MM } from '../travelUnits';
+import { magneticFieldNames, magneticValueText, travelMm, travelRaw, TRAVEL_RAW_MAX, TRAVEL_RAW_PER_MM } from '../travelUnits';
 import { Hint, RefreshButton, TabPanel, Tabs, Workbench } from '../ui';
 
 // Key travel (AP/RT): the magnetic records of one bank (M1, M2 or M3).
 
 const rawFields = [
-  { key: 'rtFlag', label: 'Rapid trigger', max: 1 },
-  { key: 'rtHead', label: 'RT head', max: 65535 },
-  { key: 'rtPress', label: 'RT press', max: 65535 },
-  { key: 'rtRelease', label: 'RT release', max: 65535 },
-  { key: 'fixedPress', label: 'Actuation point', max: 65535 },
-  { key: 'fixedRelease', label: 'Release point', max: 65535 },
-  { key: 'fixedDead', label: 'Deadzone', max: 65535 },
+  { key: 'rtFlag', label: 'Rapid trigger' },
+  { key: 'rtHead', label: 'RT head' },
+  { key: 'rtPress', label: 'RT press' },
+  { key: 'rtRelease', label: 'RT release' },
+  { key: 'fixedPress', label: 'Actuation point' },
+  { key: 'fixedRelease', label: 'Release point' },
+  { key: 'fixedDead', label: 'Deadzone' },
 ] as const;
 
 type MagneticField = typeof rawFields[number]['key'];
@@ -24,8 +24,9 @@ type TravelKey = Exclude<MagneticField, 'rtFlag'>;
 type KeyPatch = Record<MagneticField, number>;
 
 // Slider ranges in raw units, in steps of 10 (0.05 mm, the stock slider step). They are Studio's
-// choice, not firmware limits: the number field takes any value of the 16-bit field in steps of
-// 0.005 mm, and a stored value beyond a slider is shown exactly while the slider rests at its end.
+// choice, not firmware limits. The number field takes steps of 0.005 mm within the same range, so a
+// slip such as typing the raw 180 (180 mm) is refused; debug mode takes any value of the 16-bit
+// field. A stored value beyond a range is shown exactly while the slider rests at its end.
 const sliderStep = 10;
 const sliders: Record<TravelKey, { min: number; max: number }> = {
   fixedPress: { min: 10, max: 800 },
@@ -37,7 +38,6 @@ const sliders: Record<TravelKey, { min: number; max: number }> = {
 };
 const labelOf = (key: MagneticField) => rawFields.find(entry => entry.key === key)!.label;
 type MatrixPosition = { row: number; column: number };
-type MatrixRecord = MatrixPosition & KeyPatch;
 type Snapshot = BankSnapshot;
 
 // What a MAG_CFG single reset writes (J2W68_MAG_RESET_DEFAULT in protocol/j2w68_expect.ts).
@@ -137,8 +137,12 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit }: {
 }) {
   const [text, setText] = useState<string | null>(null);
   const [drag, setDrag] = useState<number | null>(null);
+  // An edit in progress is dropped when another task disables the field: it was never written.
+  if (disabled && (text !== null || drag !== null)) { setText(null); setDrag(null); }
   const shown = drag ?? raw;
-  const typed = text === null ? null : travelRaw(text);
+  const limit = debug ? { min: 0, max: TRAVEL_RAW_MAX } : slider;
+  const parsed = text === null ? null : travelRaw(text);
+  const typed = parsed !== null && parsed >= limit.min && parsed <= limit.max ? parsed : null;
   const commit = (value: number | null) => { if (value !== null && raw !== undefined && value !== raw) onCommit(value); };
   const endDrag = () => { if (drag !== null) { commit(drag); setDrag(null); } };
   // A drag ends with the native change event (wherever the pointer is released); arrow keys end
@@ -163,8 +167,9 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit }: {
         onChange={event => setDrag(event.currentTarget.valueAsNumber)} onBlur={() => { keyboard.current = false; endDrag(); }}
         onKeyDown={() => { keyboard.current = true; }} onKeyUp={() => { keyboard.current = false; endDrag(); }} />
       <span className="travel-number">
-        <input type="number" inputMode="decimal" aria-label={`${label} (mm)`} min={0} max={TRAVEL_RAW_MAX / TRAVEL_RAW_PER_MM} step={1 / TRAVEL_RAW_PER_MM}
+        <input type="number" inputMode="decimal" aria-label={`${label} (mm)`} min={limit.min / TRAVEL_RAW_PER_MM} max={limit.max / TRAVEL_RAW_PER_MM} step={1 / TRAVEL_RAW_PER_MM}
           disabled={disabled} aria-invalid={text !== null && typed === null ? true : undefined}
+          title={`${travelMm(limit.min)}–${travelMm(limit.max)} mm`}
           value={text ?? (shown === undefined ? '' : travelMm(shown))}
           onChange={event => setText(event.currentTarget.value)}
           onBlur={() => { if (text !== null) { commit(typed); setText(null); } }}
@@ -265,12 +270,8 @@ const batchFields = {
   rtRelease: 'RT release',
 } satisfies Record<Su68BatchChange['field'], string>;
 
-function batchFieldLabel(field: Su68BatchChange['field']) {
-  const label = batchFields[field];
-  return field === 'fixedPress' ? label.toLowerCase() : label;
-}
-// A batch value as shown: millimetres, or on/off for the rapid trigger flag.
-const batchValueText = (field: Su68BatchChange['field'], value: number) => field === 'rtFlag' ? (value === 1 ? 'on' : value === 0 ? 'off' : String(value)) : `${travelMm(value)} mm`;
+const batchFieldLabel = (field: Su68BatchChange['field']) => magneticFieldNames[field];
+const batchValueText = magneticValueText;
 
 const batchOutcomeLabels = {
   verified: 'Applied and verified',

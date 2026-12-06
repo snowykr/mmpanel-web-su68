@@ -266,6 +266,8 @@ progress { width: 100%; }
 .workbench { container-type: inline-size; display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); align-items: start; }
 .workbench-board { display: grid; gap: var(--space-2); min-width: 0; width: fit-content; max-width: 100%; margin-inline: auto; align-content: start; }
 .workbench-side { display: grid; gap: var(--space-3); min-width: 0; }
+/* The row above the board takes the board's width and never widens it. */
+.workbench-above { width: 0; min-width: 100%; }
 .workbench .matrix-grid { --board-pad: var(--space-2); max-width: none; padding: var(--board-pad); margin: 0;
   width: clamp(34rem, calc((100dvh - 29rem) * 3.3), min(100cqi - 2 * var(--board-pad) - 2px, 62rem)); }
 .workbench .card-body { padding: var(--space-3); gap: .6rem; }

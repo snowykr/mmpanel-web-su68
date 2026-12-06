@@ -45,7 +45,7 @@ export function Calibration({ busy, debug, scene, firmware, calibration, run, ch
       </div>
       <div className="workbench">
         <div className="workbench-board">
-          <div className="board-head cal-legend">
+          <div className="workbench-above board-head cal-legend">
             {running ? <span><i className="cal-dot press" aria-hidden="true" /> Lowest reading of each pressed key in this run</span>
               : <><span><i className="cal-dot rest" aria-hidden="true" /> Rest (not pressed)</span>
                 <span><i className="cal-dot press" aria-hidden="true" /> Fully pressed</span>
