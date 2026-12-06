@@ -23,8 +23,10 @@ export async function verifyRestore(page, url) {
 //          tables are left to the Save button.
 // profileUnsaved: the profile apply with auto-save on and without "Save M2": one type-1 frame
 //          and no 08 ca afterwards.
+// profileUnconfirmed: the same apply, sent and not confirmed. The bank is listed as "outcome
+//          unknown"; after Read keyboard and an ordinary M2 edit, auto-save still sends no 08 ca.
 export async function verifyRestoreLeavesUnsaved(page, url) {
-  return { restore: await run(page, url, 'restoreUnsaved'), profile: await run(page, url, 'profileUnsaved') };
+  return { restore: await run(page, url, 'restoreUnsaved'), profile: await run(page, url, 'profileUnsaved'), unconfirmed: await run(page, url, 'profileUnconfirmed') };
 }
 
 // claude-k-auxlight-20261122t194020z page 0x09.
@@ -36,7 +38,10 @@ async function run(page, url, scenario) {
   assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
   function installMock(origin, createFake, pages) {
     if (location.origin !== origin) return;
-    const fake = createFake({ pages }, {});
+    // The scenario may set hooks on the options later (window.su68FakeOptions).
+    const options = {};
+    const fake = createFake({ pages }, options);
+    window.su68FakeOptions = options;
     Object.defineProperty(navigator, 'hid', { value: Object.assign(new EventTarget(), {
       getDevices: async () => [fake.device],
       requestDevice: async () => { throw Error('Real chooser is not allowed in this fixture'); },
@@ -57,7 +62,7 @@ async function run(page, url, scenario) {
     });
     const target = new URL(url);
     target.searchParams.set('debug', '0');
-    if (scenario.endsWith('Unsaved')) target.searchParams.set('autosave', '1');
+    if (scenario.endsWith('Unsaved') || scenario === 'profileUnconfirmed') target.searchParams.set('autosave', '1');
     await page.goto(target.href);
     assert.equal(new URL(await page.url()).origin, origin);
     const result = await page.evaluate(async scenario => {
@@ -93,7 +98,7 @@ async function run(page, url, scenario) {
       const notes = [];
       await click('Request HID permission');
 
-      if (scenario === 'profile' || scenario === 'profileUnsaved') {
+      if (scenario === 'profile' || scenario === 'profileUnsaved' || scenario === 'profileUnconfirmed') {
         await tab('M2');
         await click('Read M2');
         await poll('M2 editor', () => document.querySelector('section[aria-label="Key editor"] h3')?.textContent.includes('M2'));
@@ -106,6 +111,38 @@ async function run(page, url, scenario) {
         fake.pages[0x1a][14 * 16 + 8] = 99;
         await click('Read banks for apply');
         notes.push(await note('Apply profile M2 before to M2: 1 write(s) and 0 save(s)'));
+        if (scenario === 'profileUnconfirmed') {
+          // The profile write reaches the keyboard, and another M2 record changes with it, so
+          // the readback is not the predicted image: sent, not confirmed.
+          window.su68FakeOptions.onWrite = logical => {
+            if (logical[1] === 0x31) { fake.pages[0x1a][14 * 17 + 8] ^= 1; window.su68FakeOptions.onWrite = undefined; }
+            return undefined;
+          };
+          await click('Apply profile to M2 (1 transactions)');
+          await click('Start apply');
+          notes.push(await note('did not complete'));
+          const listed = document.querySelector('.unsaved-toggle').textContent;
+          // The re-read the alert asks for, then an ordinary edit of the same bank.
+          await click('Read keyboard');
+          await poll('idle', () => ![...document.querySelectorAll('.status-value')].some(el => el.textContent.includes('Working')));
+          await nav('Key travel');
+          await tab('M2');
+          await click('Read M2');
+          const editor = () => document.querySelector('section[aria-label="Key editor"]');
+          await poll('M2 editor', () => editor()?.querySelector('h3')?.textContent.includes('M2'));
+          (await poll('W key', () => document.querySelector('button[aria-label^="W, row 1, column 2"]'))).click();
+          const travel = await poll('M2 field', () => editor()?.querySelector('input[type="number"][aria-label="Actuation point (mm)"]:not([disabled])'));
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(travel, '0.850');
+          travel.dispatchEvent(new Event('input', { bubbles: true }));
+          travel.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+          notes.push(await note('M2 row 1, column 2'));
+          await new Promise(resolve => setTimeout(resolve, 4500));
+          (await poll('unsaved menu', () => document.querySelector('.unsaved-toggle'))).click();
+          return { scenario, notes, listed, why: [...document.querySelectorAll('.save-why')].map(el => el.textContent),
+            count: document.querySelector('.unsaved-toggle').textContent, toggle: document.querySelector('.autosave-toggle').textContent,
+            entries: document.querySelector('section[aria-label="Unsaved changes"]')?.textContent ?? '',
+            writes: [...fake.log.writes], opened: fake.device.opened, viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
+        }
         if (scenario === 'profileUnsaved') {
           await click('Apply profile to M2 (1 transactions)');
           const confirm = document.querySelector('.confirm').textContent;
@@ -185,6 +222,12 @@ async function run(page, url, scenario) {
       assert.deepEqual(result.writes.map(frame => frame.slice(0, 4)), ['0831', '0803', '080d', '0811'], 'the four restore writes and no save frame');
       assert.match(result.count, /^3 unsaved/);
       assert.deepEqual(result.why, ['Not saved automatically (M1, Layer 1, Device settings & lighting): press Save.']);
+    } else if (scenario === 'profileUnconfirmed') {
+      assert.equal(result.toggle, 'Auto-save on');
+      assert.match(result.listed, /^1 unsaved/, 'the bank of the unconfirmed write is listed');
+      assert.match(result.entries, /outcome unknown \(not confirmed; read the keyboard again\).*M2 row 1, column 2/s, 'the entry is kept through the re-read and the later edit');
+      assert.deepEqual(result.writes.map(frame => frame.slice(0, 4)), ['0831', '0831'], 'the profile write, the later edit and no Save M2');
+      assert.deepEqual(result.why, ['Not saved automatically (M2): press Save.']);
     } else if (scenario === 'profileUnsaved') {
       assert.equal(result.toggle, 'Auto-save on');
       assert.match(result.confirm, /The bank stays unsaved until you press Save; auto-save leaves it alone\./);

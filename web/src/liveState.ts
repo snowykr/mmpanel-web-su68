@@ -675,11 +675,17 @@ const stepReads = (step: J2w68RunStep) => step.kind === 'write' ? j2w68WriteTarg
 
 export function afterRun(
   state: LiveState, plan: { steps: readonly (J2w68RunStep & { label: string })[] },
-  { results, failure }: { results: readonly J2w68RunResult[]; failure?: unknown }, label: string,
+  { results, failure }: { results: readonly J2w68RunResult[]; failure?: unknown }, label: string, owner?: object,
 ): { state: LiveState; note: LiveNote } {
   const steps = plan.steps;
   let next = state;
   let last: LiveNote | null = null;
+  // A write that was sent and not confirmed may have reached the keyboard's RAM. Its table is
+  // listed as "outcome unknown", which auto-save leaves to the Save button: the run's own save
+  // choice then still holds after the re-read and a later edit of that table.
+  const unknown = (current: LiveState, step: J2w68RunStep & { label: string }, device: object | null | undefined) =>
+    step.kind === 'write' && device ? recordUnsaved(current, unsavedFamilyOf(step.request),
+      `${step.label}: ${outcomeUnknownMark} (not confirmed; read the keyboard again)`, device) : current;
   results.forEach((entry, i) => {
     const step = steps[i];
     const outcome = entry.kind === 'write' && step.kind === 'write'
@@ -699,6 +705,8 @@ export function afterRun(
   const stoppedAt = results.findIndex(entry => !isJ2w68RunStepConfirmed(entry));
   if (stoppedAt >= 0) {
     const rest = total - stoppedAt - 1;
+    const stopped = results[stoppedAt];
+    if (stopped.kind === 'write' && stopped.result.outcome === 'unconfirmed') next = unknown(next, steps[stoppedAt], stopped.result.before);
     return { state: next, note: { tone: 'alert', text: `${label} did not complete (${confirmed} of ${total} step(s) confirmed), stopped at step ${stoppedAt + 1}: ${(last as LiveNote | null)?.text ?? ''}`,
       detail: `${label}: ${counts}; stopped at step ${stoppedAt + 1} (${steps[stoppedAt].label}): ${(last as LiveNote | null)?.detail ?? (last as LiveNote | null)?.text ?? ''}${rest ? ` ${rest} step(s) were not attempted.` : ''} Nothing was retried or rolled back; read the keyboard again before planning again.${pending}` } };
   }
@@ -708,7 +716,9 @@ export function afterRun(
       const step = steps[index];
       // That step threw: before its frame (a refusal, a stale image) or while it ran.
       let outcome = afterFailure(next, failure, step.label, stepReads(step));
-      if (!isPreSendFailure(failure) && step.kind === 'write') outcome = { ...outcome, state: forgetMacroSteps(outcome.state, step.request, state.unsavedDevice ?? {}) };
+      if (!isPreSendFailure(failure) && step.kind === 'write') {
+        outcome = { ...outcome, state: unknown(forgetMacroSteps(outcome.state, step.request, state.unsavedDevice ?? {}), step, owner ?? state.unsavedDevice) };
+      }
       const rest = total - index - 1;
       return { state: outcome.state, note: { tone: 'alert', text: `${label} did not complete (${confirmed} of ${total} step(s) confirmed), stopped before step ${index + 1} (${step.label}): ${outcome.error}`,
         detail: `${label}: ${counts}; stopped before step ${index + 1} (${step.label}): ${outcome.error}${rest ? ` ${rest} more step(s) were not attempted.` : ''}${pending}` } };
