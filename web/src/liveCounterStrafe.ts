@@ -108,7 +108,8 @@ export function afterCounterStrafe(
         text: `${prefix} ${modeNote.text}${lateFailure}` } };
     }
     // The mode step threw: a transaction only throws before its frame is sent.
-    if (failure !== undefined && !isPreSendFailure(failure)) next = forget(next, reads);
+    // (afterFailure forgets the images and lists layer 3 as "outcome unknown" unless the failure came before the frame.)
+    if (failure !== undefined) next = afterFailure(next, failure, label, reads, { family: 'p3', owner: plan.owner }).state;
     return { state: next, note: alert(`${prefix} The counter-strafe frame was not sent: ${reason(failure ?? 'the sequence stopped')}. ${ramOnlyNote} Save Programming layer 3 or select another layer; read the keyboard again before another counter-strafe change.`) };
   }
   if (plan.selectsLayer && select) {
@@ -120,6 +121,7 @@ export function afterCounterStrafe(
     return { state: next, note: { tone: lateFailure ? 'alert' : modeNote.tone, text: `${modeNote.text}${lateFailure}` } };
   }
   // Nothing completed: the first step threw before sending its frame.
-  const outcome = afterFailure(next, failure ?? new Error('The sequence stopped early.'), label, reads);
+  const outcome = afterFailure(next, failure ?? new Error('The sequence stopped early.'), label, reads,
+    { family: plan.selectsLayer ? 'driver' : 'p3', owner: plan.owner });
   return { state: outcome.state, note: alert(outcome.error) };
 }

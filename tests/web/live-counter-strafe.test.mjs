@@ -149,6 +149,10 @@ test('an abort after the selection reports both steps, and a late outcome after 
   results.push(...outcome.results.slice(0, 1));
   const aborted = afterCounterStrafe(state, plan, { results, failure: new DOMException('Session disconnected', 'AbortError') });
   assert.match(aborted.note.text, /Programming layer 3 was selected and verified \(RAM only\)\. The counter-strafe frame was not sent: Session disconnected/);
+  // The mode step failed after its pre-send checks: layer 3 is listed as "outcome unknown" beside
+  // the verified selection, so auto-save leaves it to the Save button.
+  assert.deepEqual(aborted.state.unsaved.map(entry => entry.family), ['driver', 'p3']);
+  assert.match(aborted.state.unsaved[1].changes.join('|'), /outcome unknown \(not confirmed\)$/);
 
   const generation = state.generation;
   const disconnected = hidDisconnected(state, Object.assign(new Event('disconnect'), { device: r.fake.device }));

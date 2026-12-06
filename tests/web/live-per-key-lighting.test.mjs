@@ -59,6 +59,8 @@ test('Studio state: MixTop is listed under the 08 f2 group, MixEnter under its o
   assert.deepEqual(refused.state.unsaved, [{ family: 'driver', changes: ['key 0'] }]);
   assert.ok(refused.state.scene.images.mt, 'a refusal keeps the verified images');
 
-  const lost = afterWriteBatch(shown, labelled, { results: results.slice(0, 1), failure: new Error('No SU68 reply') }, 'Batch');
+  const lost = afterWriteBatch(shown, labelled, { results: results.slice(0, 1), failure: new Error('No SU68 reply') }, 'Batch', shown.scene);
   assert.equal(lost.state.scene?.images.mt, undefined, 'a failed pre-read forgets the images it read');
+  // The key that failed after its pre-send checks is listed as "outcome unknown" after the verified one.
+  assert.deepEqual(lost.state.unsaved, [{ family: 'driver', changes: ['key 0', 'key 1: outcome unknown (not confirmed)'] }]);
 });
