@@ -15,10 +15,17 @@ const liveModules = [
   'DeviceStudio.tsx', 'hidIdentity.ts', 'liveCounterStrafe.ts', 'liveReadSession.ts', 'liveState.ts', 'useLiveRead.ts',
 ].map(name => path.join('web', 'src', name));
 
-// Vite resolves extensionless specifiers to .ts/.tsx files or a folder index.
+// Vite's default resolve.extensions, tried for extensionless specifiers and
+// folder indexes. Every executable module format among them is walked; any
+// other local target must be a plain asset, and any bare specifier one of the
+// app's packages, so a new kind of import fails the test instead of being skipped.
+const extensions = ['.mjs', '.js', '.mts', '.ts', '.jsx', '.tsx', '.json'];
+const executable = /\.(?:[cm]?[jt]s|[jt]sx)$/;
+const asset = /\.(?:css|json|svg|png|jpe?g|gif|webp|ico|woff2?)$/;
+const packages = /^(?:react|react-dom)(?:\/|$)/;
 const resolveLocal = (from, spec) => {
   const base = path.resolve(path.dirname(from), spec);
-  return [base, `${base}.ts`, `${base}.tsx`, path.join(base, 'index.ts'), path.join(base, 'index.tsx')]
+  return [base, ...extensions.map(ext => `${base}${ext}`), ...extensions.map(ext => path.join(base, `index${ext}`))]
     .find(candidate => existsSync(candidate) && statSync(candidate).isFile()) ?? null;
 };
 
@@ -31,10 +38,14 @@ function reachable() {
     const text = readFileSync(file, 'utf8');
     files.set(file, text);
     for (const spec of importSpecifiers(text)) {
-      if (!spec.startsWith('.')) continue; // packages: react, react-dom
+      if (!spec.startsWith('.')) {
+        assert.match(spec, packages, `${path.relative(root, file)} imports ${spec}, which is neither relative nor an app package`);
+        continue;
+      }
       const target = resolveLocal(file, spec);
       assert.ok(target, `${path.relative(root, file)} imports ${spec}, which does not resolve`);
-      if (/\.tsx?$/.test(target)) pending.push(target);
+      if (executable.test(target)) pending.push(target);
+      else assert.match(target, asset, `${path.relative(root, file)} imports ${spec}, which is neither a module nor an asset`);
     }
   }
   return files;
