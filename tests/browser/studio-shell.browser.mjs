@@ -167,7 +167,9 @@ async function run(page, url, scenario) {
         layerSaves.forEach(el => el.click());
         await new Promise(resolve => setTimeout(resolve, 300));
         const backupNote = (await nav('Profiles & backup'), await tab('Backup & restore'),
-          await poll('backup note', () => document.body.textContent.includes('except the Mac layer\'s keys')));
+          // The caveat sits behind the Info icon beside the Backup heading.
+          await poll('backup note', () => document.querySelector('section[aria-label="Backup"] .card-head [role="tooltip"]')
+            ?.textContent.includes('does not include the Mac layer\'s keys') ?? false));
         // A backup that differs from the keyboard in one layer-1 key (record 7 remapped on the keyboard).
         let exported = null;
         const originalClick = HTMLAnchorElement.prototype.click;
@@ -262,12 +264,35 @@ async function run(page, url, scenario) {
           await poll(`${label} tabs`, () => list(label));
           otherWiring.push(...wiring());
         }
+        // The shared Info control (here beside the Profiles heading): a labelled button that describes its tooltip. The note
+        // stays in the DOM, hidden until hover or keyboard focus, and opens inside the viewport.
+        const infoButton = await poll('Info icon', () => document.querySelector('section[aria-label="Profile library list"] .card-head .info > button'));
+        const infoTip = document.getElementById(infoButton.getAttribute('aria-describedby'));
+        const tipShown = () => getComputedStyle(infoTip).visibility;
+        const info = { tag: infoButton.tagName, type: infoButton.type, label: infoButton.getAttribute('aria-label'), role: infoTip.getAttribute('role'),
+          text: infoTip.textContent, before: tipShown() };
+        infoButton.focus();
+        const tipRect = infoTip.getBoundingClientRect();
+        Object.assign(info, { focused: tipShown(), inside: tipRect.width > 100 && tipRect.left >= 0 && tipRect.right <= document.documentElement.clientWidth,
+          widthFocused: document.documentElement.scrollWidth });
+        // Escape closes the note while the focus stays on the icon; it opens again on the next focus.
+        // (Sent on every poll: the control listens from the render after the focus.)
+        info.escaped = await poll('note closed by Escape', () => {
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          return tipShown() === 'hidden' && document.activeElement === infoButton && 'hidden';
+        });
+        infoButton.blur();
+        await poll('note reset after blur', () => !infoButton.parentElement.classList.contains('info-closed'));
+        infoButton.focus();
+        info.again = await poll('note shown again', () => tipShown() === 'visible' && 'visible');
+        infoButton.blur();
+        info.after = tipShown();
         // Debug › Capabilities: the selected tab is focused; a real Tab key (sent below) must reach its panel.
         document.querySelector('button.debug-toggle[aria-pressed="false"]')?.click();
         await nav('Debug');
         await tab('Capabilities');
         (await poll('Capabilities tab', () => document.querySelector('[role="tab"][aria-selected="true"][data-tab="capabilities"]'))).focus();
-        return { scenario, preRead, keymapWiring, keymapSteps, lightingWiring, lightingSteps, rawHidden, panelText, otherWiring,
+        return { scenario, preRead, keymapWiring, keymapSteps, lightingWiring, lightingSteps, rawHidden, panelText, otherWiring, info,
           writes: [...fake.log.writes], opened: fake.device.opened, viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
 
@@ -531,6 +556,9 @@ async function run(page, url, scenario) {
       assert.deepEqual(result.lightingSteps, [['ArrowLeft', 'press', '-1,-1,-1,0'], ['ArrowRight', 'backlight', '0,-1,-1,-1']],
         'wraps over the hidden Raw fields tab');
       assert.ok(result.panelText.length > 0, 'the Backlight content is inside its tabpanel');
+      assert.deepEqual(result.info, { tag: 'BUTTON', type: 'button', label: 'More information', role: 'tooltip',
+        text: 'A profile holds one magnetic bank (key travel), stored in this browser.', before: 'hidden',
+        focused: 'visible', inside: true, widthFocused: 1280, escaped: 'hidden', again: 'visible', after: 'hidden' }, 'the Info note shows on focus only');
       assert.deepEqual(result.tabFromCapabilities, { role: 'tabpanel', labelled: true, controls: true },
         'Tab from the selected Capabilities tab reaches its panel');
       assert.deepEqual(result.writes, []);

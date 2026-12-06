@@ -7,7 +7,7 @@ import {
 import { hasJ2w68MacroLeftovers, isJ2w68KeyRecordDefault, isJ2w68KeyRecordMacro, isJ2w68KeyRecordResettable } from '../../../protocol/j2w68_expect';
 import { planStaleWordClean, staleWordRecords, type RestorePlan } from '../restorePlan';
 import { PlanView } from '../plan';
-import { Hint, NumberField, SelectField, TabPanel, Tabs, Workbench, hex, keyLabel, range, valid } from '../ui';
+import { Info, NumberField, SelectField, TabPanel, Tabs, Workbench, hex, keyLabel, range, valid } from '../ui';
 import { activeLayerOf, keyEditsRefused, macLayerReason, programmingKeys, programmingSelectors, type WriteProps } from './types';
 import { KeymapBoard, assignmentText, matrixIndexOf, modeNames } from './keymapShared';
 
@@ -105,7 +105,9 @@ export function KeymapAssign({ busy, debug, scene, onWrite, onRunPlan, position,
   `Remap ${target} to ${remapKind === 'key' ? keyLabel(desRow - 1, desCol) : `mouse ${J2W68_MOUSE_ACTIONS[mouseAction].label.toLowerCase()}`}${rapid === undefined ? '' : ' with rapid fire'}`);
   const rapidSelect = <SelectField label="Rapid fire" value={rapidFire}
     options={rapidFireOptions.map(([value, text, interval]) => [value, debug && interval !== undefined ? `${text} (interval ${interval})` : text] as const)} onChange={setRapidFire} />;
-  const setHint = setBlocked && !blocked ? <Hint>{locked ? 'Unlock the key first.' : leftovers ? 'Reset the key first.' : 'This key cannot be changed here.'}</Hint> : null;
+  // Why the assign buttons are disabled, beside each of them. A value Studio cannot replace has its own line.
+  const setHint = !blocked && (locked || leftovers)
+    ? <Info>{locked ? 'Unlock the key first.' : 'This key keeps the remains of an ended macro. Reset the key first.'}</Info> : null;
 
   const pick = (index: number) => {
     const entry = su68Matrix[index];
@@ -141,15 +143,10 @@ export function KeymapAssign({ busy, debug, scene, onWrite, onRunPlan, position,
       </div>
       <div className="card-body">
         {keyEditsRefused(scene) && <p className="hint" role="status">{macLayerReason}</p>}
-        {!page && !keyEditsRefused(scene) && <p className="hint" role="status">{!dev ? 'Read the keyboard to edit keys.'
-          : active === null ? `The keyboard reports an unknown layer (${dev[2]}).` : `Read layer ${active + 1} to edit keys.`}</p>}
-        {record && !isDefault && <p className="hint" role="status">{locked && !blocked
-          ? 'This key is disabled (locked). Only Unlock is offered.'
-          : leftovers && !blocked
-          ? 'This key keeps the remains of an ended macro. Reset it before assigning.'
-          : setBlocked && !blocked
-          ? 'This key holds a value Studio cannot replace.'
-          : holdsMacro ? 'Assigning ends this key\'s macro.' : 'Assigning replaces the current assignment.'}</p>}
+        {!page && !keyEditsRefused(scene) && dev && active === null && <p className="hint" role="status">The keyboard reports an unknown layer ({dev[2]}).</p>}
+        {record && !isDefault && !locked && !leftovers && (setBlocked && !blocked
+          ? <p className="hint" role="status">This key holds a value Studio cannot replace.</p>
+          : holdsMacro && <p className="hint" role="status">Assigning ends this key's macro.</p>)}
         {debug && record && <p className="hint debug-line">
           Page 0x{active !== null ? hex(programmingSelectors[active], 2) : '??'}{header ? `, token 0x${hex(header.tokenValue, 8)}, macro steps ${header.allStep}` : ''}.
           {' '}{target} (row {row}, column {col}): {modeNames[record.mode] ?? `mode ${record.mode}`}; remap type {record.mod.type} row {record.mod.keyRow} column {record.mod.keyCol} mode {record.mod.mode} interval {record.mod.interval};
@@ -183,7 +180,6 @@ export function KeymapAssign({ busy, debug, scene, onWrite, onRunPlan, position,
             <button className="primary" type="button" disabled={setBlocked} onClick={() => writeRemap('mouse')}>Assign mouse action</button>
             {setHint}
           </div>
-          <Hint>To change a key remap to a mouse action, reset the key first.</Hint>
         </div>}
 
         {type === 'dks' && <div className="form-line">

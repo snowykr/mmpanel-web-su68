@@ -3,7 +3,7 @@ import { compareBankSnapshots, exportSnapshot, readStoredProfile, type BankSnaps
 import { planProfileApply, type RestorePlan } from '../restorePlan';
 import type { LiveScene, J2w68ImageKey } from '../liveReadSession';
 import { PlanView, type RunProgress } from '../plan';
-import { Hint, downloadJson } from '../ui';
+import { Info, downloadJson } from '../ui';
 import { positionId } from './KeyTravel';
 
 // Profiles: named single-bank snapshots kept in this browser.
@@ -56,8 +56,7 @@ function ProfileApply({ profile, reading, scene, onReadScene, onRunPlan }: { pro
             Save M{target + 1} after the writes</label>
           <button className="quiet" type="button" disabled={reading} onClick={() => onReadScene(['dev', 'm1', 'm2', 'm3'])}>Read banks for apply</button>
         </div>
-        {profile.snapshot.bank !== target + 1 && <Hint>Read from M{profile.snapshot.bank}; applied key by key to M{target + 1}.</Hint>}
-        {!shownBank ? <p className="hint" role="status">Read the banks to plan the apply.</p> : plan && <PlanView plan={plan} title={label} />}
+        {shownBank && plan && <PlanView plan={plan} title={label} />}
         <div className="button-row">
           <button className="primary" type="button" disabled={reading || !plan || !!plan.refused || plan.steps.length === 0 || confirming}
             onClick={() => setConfirming(true)}>Apply profile to M{target + 1} ({plan?.steps.length ?? 0} transactions)</button>
@@ -136,21 +135,24 @@ export function LiveProfiles({ snapshot, reading, debug = false, ...apply }: { s
   return (
     <div className="profiles" aria-label="Profile library" role="region">
       <section className="card" aria-label="Profile library list">
-        <div className="card-head"><h3>Profiles ({profiles.length})</h3></div>
+        <div className="card-head"><h3>Profiles ({profiles.length})</h3>
+          <Info>A profile holds one magnetic bank (key travel), stored in this browser.</Info>
+        </div>
         <div className="card-body">
-          <Hint>A profile holds one magnetic bank (key travel), stored in this browser.</Hint>
           {storageError && <p role="alert">Browser storage could not be updated. Export the profile to retain it.</p>}
           <div className="preset-form">
             <label className="field"><span>Profile name</span>
               <input type="text" maxLength={40} value={name} placeholder="e.g. Gaming" onChange={event => setName(event.currentTarget.value)} />
             </label>
-            <button className="primary" type="button" disabled={reading || !snapshot || name.trim().length === 0} onClick={() => {
-              if (!snapshot) return;
-              save({ name: name.trim(), savedAt: new Date().toISOString(), snapshot: exportSnapshot(snapshot) });
-              setName('');
-            }}>Save current snapshot</button>
+            <span className="with-info">
+              <button className="primary" type="button" disabled={reading || !snapshot || name.trim().length === 0} onClick={() => {
+                if (!snapshot) return;
+                save({ name: name.trim(), savedAt: new Date().toISOString(), snapshot: exportSnapshot(snapshot) });
+                setName('');
+              }}>Save current snapshot</button>
+              {!snapshot && <Info align="end">Read a bank under Key travel to save it.</Info>}
+            </span>
           </div>
-          {!snapshot && <Hint>Read a bank under Key travel to save it.</Hint>}
           <label className="field"><span>Import profile JSON</span>
             <input type="file" accept="application/json" onChange={async event => {
               const file = event.currentTarget.files?.[0];
@@ -181,7 +183,6 @@ export function LiveProfiles({ snapshot, reading, debug = false, ...apply }: { s
               </li>
             ))}
           </ul>
-          {profiles.length === 0 && <p className="hint">No saved profiles yet.</p>}
         </div>
       </section>
       {opened && <div className="profile-detail">

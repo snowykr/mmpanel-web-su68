@@ -6,7 +6,7 @@ import { su68BatchValueMax, type LiveBatchSummary } from '../useLiveRead';
 import type { BankSnapshot } from '../snapshotProfile';
 import { magneticFieldNames, magneticValueText, rtPairGivesWay, rtPairOther, RT_HEAD_RAW_MAX, RT_TRAVEL_RAW, travelMm, travelRaw, TRAVEL_RAW_MAX, TRAVEL_RAW_PER_MM,
   type RtPairField } from '../travelUnits';
-import { Hint, RefreshButton, TabPanel, Tabs, Workbench } from '../ui';
+import { Hint, Info, RefreshButton, TabPanel, Tabs, Workbench } from '../ui';
 
 // Key travel (AP/RT): the magnetic records of one bank (M1, M2 or M3).
 
@@ -148,9 +148,10 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit, onPreview,
   const [drag, setDrag] = useState<number | null>(null);
   // An edit in progress is dropped when another task disables the field: it was never written.
   if (disabled && (text !== null || drag !== null)) { setText(null); setDrag(null); }
-  const shown = drag ?? raw;
   const limit = debug ? { min: 0, max: TRAVEL_RAW_MAX } : slider;
   const typed = text === null ? null : travelRaw(text, limit.min, limit.max);
+  // The slider follows a valid typed value, as the other field of an RT pair follows its preview.
+  const shown = drag ?? typed ?? raw;
   const commit = (value: number | null) => { if (value !== null && raw !== undefined && value !== raw) onCommit(value); };
   const previewing = drag ?? typed;
   const latestPreview = useRef(onPreview);
@@ -249,10 +250,11 @@ function SingleKey({ status, debug, snapshot, restorePosition, onApply, onRestor
           <div className="card-actions">
             <button className="quiet" type="button" disabled={reading || !canRestore} onClick={onRestore}
               title={restorePosition ? `Writes ${su68Labels[restorePosition.row]?.[restorePosition.column] ?? 'the last edited key'}${debug ? ` (row ${restorePosition.row}, column ${restorePosition.column})` : ''}` : undefined}>Restore previous</button>
-            {onResetMagnetic && <button className="quiet" type="button" disabled={resetBlocked}
-              title={!record ? undefined : isResetDefault ? 'This key already holds the firmware default'
-                : reserved !== undefined && reserved !== 0 ? 'Not available for this key' : undefined}
-              onClick={() => { if (record) onResetMagnetic(record.row, record.column); }}>{magResetLabel}</button>}
+            {onResetMagnetic && <span className="with-info">
+              <button className="quiet" type="button" disabled={resetBlocked}
+                onClick={() => { if (record) onResetMagnetic(record.row, record.column); }}>{magResetLabel}</button>
+              {record && reserved !== undefined && reserved !== 0 && <Info align="end">Reset is not available for this key.</Info>}
+            </span>}
           </div>
         </div>
         <div className="card-body">

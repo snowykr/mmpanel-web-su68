@@ -6,7 +6,7 @@ import {
 import type { LiveScene } from '../liveReadSession';
 import type { J2w68KnownMacroSteps } from '../../../protocol/j2w68_transaction';
 import { PlanView } from '../plan';
-import { Hint } from '../ui';
+import { Info } from '../ui';
 
 // Full-device backup (every image Studio reads) and a planned restore.
 
@@ -46,12 +46,13 @@ export function Backup({ busy, debug, scene, firmware, backupFile, onRunPlan, se
   return (
     <div className="backup">
       <section className="card" aria-label="Backup">
-        <div className="card-head"><h3>Backup</h3></div>
+        <div className="card-head"><h3>Backup</h3>
+          <Info>A backup does not include the Mac layer's keys (they cannot be read). The key calibration is kept as read-only data and never restored: only calibrating writes it.</Info>
+        </div>
         <div className="card-body">
-          <Hint>A backup holds every setting Studio can read, except the Mac layer's keys (they cannot be read). The key calibration is kept as read-only data and never restored: only calibrating writes it. Use Read keyboard first.</Hint>
           <p className="hint" role="status">{missing.length === 0 && firmware
             ? `All ${deviceBackupKeys.length} images are shown (firmware ${firmware})${scene?.images.cal ? ', and the calibration to archive' : '; the calibration is not read and will not be archived'}.`
-            : `Read: ${deviceBackupKeys.length - missing.length} of ${deviceBackupKeys.length} parts${debug && missing.length ? ` (missing ${missing.join(', ')})` : ''}${firmware ? '' : '; firmware not read'}. Use Read keyboard to read them all.`}</p>
+            : `Read: ${deviceBackupKeys.length - missing.length} of ${deviceBackupKeys.length} parts${debug && missing.length ? ` (missing ${missing.join(', ')})` : ''}${firmware ? '' : '; firmware not read'}.`}</p>
           <div className="button-row">
             <button className="primary" type="button" disabled={busy || missing.length > 0 || !firmware} onClick={() => {
               try { downloadBackup(backupFile()); setError(null); } catch (failure) { setError(failure instanceof Error ? failure.message : String(failure)); }
@@ -60,7 +61,9 @@ export function Backup({ busy, debug, scene, firmware, backupFile, onRunPlan, se
         </div>
       </section>
       <section className="card" aria-label="Restore">
-        <div className="card-head"><h3>Restore</h3></div>
+        <div className="card-head"><h3>Restore</h3>
+          <Info>The restore plan is built from what was last read. A restore stops at the first change that is not confirmed. The Mac layer's keys are not restored; which layer is selected is, with the device settings.</Info>
+        </div>
         <div className="card-body">
           <label className="field"><span>Import backup JSON</span>
             <input type="file" accept="application/json" onChange={async event => {
@@ -80,7 +83,6 @@ export function Backup({ busy, debug, scene, firmware, backupFile, onRunPlan, se
           {error && <p className="status" role="alert">{error}</p>}
           {backup && <section aria-label="Restore from backup">
             <p className="hint" role="status">Backup {backup.name}: made {backup.data.createdAt} on firmware {backup.data.firmware}; macro steps known for {macroCount} macro record(s).</p>
-            <Hint>The restore plan is built from what was last read: use Read keyboard first. It stops at the first change that is not confirmed. The Mac layer's keys are not restored; which layer is selected is, with the device settings.</Hint>
             <fieldset>
               <legend>Restore these parts</legend>
               <div className="check-grid">{restoreFamilies.map(family => <label key={family} className="check">

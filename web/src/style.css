@@ -407,3 +407,31 @@ progress { width: 100%; }
 .form-line .field-grid > .colour-field, .form-line .field-grid > .check { width: auto; }
 .form-line > .batch-bar { flex: 1 1 100%; }
 .card-head .field.inline > span { flex: none; overflow: visible; }
+
+/* Info: a circled i; its note shows on hover or keyboard focus. The note stays in the DOM;
+   while hidden it takes no room, so it never adds a scrollbar. */
+.info { position: relative; display: inline-flex; flex: none; align-self: center; vertical-align: middle; }
+.info > button { display: inline-grid; place-items: center; width: 1.05rem; height: 1.05rem; padding: 0; border-radius: 50%; background: transparent;
+  color: var(--muted); border: 1px solid #596178; font: italic 700 .7rem/1 Georgia, 'Times New Roman', serif; cursor: help; }
+.info > button::before { content: 'i'; }
+.info:hover > button, .info > button:focus-visible { color: #edf0f7; border-color: var(--accent); }
+.info-tip { position: absolute; top: calc(100% + .35rem); left: -.45rem; z-index: 18; width: max-content; max-width: 18rem; padding: .45rem .6rem;
+  background: var(--raised); border: 1px solid var(--line); border-radius: .45rem; box-shadow: 0 8px 24px #0009; color: #cdd3e0;
+  font-size: .76rem; font-weight: 400; font-style: normal; line-height: 1.45; letter-spacing: 0; text-align: left; text-transform: none; white-space: normal;
+  visibility: hidden; opacity: 0; }
+.info-end > .info-tip { left: auto; right: -.45rem; }
+.info:not(:hover):not(:focus-within) > .info-tip { width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; }
+.info:hover > .info-tip, .info:focus-within > .info-tip { visibility: visible; opacity: 1; }
+/* Closed with Escape while the pointer or the focus is still on it. */
+.info.info-closed > .info-tip { visibility: hidden; opacity: 0; width: 1px; height: 1px; padding: 0; border: 0; overflow: hidden; }
+/* The pointer can cross from the icon to its note. */
+.info-tip::before { content: ''; position: absolute; left: 0; right: 0; bottom: 100%; height: .45rem; }
+/* Beside a card heading, not at the far end of the head. */
+.card-head > h3:has(+ .info) { margin-right: calc(-1 * var(--space-2)); }
+.card-head > h3 + .info { margin-right: auto; }
+.card-head > h3 + .info:has(+ .pill) { margin-right: 0; }
+/* A control with its Info icon: they wrap together. */
+.with-info { display: inline-flex; align-items: center; gap: .35rem; }
+/* .setting-line widens its text spans; the icon is not one of them. */
+.setting-line > .info { min-width: 0; }
+.unsaved-head { display: flex; align-items: center; gap: .4rem; }

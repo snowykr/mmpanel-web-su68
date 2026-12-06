@@ -4,6 +4,7 @@ import type { J2w68SaveRequest, LiveScene } from './liveReadSession';
 import { autoSaveIdleMs, useAutoSave } from './autoSave';
 import { outcomeUnknownMark, type UnsavedEntry, type UnsavedFamily } from './liveState';
 import { activeLayerOf, keyEditsRefused, macLayerReason, programmingKeys, type WriteProps } from './sections/types';
+import { Info } from './ui';
 
 // The global save bar: how many changes are only in keyboard RAM, one Save for
 // all of them, and a menu with every table and its own save action.
@@ -188,9 +189,12 @@ export function SaveBar({ busy, scene, unsaved, selfSavedUnknown, onSave, onRead
       {!due && !busy && !failed && left.length > 0 && <span className="save-why" role="status">Not saved automatically ({left.join(', ')}): press Save.</span>}
       <div className="savebar-notices">{notices}</div>
       <section id="unsaved-list" className="unsaved-panel" aria-label="Unsaved changes" hidden={!open}>
-        <p className="hint">Changes stay in keyboard RAM until saved. {autoSave
-          ? 'Auto-save saves each table once edits stop; a save that was not confirmed is not repeated.'
-          : 'Auto-save is off: save with the buttons here.'} Releasing Fn on the keyboard also saves device settings and lighting.</p>
+        <div className="unsaved-head"><h3>Unsaved changes</h3>
+          <Info>Changes stay in keyboard RAM until saved. {autoSave
+            ? 'Auto-save saves each table once edits stop; a save that was not confirmed is not repeated.'
+            : 'Auto-save is off: save with the buttons here.'} Releasing Fn on the keyboard also saves device settings and lighting.
+            A page reload forgets this list; the keyboard keeps its unsaved changes until it reconnects or loses power.</Info>
+        </div>
         {unsaved.length === 0 && <p className="hint" role="status">No unsaved changes recorded in this session.</p>}
         <ul className="save-rows">
           {rows.map(family => {
@@ -214,7 +218,6 @@ export function SaveBar({ busy, scene, unsaved, selfSavedUnknown, onSave, onRead
           <p className="status" role="status">Self-saving changes with an unknown outcome (they may already be saved):</p>
           <ul>{selfSavedUnknown.map((entry, i) => <li key={i}>{entry.text}</li>)}</ul>
         </>}
-        <p className="hint">A page reload forgets this list; the keyboard keeps its unsaved changes until it reconnects or loses power.</p>
         <div className="button-row">
           <button className="quiet small" type="button" disabled={busy} onClick={() => onReadScene(J2W68_DRIVER_SAVE_KEYS)}>Read device settings and lighting</button>
           <button className="quiet small" type="button" disabled={busy} onClick={() => onReadScene(['me'])}>Read press effects</button>

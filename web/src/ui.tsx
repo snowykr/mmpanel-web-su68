@@ -1,4 +1,4 @@
-import { useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { su68Labels } from './su68Matrix';
 import { focusableTab, tabForKey } from './tabsKeys';
 
@@ -93,14 +93,16 @@ export function TabPanel({ tabs, value, children }: { tabs: string; value: strin
 }
 
 // An on/off control that sends its write on click (the caller owns the guard).
-export function Toggle({ label, on, disabled, onClick, hint }: {
-  label: string; on: boolean; disabled?: boolean; onClick: () => void; hint?: ReactNode;
+// `hint` is a value shown beside the switch; `info` is a note behind an Info icon.
+export function Toggle({ label, on, disabled, onClick, hint, info }: {
+  label: string; on: boolean; disabled?: boolean; onClick: () => void; hint?: ReactNode; info?: ReactNode;
 }) {
   return (
     <div className="toggle-row">
       <button className="switch-row" type="button" role="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={onClick}>
         <span>{label}</span><span className="switch-state">{on ? 'On' : 'Off'}</span><span className="switch-track" aria-hidden="true" />
       </button>
+      {info && <Info>{info}</Info>}
       {hint && <span className="hint">{hint}</span>}
     </div>
   );
@@ -108,6 +110,35 @@ export function Toggle({ label, on, disabled, onClick, hint }: {
 
 export function Hint({ children }: { children: ReactNode }) {
   return <span className="hint">{children}</span>;
+}
+
+// A circled "i" whose note shows on hover or keyboard focus (CSS only; the text stays in the DOM).
+// Studio keeps guidance text to a minimum: use this only for what the screen cannot show otherwise
+// (why a control is disabled, a real caveat), right beside the control or heading it explains.
+// Never inside a label, a button or anything that clips. `align="end"` opens the note leftwards,
+// for an icon near the right edge.
+// Escape closes the note while the pointer or the focus stays on it (WCAG 2.2 SC 1.4.13: a note
+// that covers other content can be dismissed without moving); it opens again after both have left.
+export function Info({ children, align = 'start' }: { children: ReactNode; align?: 'start' | 'end' }) {
+  const id = useId();
+  const [hover, setHover] = useState(false);
+  const [focus, setFocus] = useState(false);
+  const [closed, setClosed] = useState(false);
+  const active = hover || focus;
+  useEffect(() => {
+    if (!active) { setClosed(false); return; }
+    if (closed) return;
+    const onKey = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') setClosed(true); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [active, closed]);
+  return (
+    <span className={`info${align === 'end' ? ' info-end' : ''}${closed ? ' info-closed' : ''}`}
+      onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)} onFocus={() => setFocus(true)} onBlur={() => setFocus(false)}>
+      <button type="button" aria-label="More information" aria-describedby={id} />
+      <span className="info-tip" role="tooltip" id={id}>{children}</span>
+    </span>
+  );
 }
 
 export function downloadJson(data: unknown, filename: string) {
