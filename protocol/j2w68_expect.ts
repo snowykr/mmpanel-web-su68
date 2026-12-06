@@ -305,7 +305,7 @@ export type J2w68ProgrammingExpectation = {
 // default record or over another assignment (claude-x-keyover, claude-x-key2);
 // PROG_SINGE_RESET of remap, DKS, FN, MEDIA and macro records; macro headers
 // (each followed by its KEY_SEQ packs); and the bare LOCK frame, which changes
-// only key_t.locked. SNAP and every unmeasured transition throw.
+// only key_t.locked. Key modes 5 and above and every unmeasured transition throw.
 export function expectJ2w68ProgrammingAfter(
   page: Uint8Array, frames: J2w68Frame | readonly J2w68Frame[],
 ): J2w68ProgrammingExpectation {
@@ -383,7 +383,11 @@ export function expectJ2w68ProgrammingAfter(
       [J2W68_KEY_MODE.MOD]: 'A remap', [J2W68_KEY_MODE.DKS]: 'A DKS write',
       [J2W68_KEY_MODE.FN]: 'An FN write', [J2W68_KEY_MODE.MEDIA]: 'A MEDIA write',
     };
-    if (!(mode in names)) throw new RangeError('SNAP records have no complete-page measurement');
+    if (!(mode in names)) {
+      // Set frames with key modes 5 and above were stored but inert (claude-phys7-20261124t134449z);
+      // SNAP (5) is written only by the counter-strafe selector.
+      throw new RangeError(`A KEY set with key mode ${mode}${mode === J2W68_KEY_MODE.SNAP ? ' (SNAP)' : ''} has no complete-page measurement`);
+    }
     if (mode === J2W68_KEY_MODE.MOD || mode === J2W68_KEY_MODE.DKS) checkTargetFrame(after, row, col, mode, logical);
     // claude-x-keyover-20261123t144443z: a set over another assignment returns the
     // previous mode's fields to their defaults and writes the new ones (DKS → remap,
