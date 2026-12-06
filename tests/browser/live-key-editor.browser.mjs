@@ -155,22 +155,42 @@ export async function verifyLiveKeyEditor(page) {
       await leaveOf('RT head');
       const headFits = pairOf(patches.at(-1));
       // The head takes 0 (off) or 0.050 mm and above: a value between them is refused.
+      // That holds for a value that would round onto 0.050 mm or onto zero, and whether the
+      // input event carries an inputType (typing) or not (a plain event, as some entries send).
       const beforeLow = patches.length;
-      const keyIn = (label, value) => act(() => { setValue(rt(label), value); rt(label).dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText' })); });
-      await keyIn('RT head', '0.02');
-      const lowInvalid = rt('RT head').getAttribute('aria-invalid');
-      await leaveOf('RT head');
-      const headLow = [lowInvalid, patches.length - beforeLow];
+      const lowInvalid = [];
+      for (const [text, init] of [['0.02', undefined], ['0.049', undefined], ['0.001', undefined], ['0.02', { inputType: 'insertText' }]]) {
+        await act(() => { setValue(rt('RT head'), text); rt('RT head').dispatchEvent(init ? new InputEvent('input', { bubbles: true, ...init }) : new Event('input', { bubbles: true })); });
+        lowInvalid.push(rt('RT head').value, rt('RT head').getAttribute('aria-invalid'));
+        await leaveOf('RT head');
+      }
+      const headLow = [lowInvalid.join(' '), patches.length - beforeLow];
+      // The arrow keys step by 0.005 mm and cross the gap in one step: from the stored 0.250 down
+      // to 0.245, and (below) between off and 0.050 in both directions.
+      const arrow = key => act(() => { rt('RT head').dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); });
+      const escapeHead = () => act(() => { rt('RT head').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+      await arrow('ArrowDown');
+      const headSteps = [rt('RT head').value];
+      await escapeHead();
       // A press that leaves less than 0.050 mm for the head turns the head off, in the preview and in the write.
       await typeIn('RT press', '3.375');
       headLow.push(rt('RT head').value);
       await leaveOf('RT press');
       headLow.push(...pairOf(patches.at(-1)));
       // From press 3.400 with the head off: raising the head lowers the press by as much.
+      const writesBeforeSteps = patches.length;
       const full = matrix(180);
       full.records[0] = { ...full.records[0], rtHead: 0, rtPress: 680 };
       await render(full, { debug: false });
       const headOff = host.querySelector('.travel-zero')?.textContent ?? '';
+      await arrow('ArrowUp');
+      headSteps.push(rt('RT head').value);
+      await arrow('ArrowUp');
+      headSteps.push(rt('RT head').value);
+      await arrow('ArrowDown');
+      await arrow('ArrowDown');
+      headSteps.push(rt('RT head').value, patches.length - writesBeforeSteps);
+      await escapeHead();
       await typeIn('RT head', '0.05');
       const headPreview = rt('RT press').value;
       await leaveOf('RT head');
@@ -253,7 +273,7 @@ export async function verifyLiveKeyEditor(page) {
       const reconciliation = [...readbackRows()].map(row => [...row.cells].slice(1).map(cell => cell.textContent));
       const collateral = host.textContent.includes('2 changed byte(s) outside the selected records.');
       return { initial, typing, escaped, committed, refusedTexts, writing, written, dragging, released, grid, offGrid, lastApplied, boardValue,
-        droppedOnDisable, debugBeyond, storedBeyond, refusedOutside, insideRange, ranges, pressPreview, rtAuto, pressToTop, releaseToTop, headFits, headLow, headOff,
+        droppedOnDisable, debugBeyond, storedBeyond, refusedOutside, insideRange, ranges, pressPreview, rtAuto, pressToTop, releaseToTop, headFits, headLow, headSteps, headOff,
         headPreview, headSmall, headToTop, debugPair, storedOver, highPreview, highWritten, batchMany, batchRefused, batchAllowed, batchSent, batchHeadOff, applied: applied.slice(0, 4), unresolved, reconciliation, collateral, width: innerWidth, height: innerHeight };
     } finally {
       await act(() => root.unmount());
@@ -273,7 +293,8 @@ export async function verifyLiveKeyEditor(page) {
     // Off, still off for the stored value, previewed on, written on (press, release); actuation 1.000 keeps off; debug keeps off.
     rtAuto: ['false', 'false', 'true', 1, 1, 200, 0, 0],
     ranges: ['680', '680', '300'], pressPreview: ['0.000', 'Off'], pressToTop: [0, 680, 30], releaseToTop: [50, 30, 680], headFits: [300, 30, 30],
-    headLow: ['true', 0, '0.000', 0, 675, 30],
+    headLow: ['0.02 true 0.049 true 0.001 true 0.02 true', 0, '0.000', 0, 675, 30],
+    headSteps: ['0.245', '0.050', '0.055', '0.000', 0],
     headOff: 'Off', headPreview: '3.350', headSmall: [10, 670, 30], headToTop: [300, 380, 30], debugPair: [300, 680, 30],
     storedOver: ['1.500', '3.400', 0],
     highPreview: '1.500', highWritten: [300, 300, 30],

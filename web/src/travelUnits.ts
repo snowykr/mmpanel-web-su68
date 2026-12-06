@@ -14,13 +14,15 @@ export const travelMm = (raw: number) => (raw / TRAVEL_RAW_PER_MM).toFixed(3);
 // null when it is not a number or lies outside the 16-bit field.
 // The bounds apply to the typed value itself, before rounding: a value just outside a
 // bound (-0.001 mm, or 2.001 mm against raw 400) is refused, not rounded onto it.
-export function travelRaw(text: string, min = 0, max = TRAVEL_RAW_MAX): number | null {
+export function travelRaw(text: string, min = 0, max = TRAVEL_RAW_MAX, floor = 0): number | null {
   if (text.trim() === '') return null;
   const mm = Number(text);
   if (!Number.isFinite(mm) || mm < 0) return null;
   const scaled = mm * TRAVEL_RAW_PER_MM;
-  // 0.05 mm × 200 is 10.000000000000002: allow for the binary fraction, far below half a raw unit.
   if (scaled < min - 1e-6 || scaled > max + 1e-6) return null;
+  // `floor`: the lowest value above zero. Checked on what was entered, before rounding, so that
+  // 0.049 mm is not taken as 0.050 mm and 0.001 mm is not taken as zero.
+  if (floor > 0 && scaled > 0 && scaled < floor - 1e-6) return null;
   return Math.round(scaled) + 0;
 }
 

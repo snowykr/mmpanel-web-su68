@@ -152,9 +152,9 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit, onPreview,
   // An edit in progress is dropped when another task disables the field: it was never written.
   if (disabled && (text !== null || drag !== null)) { setText(null); setDrag(null); }
   const limit = debug ? { min: 0, max: TRAVEL_RAW_MAX } : slider;
-  const inRange = text === null ? null : travelRaw(text, limit.min, limit.max);
   // `floor`: the lowest value above zero the field takes outside debug mode.
-  const typed = inRange !== null && !debug && slider.floor !== undefined && inRange > 0 && inRange < slider.floor ? null : inRange;
+  const floor = debug ? 0 : slider.floor ?? 0;
+  const typed = text === null ? null : travelRaw(text, limit.min, limit.max, floor);
   // The slider follows a valid typed value, as the other field of an RT pair follows its preview.
   const shown = drag ?? typed ?? raw;
   const commit = (value: number | null) => { if (value !== null && raw !== undefined && value !== raw) onCommit(value); };
@@ -189,18 +189,23 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit, onPreview,
           disabled={disabled} aria-invalid={text !== null && typed === null ? true : undefined}
           title={`${travelMm(limit.min)}–${travelMm(limit.max)} mm`}
           value={text ?? (shown === undefined ? '' : travelMm(shown))}
-          onChange={event => {
-            const entered = event.currentTarget.value;
-            // The field's own stepper (its arrows or the arrow keys, which send no inputType)
-            // crosses the gap between zero and the floor in one step, in either direction.
-            const stepped = (event.nativeEvent as InputEvent).inputType === undefined ? travelRaw(entered, limit.min, limit.max) : null;
-            setText(!debug && slider.floor !== undefined && stepped !== null && stepped > 0 && stepped < slider.floor
-              ? travelMm((typed ?? raw ?? 0) === 0 ? slider.floor : 0) : entered);
-          }}
+          onChange={event => setText(event.currentTarget.value)}
           onBlur={() => { if (text !== null) { commit(typed); setText(null); } }}
           onKeyDown={event => {
             if (event.key === 'Enter') { if (text !== null) { commit(typed); setText(null); } }
             else if (event.key === 'Escape') setText(null);
+            else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+              // The arrow keys step by 0.005 mm here, not in the browser, so that a step crosses
+              // the gap between zero and the floor in either direction. (The field's own spin
+              // buttons step through the gap; a value inside it is refused like a typed one.)
+              event.preventDefault();
+              const from = typed ?? raw;
+              if (from === undefined) return;
+              const up = event.key === 'ArrowUp';
+              const next = from + (up ? 1 : -1);
+              const stepped = next > 0 && next < floor ? (up ? floor : 0) : next;
+              setText(travelMm(Math.min(limit.max, Math.max(limit.min, stepped))));
+            }
           }} />
         {zeroLabel && shown === 0 && text === null ? <span className="travel-zero">{zeroLabel}</span> : <span aria-hidden="true">mm</span>}
       </span>
