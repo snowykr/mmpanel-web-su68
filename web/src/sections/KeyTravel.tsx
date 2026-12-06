@@ -203,8 +203,10 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit, onPreview,
               if (from === undefined) return;
               const up = event.key === 'ArrowUp';
               const next = from + (up ? 1 : -1);
-              const stepped = next > 0 && next < floor ? (up ? floor : 0) : next;
-              setText(travelMm(Math.min(limit.max, Math.max(limit.min, stepped))));
+              const stepped = Math.min(limit.max, Math.max(limit.min, next > 0 && next < floor ? (up ? floor : 0) : next));
+              // Only a step in the key's own direction: at the end of the range, and on a stored
+              // value beyond it, the key does nothing (it never pulls such a value into the range).
+              if (up ? stepped > from : stepped < from) setText(travelMm(stepped));
             }
           }} />
         {zeroLabel && shown === 0 && text === null ? <span className="travel-zero">{zeroLabel}</span> : <span aria-hidden="true">mm</span>}
