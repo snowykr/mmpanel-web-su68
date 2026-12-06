@@ -275,6 +275,16 @@ async function run(page, url, scenario) {
         const tipRect = infoTip.getBoundingClientRect();
         Object.assign(info, { focused: tipShown(), inside: tipRect.width > 100 && tipRect.left >= 0 && tipRect.right <= document.documentElement.clientWidth,
           widthFocused: document.documentElement.scrollWidth });
+        // Escape closes the note while the focus stays on the icon; it opens again on the next focus.
+        // (Sent on every poll: the control listens from the render after the focus.)
+        info.escaped = await poll('note closed by Escape', () => {
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+          return tipShown() === 'hidden' && document.activeElement === infoButton && 'hidden';
+        });
+        infoButton.blur();
+        await poll('note reset after blur', () => !infoButton.parentElement.classList.contains('info-closed'));
+        infoButton.focus();
+        info.again = await poll('note shown again', () => tipShown() === 'visible' && 'visible');
         infoButton.blur();
         info.after = tipShown();
         // Debug › Capabilities: the selected tab is focused; a real Tab key (sent below) must reach its panel.
@@ -548,7 +558,7 @@ async function run(page, url, scenario) {
       assert.ok(result.panelText.length > 0, 'the Backlight content is inside its tabpanel');
       assert.deepEqual(result.info, { tag: 'BUTTON', type: 'button', label: 'More information', role: 'tooltip',
         text: 'A profile holds one magnetic bank (key travel), stored in this browser.', before: 'hidden',
-        focused: 'visible', inside: true, widthFocused: 1280, after: 'hidden' }, 'the Info note shows on focus only');
+        focused: 'visible', inside: true, widthFocused: 1280, escaped: 'hidden', again: 'visible', after: 'hidden' }, 'the Info note shows on focus only');
       assert.deepEqual(result.tabFromCapabilities, { role: 'tabpanel', labelled: true, controls: true },
         'Tab from the selected Capabilities tab reaches its panel');
       assert.deepEqual(result.writes, []);

@@ -150,9 +150,10 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit, onPreview,
   const [drag, setDrag] = useState<number | null>(null);
   // An edit in progress is dropped when another task disables the field: it was never written.
   if (disabled && (text !== null || drag !== null)) { setText(null); setDrag(null); }
-  const shown = drag ?? raw;
   const limit = debug ? { min: 0, max: TRAVEL_RAW_MAX } : slider;
   const typed = text === null ? null : travelRaw(text, limit.min, limit.max);
+  // The slider follows a valid typed value, as the other field of an RT pair follows its preview.
+  const shown = drag ?? typed ?? raw;
   const commit = (value: number | null) => { if (value !== null && raw !== undefined && value !== raw) onCommit(value); };
   const previewing = drag ?? typed;
   const latestPreview = useRef(onPreview);

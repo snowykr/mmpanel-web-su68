@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { su68Labels } from './su68Matrix';
 import { focusableTab, tabForKey } from './tabsKeys';
 
@@ -117,10 +117,24 @@ export function Hint({ children }: { children: ReactNode }) {
 // (why a control is disabled, a real caveat), right beside the control or heading it explains.
 // Never inside a label, a button or anything that clips. `align="end"` opens the note leftwards,
 // for an icon near the right edge.
+// Escape closes the note while the pointer or the focus stays on it (WCAG 2.2 SC 1.4.13: a note
+// that covers other content can be dismissed without moving); it opens again after both have left.
 export function Info({ children, align = 'start' }: { children: ReactNode; align?: 'start' | 'end' }) {
   const id = useId();
+  const [hover, setHover] = useState(false);
+  const [focus, setFocus] = useState(false);
+  const [closed, setClosed] = useState(false);
+  const active = hover || focus;
+  useEffect(() => {
+    if (!active) { setClosed(false); return; }
+    if (closed) return;
+    const onKey = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape') setClosed(true); };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [active, closed]);
   return (
-    <span className={`info${align === 'end' ? ' info-end' : ''}`}>
+    <span className={`info${align === 'end' ? ' info-end' : ''}${closed ? ' info-closed' : ''}`}
+      onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)} onFocus={() => setFocus(true)} onBlur={() => setFocus(false)}>
       <button type="button" aria-label="More information" aria-describedby={id} />
       <span className="info-tip" role="tooltip" id={id}>{children}</span>
     </span>

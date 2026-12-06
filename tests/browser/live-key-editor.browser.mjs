@@ -250,7 +250,7 @@ export async function verifyLiveKeyEditor(page) {
     }
   });
   assert.deepEqual(result, {
-    initial: ['2:1', '0.900', '0.900 mm', 0], typing: ['2:1', '0.95', '0.900 mm', 0], escaped: ['2:1', '0.900', '0.900 mm', 0],
+    initial: ['2:1', '0.900', '0.900 mm', 0], typing: ['2:1', '0.95', '0.950 mm', 0], escaped: ['2:1', '0.900', '0.900 mm', 0],
     committed: ['2:1', '0.900', '0.900 mm', 1], refusedTexts: ['2:1', '0.900', '0.900 mm', 1],
     writing: ['2:1', '1.000', '1.000 mm', 2, true, true], written: ['2:1', '1.000', '1.000 mm', 2],
     dragging: ['2:1', '1.500', '1.500 mm', 2], released: ['2:1', '1.000', '1.000 mm', 3],
