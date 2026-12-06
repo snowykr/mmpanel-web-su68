@@ -36,6 +36,8 @@ function ramOnlyNoteFor(family: UnsavedFamily | null) {
 // One entry per table a save command persists.
 export type UnsavedFamily = 'm1' | 'm2' | 'm3' | 'p1' | 'p2' | 'p3' | 'driver' | 'me';
 export type UnsavedEntry = { family: UnsavedFamily; changes: readonly string[] };
+// Marks an unsaved entry whose operation was cut off: auto-save leaves that table to an explicit Save.
+export const outcomeUnknownMark = 'outcome unknown';
 const unsavedFamilyLabels: Record<UnsavedFamily, string> = {
   m1: 'Magnetic bank M1', m2: 'Magnetic bank M2', m3: 'Magnetic bank M3',
   p1: 'Programming layer 1', p2: 'Programming layer 2', p3: 'Programming layer 3',
@@ -277,7 +279,7 @@ export function sessionDisconnected(state: LiveState, inFlight: InFlightTask | n
     };
   }
   for (const family of inFlight?.families ?? []) {
-    next = recordUnsaved(next, family, `${inFlight!.label}: outcome unknown (Disconnect was pressed while it was in progress; read the keyboard again)`, inFlight!.owner);
+    next = recordUnsaved(next, family, `${inFlight!.label}: ${outcomeUnknownMark} (Disconnect was pressed while it was in progress; read the keyboard again)`, inFlight!.owner);
   }
   return next;
 }

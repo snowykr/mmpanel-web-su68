@@ -112,7 +112,7 @@ export async function verifyLiveKeyEditor(page) {
       await render(matrix(1200), { debug: false });
       const storedBeyond = [field().value, field().max, slider().value];
       const before = applied.length;
-      for (const text of ['180', '5', '2.005', '0.01']) { await type(text); await leave(); }
+      for (const text of ['180', '5', '2.005', '2.001', '0.049', '0.01']) { await type(text); await leave(); }
       const refusedOutside = applied.length - before;
       await type('2');
       await leave();

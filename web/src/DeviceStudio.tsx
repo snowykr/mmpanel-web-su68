@@ -88,7 +88,7 @@ export function DeviceStudio() {
           onClick={() => setDebug(value => !value)}>Debug {debug ? 'on' : 'off'}</button>
       </>}
       savebar={<SaveBar {...writes}
-        failed={failed} notices={<>
+        failed={failed} hold={live.progress !== null || live.calibration !== null} notices={<>
           <ProgressLine progress={live.progress} />
           {note && <div className="toast" key={note.text}>
             <div role={note.tone} className="toast-text"><span className="toast-main" title={note.text}>{note.text}</span>

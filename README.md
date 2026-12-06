@@ -18,7 +18,10 @@ This is an independent project. It is not affiliated with or endorsed by the key
   - backlight, underglow, per-key colours and press effects;
   - device settings and the two reboot actions (FPS Enhance, performance mode);
   - manual calibration.
-- **Saves explicitly.** Most edits live in the keyboard's RAM until saved, and the save bar lists what is unsaved. Some things save without it:
+- **Saves once you stop editing.** Most edits live in the keyboard's RAM until saved. Auto-save, on by default (the "Auto-save" button in the save bar, or `?autosave=0`), saves each changed table about two seconds after the last edit; the save bar lists what is unsaved and keeps a Save button.
+  - A save the keyboard did not confirm is not repeated by itself: read the keyboard and press Save.
+  - A layer that is not the active one is saved once you switch to it.
+- **Some things save without Studio's save:**
   - Combo and AirRate writes save themselves at once;
   - every Fn release on the keyboard saves the device settings and lighting (not the magnetic banks, Programming layers or press effects);
   - the reboot actions (FPS Enhance, performance mode) save the device settings and restart the keyboard, and finishing a calibration saves it and restarts. A restart discards every other unsaved edit.
