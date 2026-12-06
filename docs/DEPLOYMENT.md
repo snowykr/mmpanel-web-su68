@@ -1,0 +1,20 @@
+# Deployment
+
+SU68 Studio is a static site. The visitor's browser talks to the keyboard over WebHID, and WebHID needs HTTPS, which Vercel provides. Vercel's Git integration deploys `main` as production and `develop` as a preview.
+
+## Branch rule
+
+`vercel.json` sets `git.deploymentEnabled` to `{"**": false, "main": true, "develop": true}`, so pushes to feature branches and their pull requests are not deployed. The rule lives in the repository, so a branch that edits its own `vercel.json` can turn its deployment back on. It keeps routine feature pushes from deploying; it is not an access control.
+
+Vercel deploys a push to `main` or `develop` as soon as it arrives, whether or not CI passes. Branch rulesets on `develop` and `main` that require a pull request with passing Check and Test (not yet configured) are what keep an untested commit off those branches.
+
+## Build settings
+
+`vercel.json` sets the framework (Vite), the install command (`npm ci --ignore-scripts`), the build (`npm run build`) and the output directory (`web/dist`). Node 22 comes from `engines.node` in `package.json`. It also sends `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options` and a `Permissions-Policy` that allows WebHID only on the site itself.
+
+## One-time setup
+
+1. In the Vercel dashboard, **Add New → Project** and import this GitHub repository. Keep the detected settings; `vercel.json` overrides them.
+2. Under **Settings → Git**, keep `main` as the production branch.
+3. Deploy. `main` is served at the project's production domain; each `develop` push gets a preview URL, shown on its deployment page. A stable address for `develop` can be assigned as a domain of the project (not yet tried).
+4. Check the branch rule once: push a feature branch and confirm that Vercel creates no deployment for it, and that a push to `develop` does. The `"**": false` precedence, including branch names with a slash, has not been observed yet.
