@@ -320,7 +320,7 @@ async function run(page, url, scenario) {
           Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(typing, '0.2');
           typing.dispatchEvent(new Event('input', { bubbles: true }));
           await wait(3500);
-          const whileTyping = [frames('08c9'), typing.value, typing.disabled];
+          const whileTyping = [frames('08c9'), typing.value, typing.disabled, why()];
           typing.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
           await poll('M1 saved', () => frames('08c9') === 1 && count().includes('All saved'));
           await idle();
@@ -344,7 +344,7 @@ async function run(page, url, scenario) {
           await note('Reboot the keyboard to turn FPS Enhance off?');
           const confirm = document.querySelector('.confirm').textContent;
           await wait(3500);
-          const whileConfirming = [frames('08c9'), count()];
+          const whileConfirming = [frames('08c9'), count(), why()];
           await click('Cancel');
           await poll('saved after Cancel', () => frames('08c9') === 2 && count().includes('All saved'));
           await idle();
@@ -375,6 +375,13 @@ async function run(page, url, scenario) {
           await idle();
           await wait(3000);
           const afterRead = [frames('08c9'), count(), why()];
+          // The UI Disconnect keeps the unsaved list, and with it the fact that M1 was attempted.
+          await click('Disconnect');
+          await poll('disconnected', () => [...document.querySelectorAll('.status-value')].some(el => el.textContent.includes('Not read')));
+          await click('Read keyboard');
+          await idle();
+          await wait(3000);
+          const afterReconnect = [frames('08c9'), count()];
           // Another table's change is saved; M1 is still left to the Save button.
           await nav('Lighting');
           (await poll('Back Light', () => document.querySelector('[role="switch"][aria-label="Back Light"]:not([disabled])'))).click();
@@ -389,7 +396,7 @@ async function run(page, url, scenario) {
           await poll('one new attempt', () => frames('08c9') === 2);
           await idle();
           await wait(4500);
-          return { ...shared(), alert, afterFail, afterRead, afterOther, attempts: frames('08c9') };
+          return { ...shared(), alert, afterFail, afterRead, afterReconnect, afterOther, attempts: frames('08c9') };
         }
         // autoBlocked: with auto-save off, leave an unsaved key on layer 2 and make layer 1 active again.
         toggle().click();
@@ -542,12 +549,12 @@ async function run(page, url, scenario) {
       assert.deepEqual(result.initial, ['Auto-save on', 'true'], 'auto-save is on by default');
       assert.deepEqual(result.pending, ['Saving when you pause…']);
       assert.equal(result.early, 0, 'no save one second after an edit');
-      assert.deepEqual(result.whileTyping, [0, '0.2', false], 'a value being typed holds the save and is kept');
+      assert.deepEqual(result.whileTyping, [0, '0.2', false, ['Auto-save waits for the value being edited.']], 'a value being typed holds the save and is kept');
       assert.deepEqual(result.order, ['0831', '0831', '08c9'], 'two edits, then one Save M1');
       assert.equal(result.restoreAfterSave, true, 'Restore previous survives the automatic save');
       assert.deepEqual(result.settled, [1, 1], 'each table was saved once and nothing follows');
       assert.match(result.confirm, /M1/, 'the confirmation lists the unsaved M1 edit');
-      assert.deepEqual(result.whileConfirming, [1, '1 unsaved ▾'], 'an open confirmation holds the save');
+      assert.deepEqual(result.whileConfirming, [1, '1 unsaved ▾', ['Auto-save waits for the open confirmation.']], 'an open confirmation holds the save');
       assert.deepEqual(result.off, ['Auto-save off', '0']);
       assert.deepEqual(result.whileOff, [2, '1 unsaved ▾'], 'nothing is saved while auto-save is off');
       assert.equal(result.stored, '1');
@@ -555,6 +562,7 @@ async function run(page, url, scenario) {
       assert.match(result.alert, /Save M1 was not confirmed/);
       assert.deepEqual(result.afterFail, [1, ['Read M1 first.', 'Auto-save waits after a problem.']], 'the save is not repeated');
       assert.deepEqual(result.afterRead, [1, '1 unsaved ▾', ['Auto-save waits after a problem.']], 'nor after Read keyboard');
+      assert.deepEqual(result.afterReconnect, [1, '1 unsaved ▾'], 'nor after Disconnect and a new read');
       assert.deepEqual(result.afterOther, [1, 1, ['Not saved automatically (M1): press Save.']], 'another table is saved, M1 is not retried');
       assert.equal(result.attempts, 2, 'a new change of the table is one new attempt');
     } else if (scenario === 'autoBlocked') {

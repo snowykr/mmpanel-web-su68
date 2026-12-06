@@ -52,6 +52,13 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 50));
 const signatureOf = (entry: UnsavedEntry) => entry.changes.join('\n');
 // Input that postpones an automatic save: the user is still editing.
 const activityEvents = ['pointerdown', 'keydown', 'input', 'wheel'] as const;
+// What an automatic save must wait for. A save disables every control, which would drop a value
+// still being typed or dragged (`data-editing`), and would change what an open confirmation lists.
+function autoSaveHold() {
+  if (document.querySelector('[data-editing]')) return 'Auto-save waits for the value being edited.';
+  if (document.querySelector('.confirm')) return 'Auto-save waits for the open confirmation.';
+  return '';
+}
 
 export function SaveBar({ busy, scene, unsaved, selfSavedUnknown, onSave, onReadScene, failed, hold, notices, alerts }: Pick<WriteProps,
   'busy' | 'scene' | 'unsaved' | 'selfSavedUnknown' | 'onReadScene'> & {
@@ -67,6 +74,8 @@ export function SaveBar({ busy, scene, unsaved, selfSavedUnknown, onSave, onRead
   const [open, setOpen] = useState(false);
   const [running, setRunning] = useState(false);
   const [queueNote, setQueueNote] = useState('');
+  // Why a due automatic save has not started (an edit in progress, an open confirmation).
+  const [heldBy, setHeldBy] = useState('');
   // The latest props, read by the Save queue between its saves.
   const latest = useRef({ busy, scene, unsaved, failed, autoSave, hold });
   latest.current = { busy, scene, unsaved, failed, autoSave, hold };
@@ -95,16 +104,17 @@ export function SaveBar({ busy, scene, unsaved, selfSavedUnknown, onSave, onRead
   latestSaveAll.current = saveAll;
   useEffect(() => {
     if (!due) return;
-    // A save disables every control, which would drop a value still being typed or dragged
-    // (`data-editing`), and would change what an open confirmation lists: wait for both.
     const fire = () => {
-      if (document.querySelector('[data-editing], .confirm')) timer = setTimeout(fire, autoSaveIdleMs);
+      const reason = autoSaveHold();
+      setHeldBy(reason);
+      // While held, look again soon; the input that ends the hold restarts the full wait anyway.
+      if (reason) timer = setTimeout(fire, 500);
       else latestSaveAll.current(true);
     };
     let timer = setTimeout(fire, autoSaveIdleMs);
     const restart = () => { clearTimeout(timer); timer = setTimeout(fire, autoSaveIdleMs); };
     for (const name of activityEvents) document.addEventListener(name, restart, true);
-    return () => { clearTimeout(timer); for (const name of activityEvents) document.removeEventListener(name, restart, true); };
+    return () => { clearTimeout(timer); setHeldBy(''); for (const name of activityEvents) document.removeEventListener(name, restart, true); };
   }, [due]);
 
   function saveOne(family: UnsavedFamily, action: SaveAction) {
@@ -123,7 +133,7 @@ export function SaveBar({ busy, scene, unsaved, selfSavedUnknown, onSave, onRead
         if (!entry) continue;
         const action = saveActionOf(family, now.busy, now.scene);
         if (auto) {
-          if (!now.autoSave || now.hold || now.failed) return;
+          if (!now.autoSave || now.hold || now.failed || autoSaveHold()) return;
           if (!autoDue(entry, action)) continue;
         } else if (action.blocked) { setQueueNote(`Stopped before ${familyLabels[family]}: ${action.reason || 'not ready.'}`); return; }
         await saveOne(family, action);
@@ -153,7 +163,7 @@ export function SaveBar({ busy, scene, unsaved, selfSavedUnknown, onSave, onRead
         title="Save changes to the keyboard by itself once edits stop" onClick={() => setAutoSave(value => !value)}>Auto-save {autoSave ? 'on' : 'off'}</button>
       {count > 0 && firstBlocked && !busy && <span className="save-why">{firstBlocked.reason}</span>}
       {queueNote && <span className="save-why alert" role="status">{queueNote}</span>}
-      {due && <span className="save-why" role="status">Saving when you pause…</span>}
+      {due && <span className="save-why" role="status">{heldBy || 'Saving when you pause…'}</span>}
       {autoSave && failed && count > 0 && !busy && !running && <span className="save-why" role="status">Auto-save waits after a problem.</span>}
       {!due && !busy && !failed && left.length > 0 && <span className="save-why" role="status">Not saved automatically ({left.join(', ')}): press Save.</span>}
       <div className="savebar-notices">{notices}</div>
