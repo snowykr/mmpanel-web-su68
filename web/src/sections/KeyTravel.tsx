@@ -322,7 +322,7 @@ const batchValueText = magneticValueText;
 
 const batchOutcomeLabels = {
   verified: 'Applied and verified',
-  skipped: 'Skipped (already at requested value)',
+  skipped: 'Skipped (already set)',
   stopped: 'Stopped here (edit unverified)',
   'not-attempted': 'Not attempted',
 } as const;

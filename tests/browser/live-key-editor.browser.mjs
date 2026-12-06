@@ -226,8 +226,8 @@ export async function verifyLiveKeyEditor(page) {
       const highPreview = rt('RT head').value;
       await leaveOf('RT press');
       const highWritten = pairOf(patches.at(-1));
-      // Several keys writes one field per key: a value that would need a key's other field to give
-      // way is refused with the key named, and nothing is sent.
+      // Several keys never moves the other field of the pair: a value that would need a key's other
+      // field to give way is refused with the key named, and nothing is sent.
       const many = matrix(180);
       many.records.push(...[2, 3, 4].map(column => ({ ...many.records[0], column })));
       await render(many, { debug: false });
@@ -332,7 +332,7 @@ export async function verifyLiveKeyEditor(page) {
     applied: [[2, 1, 190, 0, 50], [2, 1, 200, 0, 50], [2, 1, 300, 0, 50], [2, 1, 185, 1, 50]],
     unresolved: Array(4).fill('Not compared'),
     reconciliation: [['Applied and verified', 'Matches verified edit'], ['Stopped here (edit unverified)', '1 byte(s) differ from pre-batch record'],
-      ['Skipped (already at requested value)', 'Matches pre-batch record'], ['Not attempted', 'Matches pre-batch record']], collateral: true,
+      ['Skipped (already set)', 'Matches pre-batch record'], ['Not attempted', 'Matches pre-batch record']], collateral: true,
     width: 1280, height: 720,
   });
   return result;
