@@ -197,22 +197,24 @@ async function run(page, url, scenario) {
       assert.match(result.lost, /Back Light off/);
       assert.equal(result.missingHint, '');
       assert.match(result.pending, /Last run: 68 of 68 keys\. Read the keyboard to verify it\./);
-      assert.equal(result.notes.at(-1), 'Calibration verified (68 of 68 keys match this run)');
+      assert.equal(result.notes.at(-1).replace(/\.$/, ''), 'Calibration verified (68 of 68 keys match this run)');
       assert.equal(result.sectionCheck, 'Calibration verified (68 of 68 keys match this run).');
       assert.deepEqual(result.checkAfterReread, [], 'a later read of the page does not carry the check');
       assert.match(result.unsaved, /No unsaved changes recorded/, 'the restart discarded the unsaved edit');
     } else if (scenario === 'unconfirmed') {
       assert.match(result.notes.at(-1), /^Does not match the last calibration run \(\d+ of 68 keys match; page 0x18 is unchanged since before the run/);
     } else if (scenario === 'otherUnit') {
-      assert.equal(result.notes.at(-1), "Does not match the last calibration run (0 of 68 keys match; 68 of 68 keys hold a min other than this run's)");
+      // The save bar's note and the section's own line carry the same sentence, the latter with a
+      // full stop; which of the two is found first depends on the render order.
+      assert.equal(result.notes.at(-1).replace(/\.$/, ''), "Does not match the last calibration run (0 of 68 keys match; 68 of 68 keys hold a min other than this run's)");
     } else if (scenario === 'partial') {
       assert.equal(result.missingHint, "65 keys not pressed yet. Finish now: the result can't be verified.");
       assert.match(result.pending, /Last run: 3 of 68 keys pressed; not verifiable/);
-      assert.equal(result.notes.at(-1), '3 of 68 keys pressed; not verifiable');
+      assert.equal(result.notes.at(-1).replace(/\.$/, ''), '3 of 68 keys pressed; not verifiable');
     } else if (scenario === 'none') {
       assert.equal(result.missingHint, '');
       assert.match(result.pending, /Last run: 0 of 68 keys pressed; not verifiable/);
-      assert.equal(result.notes.at(-1), '0 of 68 keys pressed; not verifiable');
+      assert.equal(result.notes.at(-1).replace(/\.$/, ''), '0 of 68 keys pressed; not verifiable');
     } else if (scenario === 'finishing') {
       assert.deepEqual(result.writes, [START, END], 'each frame once');
       assert.equal(result.stray, false, 'not the "still calibrating" note: the end frame was sent');
