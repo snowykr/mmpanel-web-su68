@@ -6,7 +6,7 @@ SU68 Studio is a static site. The visitor's browser talks to the keyboard over W
 
 `vercel.json` sets `git.deploymentEnabled` to `{"**": false, "main": true, "develop": true}`, so pushes to feature branches and their pull requests are not deployed. The rule lives in the repository, so a branch that edits its own `vercel.json` can turn its deployment back on. It keeps routine feature pushes from deploying; it is not an access control.
 
-Vercel deploys a push to `main` or `develop` as soon as it arrives, whether or not CI passes. Branch rulesets on `develop` and `main` that require a pull request with passing Check and Test (not yet configured) are what keep an untested commit off those branches.
+Vercel deploys a push to `main` or `develop` as soon as it arrives, whether or not CI passes. The repository ruleset on `develop` and `main` is what keeps an untested commit off those branches: changes arrive only through a pull request, merged with a merge commit, after Check, Test and Browser pass.
 
 ## Build settings
 

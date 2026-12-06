@@ -6,7 +6,7 @@ This is an independent project. It is not affiliated with or endorsed by the key
 
 ## What Studio does
 
-- **Reads the whole keyboard:** magnetic banks M1–M3, Programming layers 1–3, lighting, device settings, Combo slots and key calibration.
+- **Reads every table the keyboard returns:** magnetic banks M1–M3, Programming layers 1–3, lighting, device settings, Combo slots and key calibration. The Mac layer's own key records are not among them.
 - **Edits through one verified transaction.** A write starts from a fresh read of the affected tables (the preimage). It is sent once and then checked against the exact predicted result; anything else is reported as *unconfirmed*: never retried, never rolled back. Three exceptions are reported as such:
   - EQ gains are sent but cannot be read back;
   - macro steps cannot be read back until the layer is saved;
@@ -19,13 +19,16 @@ This is an independent project. It is not affiliated with or endorsed by the key
   - device settings and the two reboot actions (FPS Enhance, performance mode);
   - manual calibration.
 - **Saves explicitly.** Edits live in the keyboard's RAM until saved, and the save bar lists what is unsaved.
-- **Backs up and restores the whole keyboard,** and saves single-bank profiles. A restore shows its plan before sending anything.
+- **Backs up what Studio can read and restores what it can reproduce,** and saves single-bank profiles. A restore shows its plan, including every record it cannot reproduce exactly, before sending anything. A backup does not cover:
+  - the Mac layer's keys, which no page returns;
+  - macro steps, except those written and verified in the current page session;
+  - key calibration, which is archived but never restored.
 - **Test mode** shows an illustrative draft with no keyboard attached and never touches WebHID.
 
 What is verified on the real keyboard, and what only on the simulated one, is recorded per feature in [AGENTS.md](AGENTS.md) and [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
 > [!CAUTION]
-> Studio writes to the keyboard. It refuses frames whose stored result has not been measured (a stored setting's physical effect is not always observed), and it never sends firmware, bootloader or factory-reset commands, or performance modes 2 and 3 (mode 2 made a wired SU68 drop off USB after every boot). Export a backup (Profiles & backup → **Export full-device backup JSON**) before you change anything.
+> Studio writes to the keyboard. It refuses frames whose stored result has not been measured (a stored setting's physical effect is not always observed), and it never sends firmware, bootloader or factory-reset commands, or performance modes 2 and 3 (mode 2 made a wired SU68 drop off USB after every boot). Export a backup (Profiles & backup → **Export full-device backup JSON**) before you change anything, and keep in mind what it does not cover (above): an existing macro you overwrite may not be recoverable from it.
 
 ## Requirements
 
@@ -46,7 +49,7 @@ Close MMPanel, open the page, choose **Request HID permission** and pick the SU6
 | `npm run build` | Typecheck, then build the static site to `web/dist/` |
 | `npm run preview` | Serve the built site locally |
 | `npm test` | Node tests (`tests/**/*.test.mjs`) |
-| `npm run test:browser` | Studio checks in headless Chromium against a simulated SU68. First run `npx playwright install chromium` |
+| `npm run test:browser` | Studio checks in headless Chromium against a simulated SU68. First run `npx playwright install chromium` (on Linux, `npx playwright install --with-deps chromium`) |
 
 ## Layout
 
