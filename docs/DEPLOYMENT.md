@@ -1,6 +1,6 @@
 # Deployment
 
-SU68 Studio is a static site. The visitor's browser talks to the keyboard over WebHID, and WebHID needs HTTPS, which Vercel provides. Vercel's Git integration deploys `main` as production and `develop` as a preview.
+SU68 Studio is a static site. The visitor's browser talks to the keyboard over WebHID, and WebHID needs HTTPS, which Vercel provides. Vercel's Git integration deploys `main` as production and `develop` as a preview. Production is <https://su68-driver.vercel.app/>.
 
 ## Branch rule
 
@@ -17,4 +17,6 @@ Vercel deploys a push to `main` or `develop` as soon as it arrives, whether or n
 1. In the Vercel dashboard, **Add New → Project** and import this GitHub repository. Keep the detected settings; `vercel.json` overrides them.
 2. Under **Settings → Git**, keep `main` as the production branch.
 3. Deploy. `main` is served at the project's production domain; each `develop` push gets a preview URL, shown on its deployment page. A stable address for `develop` can be assigned as a domain of the project (not yet tried).
-4. Check the branch rule once: push a feature branch and confirm that Vercel creates no deployment for it, and that a push to `develop` does. The `"**": false` precedence, including branch names with a slash, has not been observed yet.
+4. Check the branch rule once: push a feature branch and confirm that Vercel creates no deployment for it, and that a push to `develop` does.
+
+The project was imported on 2026-12-07, and production served `main` at <https://su68-driver.vercel.app/> with the headers above. The merge of #22 into `develop` (`eb63a84`) got a Vercel deployment. `feat/custom-dropdown` (#23) and `docs/deploy-url`, both branch names with a slash, got none.
