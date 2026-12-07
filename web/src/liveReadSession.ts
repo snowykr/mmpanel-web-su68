@@ -37,11 +37,6 @@ export function isSameLiveDevice(a: object | null | undefined, b: object | null 
   return device !== undefined && b !== null && b !== undefined && boundDevices.get(b) === device;
 }
 
-// The device a scene or snapshot was read from.
-export function boundDeviceOf(bound: object | null | undefined) {
-  return bound ? boundDevices.get(bound) : undefined;
-}
-
 export function isBoundLiveDevice(bound: object | null | undefined, event: Event) {
   const device = bound ? boundDevices.get(bound) : undefined;
   return device !== undefined && device === (event as Event & { device?: LiveHidDevice }).device;

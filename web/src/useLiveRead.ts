@@ -15,7 +15,7 @@ import { j2w68ComboPageSelector, readJ2w68ComboBaseline, readJ2w68DeviceConfig, 
 import { j2w68BankKey, j2w68WriteTarget, type J2w68CalibrationRun } from '../../protocol/j2w68_transaction';
 import { j2w68CalibrationCheckText, verifyJ2w68CalibrationRun, type J2w68CalibrationCheck } from '../../protocol/j2w68_calibration';
 import { magneticFieldNames, magneticValueText } from './travelUnits';
-import { boundDeviceOf, isSameLiveDevice, snapshotFromScene } from './liveReadSession';
+import { isSameLiveDevice, snapshotFromScene } from './liveReadSession';
 import { afterCounterStrafe, planCounterStrafe, runCounterStrafe, type CounterStrafeOutcome } from './liveCounterStrafe';
 import { buildDeviceBackup, deviceBackupKeys, missingBackupImages } from './deviceBackup';
 import type { RestorePlan } from './restorePlan';
@@ -63,15 +63,27 @@ function message(failure: unknown) {
 export const focusReadMinMs = 3000;
 // The calibration hold outlives a reload: a reloaded page cannot know the keyboard stopped calibrating.
 const calibrationHoldKey = 'su68.calibrationHold';
+// Each calibration stores its own key, `su68.calibrationHold:<token>`, so it releases only its own
+// hold and never overwrites another's (another tab may be calibrating another keyboard). Any such
+// key holds, and so does the plain key an earlier build stored.
+const holdKeys = () => Object.keys(localStorage).filter(key => key === calibrationHoldKey || key.startsWith(`${calibrationHoldKey}:`));
 function storedCalibrationHold() {
-  try { return localStorage.getItem(calibrationHoldKey) === '1'; } catch { return false; }
+  try { return holdKeys().length > 0; } catch { return false; }
 }
 // False when the browser refuses its storage: the hold would not outlive a reload.
-function storeCalibrationHold(on: boolean) {
+function storeCalibrationHold(token: string) {
+  const key = `${calibrationHoldKey}:${token}`;
   try {
-    if (on) localStorage.setItem(calibrationHoldKey, '1'); else localStorage.removeItem(calibrationHoldKey);
-    return !on || localStorage.getItem(calibrationHoldKey) === '1';
+    localStorage.setItem(key, '1');
+    return localStorage.getItem(key) === '1';
   } catch { return false; }
+}
+// Removes that calibration's hold; without a token, every stored hold.
+function removeCalibrationHold(token?: string) {
+  try {
+    if (token !== undefined) localStorage.removeItem(`${calibrationHoldKey}:${token}`);
+    else for (const key of holdKeys()) localStorage.removeItem(key);
+  } catch { /* storage unavailable */ }
 }
 export const calibrationHoldRefused = 'Calibration not started: this browser refuses site storage, so Studio could not keep automatic reads off after a reload while the keyboard may be calibrating. No frame was sent.';
 // How long a read on returning to the window waits for the input that brought it back.
@@ -155,17 +167,34 @@ export function useLiveRead() {
   }
   // Counts the times the window was left; a read asked for by a return is dropped once it changes.
   const leftCount = useRef(0);
-  // After a calibration that may still be running on the keyboard (not confirmed, or a failed start):
-  // no automatic read until an explicit read succeeds, or until that keyboard leaves the bus. It is
-  // kept across a reload (localStorage), where the keyboard is no longer known: then any SU68
-  // leaving the bus ends it.
+  // After a calibration that may still be running on the keyboard (not confirmed, interrupted, or
+  // a failed start): no automatic read until an explicit read succeeds. A keyboard leaving the bus
+  // does not end it (whether calibration survives that is not measured). It is kept across a
+  // reload (localStorage).
   const autoHeld = useRef(storedCalibrationHold());
-  const heldDevice = useRef<object | undefined>(undefined);
-  // False when a hold could not be stored (it still holds in this page).
-  function setHold(on: boolean, device?: object) {
-    autoHeld.current = on;
-    heldDevice.current = on ? device : undefined;
-    return storeCalibrationHold(on);
+  // The token of the hold this page set; null after a reload or when it set none.
+  const holdToken = useRef<string | null>(null);
+  // Sets a hold for a calibration and returns its token, or null when it could not be stored (then
+  // nothing changes: the calibration does not start).
+  function setHold() {
+    const token = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    if (!storeCalibrationHold(token)) return null;
+    autoHeld.current = true;
+    holdToken.current = token;
+    return token;
+  }
+  // Ends the hold of that calibration only (a later calibration, or another tab's, keeps its own).
+  // The page stays held while any stored hold remains, as its own reload would be.
+  function releaseHold(token: string) {
+    removeCalibrationHold(token);
+    if (holdToken.current === token) holdToken.current = null;
+    autoHeld.current = holdToken.current !== null || storedCalibrationHold();
+  }
+  // An explicit read that succeeds ends any hold: the user chose to read the keyboard.
+  function clearHold() {
+    autoHeld.current = false;
+    holdToken.current = null;
+    removeCalibrationHold();
   }
   // A presence check of requestRead in flight: another request then waits for it.
   const presenceCheck = useRef(false);
@@ -205,11 +234,9 @@ export function useLiveRead() {
     // A disconnect discards the keyboard's RAM edits: drop the images, the
     // snapshot, the restore handle and the unsaved list of that device.
     const onDisconnect = (event: Event) => {
-      // A read queued for a keyboard that has now left is dropped; a keyboard that left is no longer calibrating.
+      // A read queued for a keyboard that has now left is dropped.
       readPending.current = false;
       pendingFromFocus.current = false;
-      const left = (event as Event & { device?: HidDeviceMetadata }).device;
-      if (autoHeld.current && (heldDevice.current !== undefined ? left === heldDevice.current : left !== undefined && isSu68SettingsDevice(left))) setHold(false);
       setAutoWaiting(false);
       const rebooting = expectingReboot.current;
       if (rebooting && hidDisconnected(liveRef.current, event) !== liveRef.current) {
@@ -276,7 +303,7 @@ export function useLiveRead() {
       if (!hid) throw new Error('Use desktop Chromium on HTTPS or localhost.');
       const value = await work(hid, controller.signal);
       controller.signal.throwIfAborted();
-      if (current()) { done(value); if (endsHold) setHold(false); }
+      if (current()) { done(value); if (endsHold) clearHold(); }
     } catch (failure) {
       if (current()) {
         // `false`: a failure with nothing to report (an automatic read whose keyboard left).
@@ -628,13 +655,15 @@ export function useLiveRead() {
       if (mounted.current) setCalibration(current => current && { ...current, done: [...lows.keys()], lows: new Map(lows) });
     };
     let started = false;
+    let token: string | null = null;
     const finish = new Promise<void>(resolve => { calibrationFinish.current = resolve; });
     return task(
       (hid, signal) => {
         // From here (the task owns the keyboard, no frame sent yet) until it is seen restarting, it
         // may be calibrating: no automatic read, also after a reload of this page.
         // Fail closed: without a stored hold, a reload could read a keyboard that is calibrating.
-        if (!setHold(true, boundDeviceOf(owner))) throw new Error(calibrationHoldRefused);
+        token = setHold();
+        if (token === null) throw new Error(calibrationHoldRefused);
         return calibrateOwnedSu68(hid, signal, { dev, cal }, owner, {
         trace: record, finish,
         onStarted: () => { started = true; calibratingRef.current = true; setCalibration({ phase: 'running', done: [], lows: new Map() }); },
@@ -661,6 +690,12 @@ export function useLiveRead() {
         finishingRef.current = false;
         calibrationFinish.current = null;
         if (mounted.current) setCalibration(null);
+      }).catch(failure => {
+        // Failed before the start frame was attempted (`started` is called just before it): the
+        // keyboard is not calibrating, also when a disconnect already ended this task's session.
+        // Only its own hold: this task may be stale, and another calibration may hold now.
+        if (!started && token !== null) releaseHold(token);
+        throw failure;
       });
       },
       result => {
@@ -668,7 +703,8 @@ export function useLiveRead() {
         setLive(state => { const next = afterCalibration(state, result); note = next.note; return next.state; });
         // The keyboard did not restart, or the start frame may have landed: it may still be calibrating.
         // The keyboard did not restart, or the start frame may have landed: the hold stays.
-        if (!result.startFailed && result.disconnected) setHold(false);
+        // Only a confirmed restart (both frames sent, the keyboard left the bus, no problem) ends it.
+        if (result.outcome === 'sent-restarted' && token !== null) releaseHold(token);
         if (result.disconnected || result.startFailed) {
           // Studio has no keyboard after the restart, or cannot trust what it showed after a failed
           // start frame: clear the rest as the UI Disconnect does.
@@ -680,7 +716,7 @@ export function useLiveRead() {
         }
         setWriteNote(note ?? null);
       },
-      failure => { if (!started) { setHold(false); return undefined; } return `${message(failure)} ${calibrationInterruptedNote}`; },
+      failure => { if (!started) { if (token !== null) releaseHold(token); return undefined; } return `${message(failure)} ${calibrationInterruptedNote}`; },
       { families: [], label: 'Calibration', owner, noReread: true },
     );
   }
