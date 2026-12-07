@@ -143,6 +143,7 @@ export function useLiveRead() {
           : `${rebooting}: the keyboard left the bus as expected and is rebooting; waiting up to 10 s for it to return…` });
         return;
       }
+      readPending.current = false;
       const before = liveRef.current;
       setLive(state => hidDisconnected(state, event));
       if (liveRef.current !== before) {
@@ -173,6 +174,8 @@ export function useLiveRead() {
   async function task<T>(work: (hid: LiveHid, signal: AbortSignal) => Promise<T>, done: (value: T) => void,
     failed?: (failure: unknown) => string | void, flight: InFlightTask | null = null) {
     if (active.current) return;
+    // Any device task after the UI Disconnect (Read keyboard, a section read) connects again.
+    if (userDisconnectedRef.current) { userDisconnectedRef.current = false; setUserDisconnected(false); }
     const controller = new AbortController();
     active.current = controller;
     inFlight.current = flight;
@@ -204,10 +207,20 @@ export function useLiveRead() {
   // SU68 appears, and after the task that was running when one was asked for.
   // Never while calibrating or waiting for a reboot, after the UI Disconnect, or
   // with ?autoread=0. A failed read is not repeated by itself.
+  // A read is never sent during another task: one asked for then (a keyboard returning during an FPS
+  // Enhance, performance-mode or calibration restart) follows the task. While keys are being
+  // calibrated nothing is read or queued.
+  const autoReadBlocked = () => !autoReadEnabled() || userDisconnectedRef.current || calibratingRef.current;
   function requestRead() {
-    if (!autoReadEnabled() || userDisconnectedRef.current || calibratingRef.current || finishingRef.current || expectingReboot.current !== null) return;
-    if (active.current) { readPending.current = true; return; }
-    void readAll();
+    if (autoReadBlocked()) return;
+    if (active.current || finishingRef.current || expectingReboot.current !== null) { readPending.current = true; return; }
+    // Only a granted SU68 that is present: a read never opens Chrome's chooser by itself.
+    const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
+    void (async () => {
+      const present = (await hid?.getDevices?.().catch(() => []) ?? []).filter(isSu68SettingsDevice).length === 1;
+      if (!present || !mounted.current || autoReadBlocked()) return;
+      if (active.current) readPending.current = true; else void readAll();
+    })();
   }
   const requestReadRef = useRef(requestRead);
   requestReadRef.current = requestRead;

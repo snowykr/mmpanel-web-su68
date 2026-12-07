@@ -14,7 +14,12 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 // replug:     the cable is unplugged and plugged back in: Studio reads the
 //             returning keyboard once by itself, again without a settings frame.
 // disconnect: after the UI Disconnect, a replug and a focus read nothing;
-//             Connect reads the keyboard.
+//             Connect reads the keyboard; after another Disconnect, Read keyboard
+//             reads it too and brings Disconnect back.
+// fps:        FPS Enhance off (the keyboard disconnects after 30 ms and returns
+//             300 ms later, while the reboot is still being verified): the read
+//             it asks for follows the reboot, one full read of the keyboard, and
+//             the only settings frame is the FPS frame.
 // off:        with `?autoread=0` the connect screen is shown and nothing is read.
 export async function verifyAutoRead(page, url) {
   const open = await run(page, url, 'open');
@@ -23,11 +28,19 @@ export async function verifyAutoRead(page, url) {
   const replug = await run(page, url, 'replug');
   assert.deepEqual(replug, { versionReads: 2, writes: [], firmware: '1.5.7' }, 'the returning keyboard is read once by itself');
   const disconnect = await run(page, url, 'disconnect');
-  assert.deepEqual(disconnect, { afterDisconnect: [1, true], afterConnect: [2, '1.5.7'], writes: [] },
-    'after the UI Disconnect nothing is read until Connect');
+  assert.deepEqual(disconnect, { afterDisconnect: [1, true], afterConnect: [2, '1.5.7'], afterRead: [3, true, false], writes: [] },
+    'after the UI Disconnect nothing is read until Connect or Read keyboard');
+  const fps = await run(page, url, 'fps');
+  assert.equal(fps.writes.length, 1, 'only the FPS Enhance frame');
+  assert.match(fps.writes[0], /^0802/);
+  assert.match(fps.note, /FPS Enhance 0: the keyboard saved DEV_INIT and rebooted/);
+  // The reboot reads DEV_INIT itself; each page below is read exactly once, by the one full read that follows.
+  for (const selector of [0x19, 0x1a, 0x1b, 0x18, 0x07, 0x08]) {
+    assert.equal(fps.readAfter.filter(page => page === selector).length, 1, `page ${selector} read once after the reboot (${fps.readAfter})`);
+  }
   const off = await run(page, url, 'off');
   assert.deepEqual(off, { onboarding: true, pagesRead: 0, versionReads: 0 }, '?autoread=0 shows the connect screen and reads nothing');
-  return { open, replug, disconnect, off };
+  return { open, replug, disconnect, fps, off };
 }
 
 async function run(page, url, scenario) {
@@ -38,7 +51,7 @@ async function run(page, url, scenario) {
     const fake = createFake({
       pages: { 0x01: images.devInit, 0x19: images.magBank, 0x1a: images.magBank, 0x1b: images.magBank,
         0x06: images.mb, 0x11: images.lightCfg, 0x0f: images.g24, 0x0d: images.combo, 0x07: aux.mixTop, 0x08: aux.mixEnter },
-    });
+    }, { rebootDisconnectMs: 30, rebootReconnectMs: 300 });
     Object.defineProperty(navigator, 'hid', { value: fake.hid });
     window.su68Fake = fake;
   }
@@ -80,6 +93,22 @@ async function run(page, url, scenario) {
       if (scenario === 'open') {
         return { onboarding, firmware: status('firmware'), bank: status('bank'), versionReads: fake.log.versionReads, writes: [...fake.log.writes] };
       }
+      if (scenario === 'fps') {
+        const nav = async name => (await poll(`section ${name}`, () => [...document.querySelectorAll('nav[aria-label="Sections"] button')]
+          .find(el => el.textContent.trim().endsWith(name)))).click();
+        const click = async label => (await poll(label, () => [...document.querySelectorAll('button')]
+          .find(el => !el.disabled && el.textContent.trim() === label))).click();
+        const note = text => poll(text, () => [...document.querySelectorAll('[role="status"], [role="alert"]')]
+          .find(el => el.textContent.includes(text))?.textContent);
+        await nav('Device');
+        await click('Turn FPS Enhance off');
+        const from = fake.log.requests.length;
+        await click('Reboot and apply');
+        const note0 = await note('FPS Enhance 0: the keyboard saved DEV_INIT and rebooted');
+        await poll('the read after the reboot', () => fake.log.requests.slice(from).includes(0x08) && idle());
+        await wait(800);
+        return { note: note0, writes: [...fake.log.writes], readAfter: fake.log.requests.slice(from) };
+      }
       if (scenario === 'replug') {
         fake.unplug();
         await poll('the disconnect', () => status('firmware') === '—');
@@ -99,7 +128,13 @@ async function run(page, url, scenario) {
       const afterDisconnect = [fake.log.versionReads, fake.log.requests.length === before];
       button('Connect').click();
       await poll('the read after Connect', () => fake.log.versionReads === 2 && status('firmware') === '1.5.7' && idle());
-      return { afterDisconnect, afterConnect: [fake.log.versionReads, status('firmware')], writes: [...fake.log.writes] };
+      const afterConnect = [fake.log.versionReads, status('firmware')];
+      button('Disconnect').click();
+      await poll('Connect again', () => button('Connect'));
+      button('Read keyboard').click();
+      await poll('the read after Read keyboard', () => fake.log.versionReads === 3 && status('firmware') === '1.5.7' && idle());
+      const afterRead = [fake.log.versionReads, button('Disconnect') !== undefined, button('Connect') !== undefined];
+      return { afterDisconnect, afterConnect, afterRead, writes: [...fake.log.writes] };
     }, scenario);
   } finally {
     if (script) await page.cdp('Page.removeScriptToEvaluateOnNewDocument', { identifier: script.identifier });
