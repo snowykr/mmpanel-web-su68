@@ -24,17 +24,21 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 //             the only settings frame is the FPS frame.
 // bank:       the M3 tab shows M3 from the full read on open, with no Read M3
 //             button and no frame; a write from it is verified, and its unsaved
-//             entry survives switching to M1 and back.
+//             entry survives switching to M1 and back, the board shows the new
+//             value, and Save M3 from that snapshot is confirmed.
 // afterFail:  a magnetic write on M3 that also changes M1 is not confirmed: the
 //             keyboard is read again by itself (once), without another settings
-//             frame. A read that then fails offers "Read again", which reads.
+//             frame. A read that then fails offers "Read again"; the next automatic
+//             read clears that alert.
 // saveThrows: auto-save on too; the automatic Save M1 fails to send: the
 //             automatic read that follows keeps the "did not complete" alert and
 //             the auto-save hold, and the save is not sent again.
+// saveUnconfirmed: the same with a save that is sent but not confirmed: one
+//             save frame, the alert and the hold stay after the automatic read.
 // off:        with `?autoread=0` the connect screen is shown and nothing is read.
 export async function verifyAutoRead(page, url) {
   const open = await run(page, url, 'open');
-  assert.deepEqual(open, { onboarding: false, firmware: '1.5.7', bank: 'M1', versionReads: 1, writes: [], readButtons: [false, 0] },
+  assert.deepEqual(open, { onboarding: false, firmware: '1.5.7', bank: 'M1', versionReads: 1, writes: [], readButtons: [false, 0], flashed: false },
     'a granted keyboard opens Studio and is read once, with no settings frame');
   const replug = await run(page, url, 'replug');
   assert.deepEqual(replug, { stale: [0, 1, true], race: [0, 0, true], versionReads: 2, writes: [], firmware: '1.5.7' },
@@ -51,7 +55,7 @@ export async function verifyAutoRead(page, url) {
     assert.equal(fps.readAfter.filter(page => page === selector).length, 1, `page ${selector} read once after the reboot (${fps.readAfter})`);
   }
   const bank = await run(page, url, 'bank');
-  assert.deepEqual(bank, { readButton: false, editor: true, requests: 0, writes: 1, verified: true, unsavedKept: true },
+  assert.deepEqual(bank, { readButton: false, editor: true, requests: 0, writes: [], verified: true, value: '0.950', unsavedKept: true, saved: true, frames: ['0831', '08cb'] },
     'another bank is shown from the full read with no frame, a write from it is verified, and its unsaved entry stays');
   const afterFail = await run(page, url, 'afterFail');
   assert.equal(afterFail.writes.length, 1, 'one magnetic frame, never resent');
@@ -60,15 +64,20 @@ export async function verifyAutoRead(page, url) {
   // DEV_INFO: the read on open, the write's firmware gate, then one automatic read after it.
   assert.equal(afterFail.versionReads, 3, 'one automatic read after the unconfirmed write');
   assert.equal(afterFail.editorBack, true, 'M3 is shown again after the automatic read');
-  assert.deepEqual(afterFail.retry, { offered: true, versionReads: 4, cleared: true }, 'Read again reads after a failed read');
+  assert.deepEqual(afterFail.retry, { offered: true, versionReads: 4, cleared: true }, 'a failed read offers Read again, and the next read clears its alert');
   const saveThrows = await run(page, url, 'saveThrows');
   assert.equal(saveThrows.attempts, 1, 'the save was tried once and not again');
   assert.match(saveThrows.alertAfter, /Save M1 did not complete/, 'the alert outlives the automatic read');
   assert.ok(saveThrows.hold.includes('Auto-save waits after a problem.'), `the hold stays (${saveThrows.hold})`);
   assert.ok(saveThrows.versionReads >= 3, 'an automatic read followed the failed save');
+  const saveUnconfirmed = await run(page, url, 'saveUnconfirmed');
+  assert.equal(saveUnconfirmed.saveFrames, 1, 'one save frame, never resent');
+  assert.match(saveUnconfirmed.alertAfter, /Save M1 was not confirmed/);
+  assert.ok(saveUnconfirmed.hold.includes('Auto-save waits after a problem.'), `the hold stays (${saveUnconfirmed.hold})`);
+  assert.ok(saveUnconfirmed.versionReads >= 3, 'an automatic read followed the unconfirmed save');
   const off = await run(page, url, 'off');
   assert.deepEqual(off, { onboarding: true, pagesRead: 0, versionReads: 0 }, '?autoread=0 shows the connect screen and reads nothing');
-  return { open, replug, disconnect, fps, bank, afterFail, saveThrows, off };
+  return { open, replug, disconnect, fps, bank, afterFail, saveThrows, saveUnconfirmed, off };
 }
 
 async function run(page, url, scenario) {
@@ -87,10 +96,16 @@ async function run(page, url, scenario) {
     }, onWrite(logical, f) {
       // afterFail: the magnetic write also changes an M1 byte, so it cannot be confirmed.
       if (scenario === 'afterFail' && logical[1] === 0x31) f.pages[0x19][0] ^= 1;
+      // saveUnconfirmed: Save M1 lands, but the bank reads back changed.
+      if (scenario === 'saveUnconfirmed' && logical[1] === 0xc9) f.pages[0x19][14 * 16 + 9] ^= 1;
       return undefined;
     } });
     Object.defineProperty(navigator, 'hid', { value: fake.hid });
     window.su68Fake = fake;
+    // Whether Read keyboard ever rendered (the fallback must not flash before the read on open).
+    new MutationObserver(() => {
+      if (!window.su68ReadSeen && [...document.querySelectorAll('button')].some(el => el.textContent.trim() === 'Read keyboard')) window.su68ReadSeen = true;
+    }).observe(document, { childList: true, subtree: true });
   }
 
   await page.cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 720, deviceScaleFactor: 1, mobile: false });
@@ -102,7 +117,7 @@ async function run(page, url, scenario) {
     const target = new URL(url);
     target.searchParams.set('debug', '0');
     target.searchParams.set('autoread', scenario === 'off' ? '0' : '1');
-    if (scenario === 'saveThrows') target.searchParams.set('autosave', '1');
+    if (scenario.startsWith('save')) target.searchParams.set('autosave', '1');
     await page.goto(target.href);
     assert.equal(new URL(await page.url()).origin, origin);
     return await page.evaluate(async scenario => {
@@ -130,7 +145,7 @@ async function run(page, url, scenario) {
       const onboarding = button('Request HID permission') !== undefined;
       if (scenario === 'open') {
         return { onboarding, firmware: status('firmware'), bank: status('bank'), versionReads: fake.log.versionReads, writes: [...fake.log.writes],
-          readButtons: [!!button('Read keyboard'), document.querySelectorAll('.icon-button.refresh').length] };
+          readButtons: [!!button('Read keyboard'), document.querySelectorAll('.icon-button.refresh').length], flashed: !!window.su68ReadSeen };
       }
       const editorBank = () => document.querySelector('section[aria-label="Key editor"] h3')?.textContent ?? '';
       const bankTab = name => [...document.querySelectorAll('[role="tab"]')].find(el => !el.disabled && el.childNodes[0]?.textContent.trim() === name);
@@ -156,10 +171,17 @@ async function run(page, url, scenario) {
         await poll('M1 editor', () => editorBank().includes('M1'));
         (await poll('M3 tab', () => bankTab('M3'))).click();
         await poll('M3 editor again', () => editorBank().includes('M3'));
-        return { ...shown, verified: /M3 row 4, column 5/.test(verified), writes: fake.log.writes.length,
-          unsavedKept: unsaved().includes('M3: M3 row 4, column 5') };
+        const space = await poll('Space key', () => document.querySelector('button[aria-label="SPACE, row 4, column 5"]'));
+        const value = space.querySelector('.key-value')?.textContent;
+        const unsavedKept = unsaved().includes('M3: M3 row 4, column 5');
+        (await poll('Save M3', () => [...document.querySelectorAll('button')].find(el => !el.disabled && el.textContent.trim() === 'Save M3'))).click();
+        const saved = await poll('Save M3 confirmed', () => [...document.querySelectorAll('[role="status"]')]
+          .find(el => el.textContent.includes('Save M3: saved to keyboard'))?.textContent);
+        return { ...shown, verified: /M3 row 4, column 5/.test(verified), value, unsavedKept, saved: !!saved,
+          frames: fake.log.writes.map(frame => frame.slice(0, 4)) };
       }
-      if (scenario === 'saveThrows') {
+      if (scenario === 'saveThrows' || scenario === 'saveUnconfirmed') {
+        const failure = scenario === 'saveThrows' ? 'did not complete' : 'was not confirmed';
         const cell = await poll('Space key', () => document.querySelector('button[aria-label="SPACE, row 4, column 5"]'));
         cell.click();
         await poll('Space key selected', () => cell.getAttribute('aria-pressed') === 'true');
@@ -167,10 +189,10 @@ async function run(page, url, scenario) {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, '0.950');
         field.dispatchEvent(new Event('input', { bubbles: true }));
         field.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
-        await poll('the failed save', () => window.su68SaveAttempts === 1 && [...document.querySelectorAll('[role="alert"]')].some(el => el.textContent.includes('did not complete')));
+        await poll('the failed save', () => [...document.querySelectorAll('[role="alert"]')].some(el => el.textContent.includes(failure)));
         await poll('the automatic read', () => fake.log.versionReads >= 3 && idle());
         await wait(4500);
-        return { attempts: window.su68SaveAttempts, versionReads: fake.log.versionReads,
+        return { attempts: window.su68SaveAttempts, saveFrames: fake.log.writes.filter(frame => frame.startsWith('08c9')).length, versionReads: fake.log.versionReads,
           alertAfter: [...document.querySelectorAll('[role="alert"]')].map(el => el.textContent).join(' | '),
           hold: [...document.querySelectorAll('.save-why')].map(el => el.textContent) };
       }
@@ -194,11 +216,13 @@ async function run(page, url, scenario) {
         let failOnce = true;
         fake.device.sendReport = async (...args) => { if (failOnce) { failOnce = false; throw Error('simulated send failure'); } return emit.apply(fake.device, args); };
         fake.hid.dispatchEvent(Object.assign(new Event('connect'), { device: fake.device }));
-        const again = await poll('Read again', () => button('Read again'));
-        again.click();
-        await poll('the read after Read again', () => fake.log.versionReads === 4 && idle());
+        await poll('Read again', () => button('Read again'));
+        // The next automatic read (another connect) answers the failed read: its alert goes.
+        fake.hid.dispatchEvent(Object.assign(new Event('connect'), { device: fake.device }));
+        await poll('the next automatic read', () => fake.log.versionReads === 4 && idle());
         await wait(300);
-        result.retry = { offered: true, versionReads: fake.log.versionReads, cleared: !button('Read again') };
+        result.retry = { offered: true, versionReads: fake.log.versionReads, cleared: !button('Read again')
+          && ![...document.querySelectorAll('[role="alert"]')].some(el => el.textContent.includes('simulated send failure')) };
         return result;
       }
       if (scenario === 'fps') {

@@ -81,7 +81,13 @@ export function useLiveRead() {
   const [live, setLiveState] = useState<LiveState>(emptyLiveState);
   const [bank, setBank] = useState<J2w68Bank>(1);
   // The last task was a read that failed: the alert offers Read again while read buttons are hidden.
-  const [readFailed, setReadFailed] = useState(false);
+  const [readFailed, setReadFailedState] = useState(false);
+  const readFailedRef = useRef(false);
+  const setReadFailed = (value: boolean) => { readFailedRef.current = value; setReadFailedState(value); };
+  // An automatic read is about to start (presence check, or queued behind a task): the top bar
+  // counts it as busy, so its Read keyboard fallback does not flash before the read.
+  const [autoWaiting, setAutoWaitingState] = useState(() => autoReadEnabled());
+  const setAutoWaiting = (value: boolean) => { if (mounted.current) setAutoWaitingState(value); };
   // Manual calibration in progress: 'running' between the start and end frames
   // (the keys seen so far), 'finishing' after the end frame until the outcome.
   const [calibration, setCalibration] = useState<{ phase: 'running' | 'finishing'; done: readonly number[]; lows: ReadonlyMap<number, number> } | null>(null);
@@ -155,6 +161,7 @@ export function useLiveRead() {
     const onDisconnect = (event: Event) => {
       // A read queued for a keyboard that has now left is dropped.
       readPending.current = false;
+      setAutoWaiting(false);
       const rebooting = expectingReboot.current;
       if (rebooting && hidDisconnected(liveRef.current, event) !== liveRef.current) {
         // Like a restart, without dropping the reboot task that caused it.
@@ -205,10 +212,11 @@ export function useLiveRead() {
     // A write that drops shown images (not confirmed, interrupted) is followed by an automatic read.
     const shownBefore = flight && !flight.noReread ? shownImageKeys(liveRef.current) : [];
     setStatus('reading');
-    // An automatic read keeps the alert it follows (a write or save that did not complete): it is
-    // what holds auto-save, and the read does not answer it.
-    if (!automatic) setError(null);
+    // An automatic read keeps the alert of a write or save it follows (it holds auto-save, and the
+    // read does not answer it); a read's own failure is answered by the next read.
+    if (!automatic || readFailedRef.current) setError(null);
     setReadFailed(false);
+    if (automatic) setAutoWaiting(false);
     const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
     let failedNow = false;
     try {
@@ -225,7 +233,7 @@ export function useLiveRead() {
     } finally {
       if (active.current === controller) { active.current = null; inFlight.current = null; }
       if (mounted.current) setStatus(liveRef.current.snapshot ? 'ready' : failedNow ? 'error' : 'idle');
-      if (shownBefore.some(key => !liveRef.current.scene?.images[key])) readPending.current = true;
+      if (shownBefore.some(key => !liveRef.current.scene?.images[key])) { readPending.current = true; setAutoWaiting(true); }
       if (readPending.current && mounted.current) { readPending.current = false; setTimeout(() => requestReadRef.current(), 0); }
     }
   }
@@ -239,13 +247,14 @@ export function useLiveRead() {
   // calibrated nothing is read or queued.
   const autoReadBlocked = () => !autoReadEnabled() || userDisconnectedRef.current || calibratingRef.current;
   function requestRead() {
-    if (autoReadBlocked()) return;
+    if (autoReadBlocked()) { setAutoWaiting(false); return; }
+    setAutoWaiting(true);
     if (active.current || finishingRef.current || expectingReboot.current !== null) { readPending.current = true; return; }
     // Only a granted SU68 that is present: a read never opens Chrome's chooser by itself.
     const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
     void (async () => {
       const present = (await hid?.getDevices?.().catch(() => []) ?? []).filter(isSu68SettingsDevice).length === 1;
-      if (!present || !mounted.current || autoReadBlocked()) return;
+      if (!present || !mounted.current || autoReadBlocked()) { setAutoWaiting(false); return; }
       if (active.current) readPending.current = true; else void readKeyboard(true);
     })();
   }
@@ -263,6 +272,7 @@ export function useLiveRead() {
     userDisconnectedRef.current = true;
     setUserDisconnected(true);
     readPending.current = false;
+    setAutoWaiting(false);
     const flight = active.current ? inFlight.current : null;
     const wasCalibrating = calibratingRef.current;
     const wasFinishing = finishingRef.current && active.current !== null;
@@ -324,7 +334,7 @@ export function useLiveRead() {
         clearDisconnectedNote();
         if (scene.firmware) { setFirmware(scene.firmware); setFullRead({ firmware: scene.firmware, scene }); }
       },
-      failure => { if (failure instanceof NoGrantedSu68) return false; setReadFailed(true); },
+      failure => { if (failure instanceof NoGrantedSu68) { setAutoWaiting(false); return false; } setReadFailed(true); },
       null, automatic);
   }
 
@@ -740,7 +750,7 @@ export function useLiveRead() {
   const sessionMacroSteps = useMemo(() => [0, 1, 2].map(layer => knownMacroSteps(live, layer, live.snapshot ?? live.scene ?? undefined)),
     [live.macroSteps, live.macroDevice, live.snapshot, live.scene]);
   const fullFirmware = fullRead && scene && isSameLiveDevice(fullRead.scene, scene) ? fullRead.firmware : null;
-  return { status, error, snapshot, scene, unsaved, macroSteps, selfSavedUnknown, writeNote, batch: batchSummary, bank, setBank: viewBank, readFailed, firmware, pageCrcs, page, trace,
+  return { status, error, snapshot, scene, unsaved, macroSteps, selfSavedUnknown, writeNote, batch: batchSummary, bank, setBank: viewBank, readFailed, autoWaiting, firmware, pageCrcs, page, trace,
     progress, fullFirmware, onReadAll: readAll, backupFile, onRunPlan: runPlan,
     sessionMacroSteps,
     restorePosition: canRestore && previous ? { row: previous.record.row, column: previous.record.column } : null,

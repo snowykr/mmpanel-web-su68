@@ -93,7 +93,7 @@ export function DeviceStudio() {
   // Outside debug mode Read keyboard still shows while part of the keyboard is not shown and nothing
   // runs (no granted keyboard on open, a read that ended, a calibration or reboot that was not
   // confirmed): there is always a way to read.
-  const incomplete = !busy && missingBackupImages(live.scene?.images).length > 0;
+  const incomplete = !busy && !live.autoWaiting && missingBackupImages(live.scene?.images).length > 0;
   return (
     <ReadButtonsContext.Provider value={readButtons}>
     <Shell title={title} section={shownSection} onSection={setSection}
