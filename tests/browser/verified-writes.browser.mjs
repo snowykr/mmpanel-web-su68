@@ -99,7 +99,8 @@ async function run(page, url, scenario) {
       await click('Read M3');
       await poll('M3 editor', () => document.querySelector('section[aria-label="Key editor"] h3')?.textContent.includes('M3'));
       await note('Active bank: M1.');
-      (await poll('Space key', () => document.querySelector('button[aria-label="SPACE, row 4, column 5"]'))).click();
+      // The editor's fields are drawn for a key once the board shows it selected.
+      { const cell = await poll('Space key', () => document.querySelector('button[aria-label="SPACE, row 4, column 5"]')); cell.click(); await poll('Space key selected', () => cell.getAttribute('aria-pressed') === 'true'); }
       if (scenario === 'additions') {
         await click(magResetLabel);
         notes.push(await note('reset to the firmware default: verified against all three banks and DEV_INIT'));

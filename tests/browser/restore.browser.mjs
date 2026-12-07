@@ -130,7 +130,7 @@ async function run(page, url, scenario) {
           await click('Read M2');
           const editor = () => document.querySelector('section[aria-label="Key editor"]');
           await poll('M2 editor', () => editor()?.querySelector('h3')?.textContent.includes('M2'));
-          (await poll('W key', () => document.querySelector('button[aria-label^="W, row 1, column 2"]'))).click();
+          { const cell = await poll('W key', () => document.querySelector('button[aria-label^="W, row 1, column 2"]')); cell.click(); await poll('W key selected', () => cell.getAttribute('aria-pressed') === 'true'); }
           const travel = await poll('M2 field', () => editor()?.querySelector('input[type="number"][aria-label="Actuation point (mm)"]:not([disabled])'));
           Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(travel, '0.850');
           travel.dispatchEvent(new Event('input', { bubbles: true }));
