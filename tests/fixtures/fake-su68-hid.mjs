@@ -320,7 +320,7 @@ export function createFakeSu68(init = {}, options = {}) {
     ? status([1, 0xfe], [5, keyId()], [7, magId()], [18, 0xff]) : status([1, 0xfe], [18, 0xff]);
   const keyReceipt = () => status([1, keyId()], [3, magId()], [14, 0xff]);
 
-  // Factory key_t (j2w68FactoryKeyRecord in tools/j2w68_protocol.ts).
+  // Factory key_t (j2w68FactoryKeyRecord in protocol/j2w68_protocol.ts).
   const dksPartners = { 17: [2, 2], 32: [1, 2], 31: [2, 3], 33: [2, 1], 58: [4, 13], 73: [3, 13], 72: [4, 14], 74: [4, 12] };
   function factoryRecord(row, col) {
     const record = new Uint8Array(64);
@@ -494,7 +494,7 @@ export function createFakeSu68(init = {}, options = {}) {
   }
 
   // MB (`08 05`): the preset becomes active and stores the fields of
-  // J2W68_MB_STORED_FIELDS (tools/j2w68_expect.ts); EQ stores its four configuration
+  // J2W68_MB_STORED_FIELDS (protocol/j2w68_expect.ts); EQ stores its four configuration
   // fields; NONE, ASSOCIATE and DARK only the mode byte. No reply.
   const mbOrder = [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23];
   const mbStored = { 2: 'r', 4: 's', 6: 'rs', 9: 'drs', 5: 'dcrs', 7: 'dcrs', 11: 'dcrs', 18: 'dcrs' };

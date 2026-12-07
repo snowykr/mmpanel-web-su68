@@ -103,7 +103,7 @@ A later native request test sent one report to `MI_03`: the `DEV_INFO` query (lo
 
 ## Browser observations
 
-On 2026-11-20, the user selected `SU68` in the WebHID chooser in Ego Browser (Chromium 156, as reported by its user agent) on macOS. The localhost probe received three `HIDDevice` objects with VID/PID `2233:0061`; `navigator.hid.getDevices()` independently confirmed their metadata after the grant.
+On 2026-11-20, the user selected `SU68` in the WebHID chooser in Ego Browser (Chromium 156, as reported by its user agent) on macOS. The localhost metadata probe (the former `web/` page, since removed) received three `HIDDevice` objects with VID/PID `2233:0061`; `navigator.hid.getDevices()` independently confirmed their metadata after the grant.
 
 - Both `0x0c/0x00` collections were exposed: one with Report `0x04`, the other with Report `0x05`. Both reports described 160 bits (20 bytes) of payload in each direction, matching USB interfaces 2 and 3.
 - The third object exposed Reports `0x02` and `0x03`, matching the mouse and consumer-control interface. No keyboard collection or Report `0x01` was present in the returned objects.
@@ -122,7 +122,7 @@ On 2026-11-20, the user selected `SU68` in the WebHID chooser in Ego Browser (Ch
    hidutil list > "$out/hidutil.txt"
    ```
 
-2. From the repository root, run `python3 -m http.server 8000 --bind 127.0.0.1 --directory web` and open <http://127.0.0.1:8000/> in desktop Chrome. Click the device selection button. Select only a positively identified SU68; otherwise, cancel.
+2. This step used the metadata-only WebHID probe, the former `web/` page served from the repository root with `python3 -m http.server 8000 --bind 127.0.0.1 --directory web` and opened at <http://127.0.0.1:8000/> in desktop Chrome. It was removed when `web/` became SU68 Studio; to repeat the step, restore `web/index.html` and `web/probe.mjs` from the Git history before the su68-driver layout change. Studio's own chooser is filtered to `2233:0061` and usage page `0x0c`, so it does not list the other collections. Click the device selection button. Select only a positively identified SU68; otherwise, cancel.
 3. Compare VID/PID, usage page and usage, report direction, and report IDs per collection with the OS inventory. Matching names or VID/PID do not establish that interfaces are the same. Remove serial numbers and host paths before sharing. The probe does not show the raw report descriptor or USB interface number.
 
 The [MMPanel 4.64 device routing](MMPanel_STATIC_ANALYSIS.md#su68-device-routing) matches `2233:0061` on `MI_02` to ordinary J2W68 settings. In the [complete 5.4.1.0 product table](MMPanel_STATIC_ANALYSIS.md#recovered-5410-bodies-and-j2w68-transport), all explicit `MI_03` / Report `0x05` rows target different PIDs. The bundled key tester follows a Windows key-event hook, not an SU68-specific analog input path. None of those host observations identifies this SU68's `MI_03`.
