@@ -124,9 +124,10 @@ export function SaveBar({ busy, scene, unsaved, selfSavedUnknown, onSave, onRead
   // When the user last edited, pressed or typed anything. An automatic queue starts each table's
   // save only after a full quiet period, so an edit made between two of its saves is not saved
   // without one: the queue stops there and starts again once edits pause.
-  const lastActivity = useRef(0);
+  // On the monotonic clock: a change of the system time cannot cut the quiet period short.
+  const lastActivity = useRef(-Infinity);
   useEffect(() => {
-    const mark = () => { lastActivity.current = Date.now(); };
+    const mark = () => { lastActivity.current = performance.now(); };
     for (const name of activityEvents) document.addEventListener(name, mark, true);
     return () => { for (const name of activityEvents) document.removeEventListener(name, mark, true); };
   }, []);
@@ -136,7 +137,7 @@ export function SaveBar({ busy, scene, unsaved, selfSavedUnknown, onSave, onRead
     if (!due) return;
     const fire = () => {
       // Input the restart below did not see (one that arrived while the queue ran) still counts.
-      const quiet = Date.now() - lastActivity.current;
+      const quiet = performance.now() - lastActivity.current;
       if (quiet < autoSaveIdleMs) { timer = setTimeout(fire, autoSaveIdleMs - quiet); return; }
       const reason = autoSaveHold();
       setHeldBy(reason);
@@ -170,7 +171,7 @@ export function SaveBar({ busy, scene, unsaved, selfSavedUnknown, onSave, onRead
         if (!entry) continue;
         const action = saveActionOf(family, now.busy, now.scene);
         if (auto) {
-          if (!now.autoSave || now.hold || now.failed || autoSaveHold() || Date.now() - lastActivity.current < autoSaveIdleMs) return;
+          if (!now.autoSave || now.hold || now.failed || autoSaveHold() || performance.now() - lastActivity.current < autoSaveIdleMs) return;
           if (atStart.get(family) !== signatureOf(entry)) return;
           if (!autoDue(entry, action)) continue;
         } else if (action.blocked) { setQueueNote(`Stopped before ${familyLabels[family]}: ${action.reason || 'not ready.'}`); return; }
