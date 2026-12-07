@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { compareBankSnapshots, exportSnapshot, readStoredProfile, type BankSnapshot, type StoredProfile } from '../snapshotProfile';
 import { planProfileApply, type RestorePlan } from '../restorePlan';
 import type { LiveScene, J2w68ImageKey } from '../liveReadSession';
 import { PlanView, type RunProgress } from '../plan';
-import { Info, downloadJson } from '../ui';
+import { Dropdown, Info, downloadJson, type DropdownOption } from '../ui';
 import { positionId } from './KeyTravel';
 
 // Profiles: named single-bank snapshots kept in this browser.
@@ -33,8 +33,11 @@ function loadProfiles(): StoredProfile[] {
 
 // Applies a saved single-bank profile to a bank: one verified write per
 // differing record, planned against the bank as last read, then optionally Save Mx.
+const bankOptions: DropdownOption<0 | 1 | 2>[] = [{ value: 0, label: 'M1' }, { value: 1, label: 'M2' }, { value: 2, label: 'M3' }];
+
 function ProfileApply({ profile, reading, scene, onReadScene, onRunPlan }: { profile: StoredProfile; reading: boolean } & ApplyProps) {
   const [target, setTarget] = useState<0 | 1 | 2>((profile.snapshot.bank - 1) as 0 | 1 | 2);
+  const targetId = useId();
   const [save, setSave] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const images = scene?.images;
@@ -47,11 +50,10 @@ function ProfileApply({ profile, reading, scene, onReadScene, onRunPlan }: { pro
       <div className="card-head"><h3>Apply to keyboard</h3></div>
       <div className="card-body">
         <div className="row-wrap">
-          <label className="field inline"><span>Apply to bank</span>
-            <select value={target} disabled={reading} onChange={event => { setTarget(Number(event.currentTarget.value) as 0 | 1 | 2); setConfirming(false); }}>
-              <option value={0}>M1</option><option value={1}>M2</option><option value={2}>M3</option>
-            </select>
-          </label>
+          <div className="field inline"><span id={`${targetId}-label`}>Apply to bank</span>
+            <Dropdown labelledBy={`${targetId}-label`} value={target} disabled={reading} options={bankOptions}
+              onChange={next => { setTarget(next); setConfirming(false); }} />
+          </div>
           <label className="check"><input type="checkbox" checked={save} disabled={reading} onChange={() => { setSave(value => !value); setConfirming(false); }} />{' '}
             Save M{target + 1} after the writes</label>
           <button className="quiet" type="button" disabled={reading} onClick={() => onReadScene(['dev', 'm1', 'm2', 'm3'])}>Read banks for apply</button>

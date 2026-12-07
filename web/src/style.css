@@ -108,8 +108,9 @@ main { min-width: 0; padding: var(--space-3) var(--space-5) 4rem; }
 .card-actions { display: flex; gap: var(--space-2); }
 .card-body { display: grid; gap: var(--space-3); padding: var(--space-3) var(--space-4); }
 .field { min-width: 0; display: grid; gap: .3rem; font-size: .8rem; }
-.field > span { color: #cdd3e0; }
+.field > span:not(.number-box) { color: #cdd3e0; }
 .field.inline { display: flex; align-items: center; gap: var(--space-2); }
+.field.inline > span:not(.number-box) { flex: none; white-space: nowrap; }
 .field input:not([type='range']):not([type='color']):not([type='file']), .field select { min-width: 0; width: 100%; background: var(--raised); border: 1px solid var(--line); border-radius: .4rem; padding: .38rem .45rem; color: inherit; }
 .field input[type='color'] { width: 4rem; height: 2rem; padding: .1rem; background: var(--raised); border: 1px solid var(--line); border-radius: .4rem; }
 .field input[type='range'] { width: 100%; margin: 0; }
@@ -119,7 +120,9 @@ input, progress { accent-color: var(--accent); }
 .row-wrap { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-3) var(--space-5); }
 .field-apply { display: flex; align-items: end; gap: .35rem; }
 .field-apply .field { width: 12rem; }
-.field-apply .field > span { white-space: nowrap; }
+.field-apply .field > span:not(.number-box) { white-space: nowrap; }
+/* The label may be wider than the field: it overflows above the Apply button, and the input keeps the field's width. */
+.field-apply .field { grid-template-columns: minmax(0, 1fr); }
 .check { display: flex; align-items: center; gap: .4rem; font-size: .8rem; }
 .check-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); gap: .3rem var(--space-3); }
 fieldset { border: 1px solid var(--line); border-radius: .5rem; padding: var(--space-2) var(--space-3); margin: 0; }
@@ -142,7 +145,7 @@ legend { font-size: .78rem; color: var(--muted); padding: 0 .3rem; }
 .debug-block { display: grid; gap: var(--space-2); padding-top: var(--space-2); border-top: 1px dashed var(--line); }
 .key-picks { display: grid; grid-template-columns: 7rem repeat(5, minmax(0, 1fr)); gap: var(--space-2); align-items: end; }
 .key-picks-label { font-size: .8rem; color: #cdd3e0; padding-bottom: .5rem; }
-.key-picks .field > span { font-size: .7rem; color: var(--muted); }
+.key-picks .field > span:not(.number-box) { font-size: .7rem; color: var(--muted); }
 
 /* Presets */
 .preset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(6.6rem, 1fr)); gap: .35rem; align-content: start; }
@@ -248,8 +251,8 @@ thead th { color: var(--muted); font-weight: 600; position: sticky; top: 0; back
 .radio-list small { display: block; margin-top: .14rem; }
 .draft-group { display: grid; gap: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--line); }
 .two-up { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; }
-.macro-step { display: grid; grid-template-columns: minmax(0, 1fr) 4rem; gap: .35rem; border-bottom: 1px solid var(--line); padding-bottom: .5rem; }
-.macro-step button { justify-self: start; }
+.macro-step { display: grid; grid-template-columns: minmax(0, 1fr) 6rem; gap: .35rem; border-bottom: 1px solid var(--line); padding-bottom: .5rem; }
+.macro-step > button { justify-self: start; }
 progress { width: 100%; }
 .studio:not(:has(.savebar)) .sidebar { top: 3.25rem; height: calc(100dvh - 3.25rem); }
 
@@ -273,7 +276,7 @@ progress { width: 100%; }
 .workbench .card-body { padding: var(--space-3); gap: .6rem; }
 .workbench .card-head { padding: .5rem var(--space-3); }
 .workbench .field-grid { grid-template-columns: repeat(auto-fill, minmax(11rem, 15rem)); gap: var(--space-2) var(--space-3); }
-.workbench .field > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.workbench .field > span:not(.number-box) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .workbench .button-row .primary, .workbench .button-row .quiet { padding: .38rem .6rem; }
 /* Two groups of an inspector side by side. */
 .inspector-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3) var(--space-5); align-items: start; }
@@ -303,7 +306,7 @@ progress { width: 100%; }
 .step-head > span { margin-right: auto; }
 .step-list { display: grid; gap: 2px; max-height: 13rem; overflow: auto; padding: 2px; border: 1px solid var(--line); border-radius: .45rem; background: #13151b; }
 .step-row { display: grid; grid-template-columns: 1.6rem minmax(0, 1fr) 5.6rem 5.2rem 1.6rem; gap: .3rem; align-items: center; }
-.step-row select, .step-row input { min-width: 0; width: 100%; background: var(--raised); border: 1px solid var(--line); border-radius: .35rem; padding: .22rem .3rem; color: inherit; font-size: .78rem; }
+.step-row input { min-width: 0; width: 100%; background: var(--raised); border: 1px solid var(--line); border-radius: .35rem; padding: .22rem .3rem; color: inherit; font-size: .78rem; }
 .step-index { font: .72rem ui-monospace, monospace; color: var(--muted); text-align: right; }
 .step-dir { padding: .22rem .3rem; border-radius: .35rem; border: 1px solid var(--line); background: var(--raised); color: #cdd3e0; font-size: .74rem; }
 .step-dir.down { color: var(--ok); }
@@ -433,7 +436,7 @@ progress { width: 100%; }
 .inspector-group > .field-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .form-line .field-grid > .colour-field, .form-line .field-grid > .check { width: auto; }
 .form-line > .batch-bar { flex: 1 1 100%; }
-.card-head .field.inline > span { flex: none; overflow: visible; }
+.card-head .field.inline > span:not(.number-box) { flex: none; overflow: visible; }
 
 /* Info: a circled i; its note shows on hover or keyboard focus. The note stays in the DOM;
    while hidden it takes no room, so it never adds a scrollbar. */
@@ -462,3 +465,39 @@ progress { width: 100%; }
 /* .setting-line widens its text spans; the icon is not one of them. */
 .setting-line > .info { min-width: 0; }
 .unsaved-head { display: flex; align-items: center; gap: .4rem; }
+
+/* Dropdown (ui.tsx): a button showing the chosen option and a list drawn above the page. */
+.dropdown { display: flex; align-items: center; gap: .4rem; min-width: 0; width: 100%; padding: .38rem .5rem .38rem .55rem; background: var(--raised);
+  border: 1px solid var(--line); border-radius: .4rem; color: inherit; text-align: left; }
+.dropdown:hover:not(:disabled) { border-color: #3d4356; }
+.dropdown:focus-visible { outline: 2px solid #e6bd87; outline-offset: 1px; }
+.dropdown[aria-expanded='true'] { border-color: #56628f; }
+.dropdown:disabled { cursor: default; opacity: .55; }
+.dropdown-value { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); }
+.dropdown-value > span { grid-area: 1 / 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dropdown-sizer { visibility: hidden; }
+.dropdown svg { flex: none; width: .75rem; height: .75rem; fill: none; stroke: var(--muted); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; transition: transform .12s; }
+.dropdown[aria-expanded='true'] svg { transform: rotate(180deg); }
+.dropdown.compact { padding: .22rem .35rem; border-radius: .35rem; font-size: .78rem; }
+.dropdown-list { position: fixed; z-index: 60; overflow: auto; padding: .25rem; background: #1b1e27; border: 1px solid #3a4052; border-radius: .5rem;
+  box-shadow: 0 10px 28px rgb(0 0 0 / .45); font-size: .8rem; color: #edf0f7; overscroll-behavior: contain; }
+.dropdown-option { display: flex; align-items: center; gap: .45rem; padding: .34rem .55rem .34rem .4rem; border-radius: .32rem; white-space: nowrap; cursor: pointer; }
+.dropdown-option::before { content: ''; flex: none; width: .45rem; height: .45rem; border-radius: 50%; }
+.dropdown-option[aria-selected='true'] { color: var(--accent); }
+.dropdown-option[aria-selected='true']::before { background: var(--accent); }
+.dropdown-option.active { background: var(--accent-soft); }
+.dropdown-option[aria-disabled='true'] { color: #5d6478; cursor: default; }
+
+/* NumberField (ui.tsx): up and down buttons inside the box. */
+.number-box { position: relative; display: block; min-width: 0; }
+.field .number-box input { padding-right: 1.7rem; }
+.number-box input::-webkit-inner-spin-button, .number-box input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.number-box input { -moz-appearance: textfield; appearance: textfield; }
+.number-steps { position: absolute; top: 1px; right: 1px; bottom: 1px; display: grid; grid-template-rows: 1fr 1fr; width: 1.35rem;
+  border-left: 1px solid var(--line); border-radius: 0 .36rem .36rem 0; overflow: hidden; }
+.number-step { display: grid; place-items: center; padding: 0; background: transparent; border: 0; color: var(--muted); }
+.number-step + .number-step { border-top: 1px solid var(--line); }
+.number-step:hover:not(:disabled) { background: #2a2e3b; color: #edf0f7; }
+.number-step:active:not(:disabled) { background: var(--accent-soft); }
+.number-step:disabled { opacity: .35; cursor: default; }
+.number-step svg { width: .62rem; height: .62rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }

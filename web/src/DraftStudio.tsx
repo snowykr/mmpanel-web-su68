@@ -5,6 +5,8 @@ import { Keyboard } from './Keyboard';
 import { Shell, StatusItem, sectionList, type SectionId } from './Shell';
 import { freshProfile, getTrigger, isImportedProfile, layers, presets, setTrigger, type Layer, type Profile } from './profile';
 
+const layerOptions = layers.map(value => ({ value, label: value }));
+
 // Test mode: an offline draft with no keyboard. Nothing here is sent anywhere.
 
 const keys = rows.flat();
@@ -73,7 +75,7 @@ export function DraftStudio() {
             {section === 'lighting' && <LightingControls value={lighting} onChange={change => setProfile(p => ({ ...p, lighting: { ...p.lighting, ...change } }))} />}
             {section === 'device' && <PerformanceControls value={profile.response} onChange={response => setProfile(p => ({ ...p, response }))} />}
             {section === 'keymap' && <>
-              <Select label="Layer" value={layer} onChange={setLayer}>{layers.map(value => <option key={value}>{value}</option>)}</Select>
+              <Select label="Layer" value={layer} options={layerOptions} onChange={setLayer} />
               <KeymapControls layer={layer} value={profile.bindings[layer][selectedId] ?? ''} onChange={assignment => setProfile(p => {
                 const entries = { ...p.bindings[layer] };
                 if (assignment) entries[selectedId] = assignment;

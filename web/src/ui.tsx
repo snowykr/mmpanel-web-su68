@@ -1,4 +1,6 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { dropdownKey, edgeIndex, typeaheadIndex, typeaheadMs, type DropdownOption } from './dropdownKeys';
 import { su68Labels } from './su68Matrix';
 import { focusableTab, tabForKey } from './tabsKeys';
 
@@ -13,10 +15,66 @@ export const valid = (value: number, min: number, max: number) => Number.isInteg
 export function NumberField({ label, value, min, max, disabled, onChange }: {
   label: string; value: number; min: number; max: number; disabled?: boolean; onChange: (value: number) => void;
 }) {
+  // Up and down buttons in the box, as the stock panel's: one step per press,
+  // repeating while held. They change the draft only, like typing; the field's
+  // own Apply writes it. The input comes first in the label, so a click on the
+  // label text focuses it rather than pressing a button.
+  const latest = useRef({ value, onChange });
+  latest.current = { value, onChange };
+  const repeat = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // While a held button repeats, the box holds auto-save (data-editing): a hold sends no input events.
+  const [repeating, setRepeating] = useState(false);
+  // One step; false when the value cannot move (at an end), which also ends a repeat.
+  const step = (direction: 1 | -1) => {
+    const { value: from, onChange: change } = latest.current;
+    const next = Number.isFinite(from) ? Math.min(max, Math.max(min, Math.round(from) + direction)) : min;
+    if (next === from) return false;
+    change(next);
+    return true;
+  };
+  const stop = () => { if (repeat.current !== null) clearTimeout(repeat.current); repeat.current = null; setRepeating(false); };
+  // A release anywhere (a button disabled at its end gets no pointerup of its own)
+  // or the window losing focus ends a repeat.
+  useEffect(() => {
+    window.addEventListener('pointerup', stop);
+    window.addEventListener('pointercancel', stop);
+    window.addEventListener('blur', stop);
+    return () => {
+      stop();
+      window.removeEventListener('pointerup', stop);
+      window.removeEventListener('pointercancel', stop);
+      window.removeEventListener('blur', stop);
+    };
+  }, []);
+  useEffect(() => { if (disabled) stop(); }, [disabled]);
+  const hold = (direction: 1 | -1) => {
+    stop();
+    if (!step(direction)) return;
+    const again = (delay: number) => { repeat.current = setTimeout(() => { if (step(direction)) again(60); else stop(); }, delay); };
+    setRepeating(true);
+    again(400);
+  };
+  const button = (direction: 1 | -1) => {
+    const atEnd = Number.isFinite(value) && (direction > 0 ? value >= max : value <= min);
+    return (
+      <button type="button" tabIndex={-1} className="number-step" aria-label={`${label}: ${direction > 0 ? 'increase' : 'decrease'}`}
+        disabled={disabled || atEnd}
+        onPointerDown={event => { if (event.button === 0) { event.preventDefault(); hold(direction); } }}
+        onPointerUp={stop} onPointerLeave={stop} onPointerCancel={stop}
+        // A click without a pointer press (assistive technology, a test) steps once;
+        // a pointer's click (detail 1 or more) was its press, already stepped.
+        onClick={event => { if (event.detail === 0) step(direction); }}>
+        <svg viewBox="0 0 12 12" aria-hidden="true"><path d={direction > 0 ? 'M3 7.5 6 4.5l3 3' : 'M3 4.5 6 7.5l3-3'} /></svg>
+      </button>
+    );
+  };
   return (
     <label className="field"><span>{label}</span>
-      <input type="number" inputMode="numeric" min={min} max={max} step={1} value={Number.isNaN(value) ? '' : value} disabled={disabled}
-        onChange={event => onChange(event.currentTarget.value === '' ? NaN : Number(event.currentTarget.value))} />
+      <span className="number-box" data-editing={repeating ? '' : undefined}>
+        <input type="number" inputMode="numeric" min={min} max={max} step={1} value={Number.isNaN(value) ? '' : value} disabled={disabled}
+          onChange={event => onChange(event.currentTarget.value === '' ? NaN : Number(event.currentTarget.value))} />
+        <span className="number-steps">{button(1)}{button(-1)}</span>
+      </span>
     </label>
   );
 }
@@ -24,12 +82,145 @@ export function NumberField({ label, value, min, max, disabled, onChange }: {
 export function SelectField({ label, value, options, disabled, onChange }: {
   label: string; value: number; options: readonly (readonly [number, string])[]; disabled?: boolean; onChange: (value: number) => void;
 }) {
+  const id = useId();
+  const items = useMemo(() => dropdownOptions(options), [options]);
   return (
-    <label className="field"><span>{label}</span>
-      <select value={value} disabled={disabled} onChange={event => onChange(Number(event.currentTarget.value))}>
-        {options.map(([option, text]) => <option key={option} value={option}>{text}</option>)}
-      </select>
-    </label>
+    <div className="field"><span id={id}>{label}</span>
+      <Dropdown labelledBy={id} value={value} options={items} disabled={disabled} onChange={onChange} />
+    </div>
+  );
+}
+
+export type { DropdownOption } from './dropdownKeys';
+export const dropdownOptions = <T,>(options: readonly (readonly [T, string])[]): DropdownOption<T>[] =>
+  options.map(([value, label]) => ({ value, label }));
+
+// A list of options to choose one from, drawn by Studio instead of the browser's
+// own select. The WAI-ARIA select-only combobox: the button keeps the focus and
+// names the active option (aria-activedescendant); the list is drawn only while
+// open, in a layer above the page so no card or scrolling list clips it, below
+// the button or above it where there is more room. A closed list never changes
+// the value (keys only open it); click, Enter, Space or Tab chooses, Escape or a
+// click elsewhere closes. `onChange` runs only when the value changes. A value
+// with no option shows blank, never the first option. While open the list holds
+// auto-save (data-editing), and it closes without choosing when disabled. Like a
+// native select it is as wide as its longest option, so choosing another one moves
+// nothing beside it; `fixedWidth` leaves the width to its container (a grid cell).
+export function Dropdown<T extends string | number>({ value, options, onChange, disabled, label, labelledBy, className, fixedWidth }: {
+  value: T; options: readonly DropdownOption<T>[]; onChange: (value: T) => void; disabled?: boolean;
+  // The accessible name: `label` itself, or the id of the element that holds it.
+  label?: string; labelledBy?: string; className?: string; fixedWidth?: boolean;
+}) {
+  const id = useId();
+  const listId = `${id}-list`;
+  const optionId = (index: number) => `${id}-option-${index}`;
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(-1);
+  const [place, setPlace] = useState<CSSProperties | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const search = useRef({ text: '', at: 0 });
+  const selected = options.findIndex(option => option.value === value);
+  const show = (index: number) => { setActive(index); setOpen(true); };
+  const close = () => { setOpen(false); setPlace(null); };
+  const choose = (index: number) => {
+    const option = options[index];
+    if (!option || option.disabled) return;
+    close();
+    if (option.value !== value) onChange(option.value);
+  };
+  useEffect(() => { if (disabled && open) close(); }, [disabled, open]);
+  // A click on the caption focuses the dropdown, as a label does for a native select.
+  useEffect(() => {
+    const caption = labelledBy ? document.getElementById(labelledBy) : null;
+    if (!caption) return;
+    const focus = () => button.current?.focus();
+    caption.addEventListener('click', focus);
+    return () => caption.removeEventListener('click', focus);
+  }, [labelledBy]);
+  // Below the button, or above it when there is not enough room below and more above.
+  useLayoutEffect(() => {
+    if (!open || !button.current || !list.current) return;
+    const rect = button.current.getBoundingClientRect();
+    const height = Math.min(list.current.scrollHeight + 2, 18 * 16);
+    const below = innerHeight - rect.bottom - 8;
+    const above = rect.top - 8;
+    const up = below < height && above > below;
+    setPlace({ left: rect.left, minWidth: rect.width, maxWidth: Math.max(rect.width, innerWidth - rect.left - 8),
+      maxHeight: Math.min(18 * 16, Math.max(6 * 16, up ? above : below)), ...(up ? { bottom: innerHeight - rect.top + 4 } : { top: rect.bottom + 4 }) });
+  }, [open]);
+  useLayoutEffect(() => {
+    if (open && place && active >= 0) document.getElementById(optionId(active))?.scrollIntoView({ block: 'nearest' });
+  }, [open, place, active]);
+  // While open: a press elsewhere, a scroll of the page or a resize closes it.
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: Event) => {
+      const target = event.target as Node | null;
+      if (!button.current?.contains(target) && !list.current?.contains(target)) close();
+    };
+    const scrolled = (event: Event) => { if (!list.current?.contains(event.target as Node | null)) close(); };
+    document.addEventListener('pointerdown', outside, true);
+    document.addEventListener('mousedown', outside, true);
+    document.addEventListener('scroll', scrolled, true);
+    window.addEventListener('resize', close);
+    return () => {
+      document.removeEventListener('pointerdown', outside, true);
+      document.removeEventListener('mousedown', outside, true);
+      document.removeEventListener('scroll', scrolled, true);
+      window.removeEventListener('resize', close);
+    };
+  }, [open]);
+  const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    const now = Date.now();
+    const searching = search.current.text !== '' && now - search.current.at < typeaheadMs;
+    const action = dropdownKey(event.key, { open, active, selected, searching, altKey: event.altKey }, options);
+    if (action.kind === 'none' || event.ctrlKey || event.metaKey) return;
+    // Tab chooses and lets the focus move on; every other handled key stays here.
+    if (event.key !== 'Tab') event.preventDefault();
+    if (action.kind === 'open') show(action.active);
+    else if (action.kind === 'move') setActive(action.active);
+    else if (action.kind === 'choose') choose(action.index);
+    else if (action.kind === 'close') { event.stopPropagation(); close(); }
+    else {
+      const text = (searching ? search.current.text : '') + action.char;
+      search.current = { text, at: now };
+      const from = open ? active : selected;
+      const found = typeaheadIndex(options, text, from);
+      if (open) { if (found >= 0) setActive(found); } else show(found >= 0 ? found : selected >= 0 ? selected : edgeIndex(options, 'first'));
+    }
+  };
+  const shown = selected >= 0 ? options[selected].label : '';
+  return (
+    <>
+      <button ref={button} type="button" role="combobox" className={`dropdown${className ? ` ${className}` : ''}`}
+        aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? listId : undefined}
+        aria-activedescendant={open && active >= 0 ? optionId(active) : undefined}
+        aria-label={label} aria-labelledby={labelledBy} disabled={disabled} title={shown || undefined}
+        data-value={selected >= 0 ? String(value) : ''} data-editing={open ? '' : undefined}
+        onClick={() => { if (open) close(); else show(selected >= 0 ? selected : edgeIndex(options, 'first')); }}
+        onKeyDown={onKeyDown} onKeyUp={event => { if (event.key === ' ') event.preventDefault(); }}
+        onBlur={() => { if (open) close(); }}>
+        <span className="dropdown-value">
+          <span className="dropdown-shown">{shown || '\u00a0'}</span>
+          {!fixedWidth && options.map(option => <span key={String(option.value)} className="dropdown-sizer" aria-hidden="true">{option.label}</span>)}
+        </span>
+        <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" /></svg>
+      </button>
+      {open && createPortal(
+        <div ref={list} id={listId} role="listbox" className="dropdown-list" aria-label={label} aria-labelledby={labelledBy}
+          style={place ?? { visibility: 'hidden', top: 0, left: 0 }} data-editing=""
+          // The button keeps the focus while the list is used with the pointer.
+          onMouseDown={event => event.preventDefault()}>
+          {options.map((option, index) => (
+            <div key={String(option.value)} id={optionId(index)} role="option" aria-selected={index === selected}
+              aria-disabled={option.disabled || undefined} data-value={String(option.value)}
+              className={`dropdown-option${index === active ? ' active' : ''}`}
+              onMouseMove={() => { if (!option.disabled && index !== active) setActive(index); }}
+              onClick={() => choose(index)}>{option.label}</div>
+          ))}
+        </div>, document.body)}
+    </>
   );
 }
 
