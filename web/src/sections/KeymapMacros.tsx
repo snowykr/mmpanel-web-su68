@@ -4,7 +4,7 @@ import { J2W68_MACRO_INTERVAL_MAX, J2W68_MACRO_MAX_STEPS, decodeJ2w68KeyRecord }
 import { isJ2w68KeyRecordDefault, isJ2w68KeyRecordMacro, isJ2w68KeyRecordResettable } from '../../../protocol/j2w68_expect';
 import { validateJ2w68MacroSteps } from '../../../protocol/j2w68_transaction';
 import type { J2w68MacroStep } from '../../../protocol/j2w68_frames';
-import { Info, NumberField, SelectField, TabPanel, Tabs, Workbench, keyLabel, valid } from '../ui';
+import { Dropdown, Info, NumberField, SelectField, TabPanel, Tabs, Workbench, dropdownOptions, keyLabel, valid } from '../ui';
 import { activeLayerOf, keyEditsRefused, macLayerReason, programmingKeys, type WriteProps } from './types';
 import { KeymapBoard, keyIndexOf, macroKeyOptions, macroKeys, modeNames } from './keymapShared';
 
@@ -16,7 +16,7 @@ const mouseStepNames: Readonly<Record<number, string>> = { 1: 'Mouse left button
 const stepKeyOptions = [...macroKeyOptions, ...[-1, -2, -3].map(key => [key, mouseStepNames[mouseStepButtons[key]]] as const)];
 // The step rows share one set of option elements: with 300 rows the editor
 // holds about 21,000 options, which must not be rebuilt on every render.
-const stepKeyOptionElements = stepKeyOptions.map(([option, text]) => <option key={option} value={option}>{text}</option>);
+const stepKeyItems = dropdownOptions(stepKeyOptions);
 const indexA = Math.max(0, keyIndexOf(2, 1));
 type StepDraft = { key: number; down: boolean; interval: number };
 type Playback = 'once' | 'repeat' | 'hold' | 'both';
@@ -169,7 +169,7 @@ const StepRow = memo(function StepRow({ index, step, onChange, onRemove }: { ind
   return (
     <div className="step-row">
       <span className="step-index">{n}</span>
-      <select aria-label={`Step ${n} key`} value={step.key} onChange={event => onChange(index, { key: Number(event.currentTarget.value) })}>{stepKeyOptionElements}</select>
+      <Dropdown className="compact" fixedWidth label={`Step ${n} key`} value={step.key} options={stepKeyItems} onChange={key => onChange(index, { key })} />
       <button type="button" className={`step-dir${step.down ? ' down' : ''}`} aria-label={`Step ${n} action: ${step.down ? 'press' : 'release'}`}
         onClick={() => onChange(index, { down: !step.down })}>{step.down ? '↓ Press' : '↑ Release'}</button>
       <label className="step-delay"><input type="number" inputMode="numeric" min={0} max={J2W68_MACRO_INTERVAL_MAX} step={1} aria-label={`Step ${n} delay before (ms)`}

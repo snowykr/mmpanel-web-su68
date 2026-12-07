@@ -34,14 +34,17 @@ export async function verifyLiveKeyEditor(page) {
       onApply: (row, column, patch) => { applied.push([row, column, patch.fixedPress, patch.rtFlag, patch.rtHead]); patches.push(patch); },
     };
     const render = (snapshot, options = {}) => act(() => root.render(React.createElement(KeyTravel, { ...props, snapshot, ...options })));
-    const select = () => [...host.querySelectorAll('label')].find(label => label.firstElementChild?.textContent === 'Matrix key').querySelector('select');
+    // A Studio dropdown: the combobox named by the field's label; its value is data-value.
+    const dropdownOf = (scope, label) => [...scope.querySelectorAll('.field')].find(el => el.firstElementChild?.textContent === label)?.querySelector('[role="combobox"]');
+    const pick = async (combobox, value) => {
+      await act(() => combobox.click());
+      await act(() => document.getElementById(combobox.getAttribute('aria-controls')).querySelector(`[role="option"][data-value="${value}"]`).click());
+    };
+    const select = () => dropdownOf(host, 'Matrix key');
     const field = () => host.querySelector('input[aria-label="Actuation point (mm)"]');
     const slider = () => host.querySelector('input[type="range"][aria-label="Actuation point"]');
-    const capture = () => [select().value, field().value, slider().getAttribute('aria-valuetext'), applied.length];
-    const choose = value => act(() => {
-      select().value = value;
-      select().dispatchEvent(new Event('change', { bubbles: true }));
-    });
+    const capture = () => [select().dataset.value, field().value, slider().getAttribute('aria-valuetext'), applied.length];
+    const choose = value => pick(select(), value);
     const setValue = (input, value) => Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, String(value));
     const type = value => act(() => {
       setValue(field(), value);
@@ -323,11 +326,7 @@ export async function verifyLiveKeyEditor(page) {
       await render(many, { debug: false });
       await act(() => [...host.querySelectorAll('[role="tab"]')].find(el => el.textContent.trim() === 'Several keys').click());
       const several = () => host.querySelector('section[aria-label="Several keys"]');
-      await act(() => {
-        const setting = several().querySelector('select');
-        setting.value = 'rtPress';
-        setting.dispatchEvent(new Event('change', { bubbles: true }));
-      });
+      await pick(dropdownOf(several(), 'Setting'), 'rtPress');
       const newPress = () => several().querySelector('input[aria-label="New RT press (mm)"]');
       const setNew = async value => {
         await act(() => {
@@ -376,11 +375,7 @@ export async function verifyLiveKeyEditor(page) {
       const batchDebugSent = batches.at(-1);
       await render(many, { debug: false });
       // RT head 0 reads Off in this editor too.
-      await act(() => {
-        const setting = several().querySelector('select');
-        setting.value = 'rtHead';
-        setting.dispatchEvent(new Event('change', { bubbles: true }));
-      });
+      await pick(dropdownOf(several(), 'Setting'), 'rtHead');
       const newHead = several().querySelector('input[aria-label="New RT head (mm)"]');
       await act(() => { setValue(newHead, '0'); newHead.dispatchEvent(new Event('input', { bubbles: true })); });
       await act(() => { newHead.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); });

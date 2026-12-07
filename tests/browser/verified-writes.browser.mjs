@@ -79,14 +79,16 @@ async function run(page, url, scenario) {
       // A select is disabled until its page is read; a change made before that is
       // bound to no image and is dropped once the page arrives. Wait for an
       // enabled select, then for the controlled value to hold after the render.
-      const selectOf = label => [...document.querySelectorAll('label')]
-        .find(el => el.firstElementChild?.textContent === label)?.querySelector('select');
+      // A Studio dropdown: open it, then click the option (its list is drawn only while open).
+      const selectOf = label => [...document.querySelectorAll('.field')]
+        .find(el => el.firstElementChild?.textContent === label)?.querySelector('[role="combobox"]');
       const select = async (label, value) => {
         const el = await poll(`enabled ${label}`, () => { const found = selectOf(label); return found && !found.disabled ? found : null; });
-        el.value = String(value);
-        el.dispatchEvent(new Event('change', { bubbles: true }));
+        el.click();
+        (await poll(`${label} option ${value}`, () => document.getElementById(el.getAttribute('aria-controls'))
+          ?.querySelector(`[role="option"][data-value="${value}"]`))).click();
         await new Promise(resolve => setTimeout(resolve, 100));
-        await poll(`${label} = ${value}`, () => selectOf(label)?.value === String(value));
+        await poll(`${label} = ${value}`, () => selectOf(label)?.dataset.value === String(value));
       };
       const nav = async name => (await poll(`section ${name}`, () => [...document.querySelectorAll('nav[aria-label="Sections"] button')]
         .find(el => el.textContent.trim().endsWith(name)))).click();

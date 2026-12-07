@@ -6,7 +6,7 @@ import { su68BatchValueMax, type LiveBatchSummary } from '../useLiveRead';
 import type { BankSnapshot } from '../snapshotProfile';
 import { magneticFieldNames, magneticValueText, rtPairGivesWay, rtPairOther, RT_HEAD_RAW_FLOOR, RT_HEAD_RAW_MAX, RT_TRAVEL_RAW, travelMm, travelRaw, TRAVEL_RAW_MAX, TRAVEL_RAW_PER_MM,
   type RtPairField } from '../travelUnits';
-import { Hint, Info, RefreshButton, TabPanel, Tabs, Workbench } from '../ui';
+import { Dropdown, Hint, Info, RefreshButton, TabPanel, Tabs, Workbench, type DropdownOption } from '../ui';
 
 // Key travel (AP/RT): the magnetic records of one bank (M1, M2 or M3).
 
@@ -289,6 +289,7 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit, onPreview,
 function SingleKey({ status, debug, snapshot, restorePosition, onApply, onRestore, canRestore, onResetMagnetic, selected, setSelected }:
   KeyTravelProps & { selected: string; setSelected: (position: string) => void }) {
   // The value just committed, shown while its write runs so the control does not jump back.
+  const matrixKeyId = useId();
   const [sent, setSent] = useState<{ snapshot: Snapshot | null; position: string; values: Partial<KeyPatch> } | null>(null);
   const reading = status === 'reading';
   const record = snapshot?.records.find(entry => positionId(entry) === selected);
@@ -343,13 +344,9 @@ function SingleKey({ status, debug, snapshot, restorePosition, onApply, onRestor
             <span>Rapid trigger</span><span className="switch-state">{rtOn ? 'On' : 'Off'}</span><span className="switch-track" aria-hidden="true" />
           </button>
           {debug && <span className="travel-raw">{record ? `raw ${value('rtFlag')}` : ''}</span>}
-          {debug && <label className="field inline"><span>Matrix key</span>
-            <select value={selected} disabled={editDisabled} onChange={event => setSelected(event.currentTarget.value)}>
-              {su68Matrix.map(position => (
-                <option key={positionId(position)} value={positionId(position)}>{position.label} (row {position.row}, column {position.column})</option>
-              ))}
-            </select>
-          </label>}
+          {debug && <div className="field inline"><span id={`${matrixKeyId}-label`}>Matrix key</span>
+            <Dropdown labelledBy={`${matrixKeyId}-label`} value={selected} disabled={editDisabled} options={matrixKeyOptions} onChange={setSelected} />
+          </div>}
           <div className="card-actions">
             <button className="quiet" type="button" disabled={reading || !canRestore} onClick={onRestore}
               title={restorePosition ? `Writes ${su68Labels[restorePosition.row]?.[restorePosition.column] ?? 'the last edited key'}${debug ? ` (row ${restorePosition.row}, column ${restorePosition.column})` : ''}` : undefined}>Restore previous</button>
@@ -390,6 +387,10 @@ const batchFields = {
   rtPress: 'RT press',
   rtRelease: 'RT release',
 } satisfies Record<Su68BatchChange['field'], string>;
+const batchFieldOptions = Object.entries(batchFields).map(([value, label]) => ({ value, label })) as DropdownOption<Su68BatchChange['field']>[];
+const matrixKeyOptions: DropdownOption<string>[] = su68Matrix.map(position => ({
+  value: positionId(position), label: `${position.label} (row ${position.row}, column ${position.column})`,
+}));
 
 const batchFieldLabel = (field: Su68BatchChange['field']) => magneticFieldNames[field];
 const batchValueText = magneticValueText;
@@ -432,6 +433,7 @@ function BatchReadback({ failure, readback }: LiveBatchSummary) {
 function MultiKey({ status, debug, snapshot, batch, onApplyMagneticBatch }: Pick<KeyTravelProps, 'status' | 'debug' | 'snapshot' | 'batch' | 'onApplyMagneticBatch'>) {
   const [selection, setSelection] = useState<ReadonlySet<string>>(() => new Set());
   const [field, setField] = useState<Su68BatchChange['field']>('fixedPress');
+  const settingId = useId();
   // The value to write, raw; it starts at the firmware default of the chosen setting.
   const [chosen, setValue] = useState<number>(magResetDefault.fixedPress);
   // A value being dragged, typed or stepped and not yet committed: Apply uses it, as shown.
@@ -495,16 +497,13 @@ function MultiKey({ status, debug, snapshot, batch, onApplyMagneticBatch }: Pick
       <section className="card inspector" aria-label="Several keys">
         <div className="card-body">
           <div className="batch-line">
-            <label className="field"><span>Setting</span>
-              <select value={field} disabled={busy} onChange={event => {
-                const next = event.currentTarget.value as Su68BatchChange['field'];
+            <div className="field"><span id={`${settingId}-label`}>Setting</span>
+              <Dropdown labelledBy={`${settingId}-label`} value={field} disabled={busy} options={batchFieldOptions} onChange={next => {
                 setField(next);
                 setEditing(null);
                 setValue(magResetDefault[next]);
-              }}>
-                {Object.entries(batchFields).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
-              </select>
-            </label>
+              }} />
+            </div>
             {field === 'rtFlag'
               ? <div className="toggle-row">
                 <button className="switch-row" type="button" role="switch" aria-checked={value === 1} aria-label="Rapid trigger for the selected keys" disabled={busy}
