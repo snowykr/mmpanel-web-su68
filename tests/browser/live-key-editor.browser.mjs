@@ -157,6 +157,60 @@ export async function verifyLiveKeyEditor(page) {
       await release();
       await act(() => { slider().dispatchEvent(new KeyboardEvent('keyup', { key: 'Shift', bubbles: true })); });
       const beyondDrag = [applied.length - beforeBeyond, applied.at(-2)?.[2], applied.at(-1)?.[2]];
+      // The slider runs top to bottom, deeper further down, and Studio steps it itself: ArrowDown
+      // goes one slider step deeper, End to the slider's end, each written on the key's release.
+      await render(matrix(180), { debug: false });
+      const keyOnSlider = async key => {
+        await act(() => { slider().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })); });
+        await act(() => { slider().dispatchEvent(new KeyboardEvent('keyup', { key, bubbles: true })); });
+        return applied.at(-1)?.[2];
+      };
+      const beforeSliderKeys = applied.length;
+      const sliderSteps = [await keyOnSlider('ArrowDown'), await keyOnSlider('End'), await keyOnSlider('Home'), applied.length - beforeSliderKeys];
+      // The buttons beside the slider step by 0.005 mm; quick presses are written once, after a pause.
+      const pause = () => act(() => new Promise(resolve => setTimeout(resolve, 900)));
+      const stepButton = (label, which) => host.querySelector(`button[aria-label="${label}: ${which}"]`);
+      const headField = () => host.querySelector('input[type="number"][aria-label="RT head (mm)"]');
+      const beforePresses = applied.length;
+      for (let i = 0; i < 5; i++) await act(() => stepButton('Actuation point', 'more').click());
+      const pressing = [field().value, applied.length - beforePresses];
+      await pause();
+      const pressed = [applied.length - beforePresses, applied.at(-1)?.[2]];
+      // RT head: "more" from Off goes to 0.050 (the floor) and turns rapid trigger on with it.
+      await render({ ...matrix(180), records: matrix(180).records.map((record, i) => i === 0 ? { ...record, rtHead: 0 } : record) }, { debug: false });
+      await act(() => stepButton('RT head', 'more').click());
+      const headFromOff = headField().value;
+      await pause();
+      const headPressed = applied.at(-1)?.slice(3);
+      // A stored value outside the range: neither button moves it, and nothing is written.
+      await render(matrix(1200), { debug: false });
+      const beforeOutside = applied.length;
+      await act(() => stepButton('Actuation point', 'less').click());
+      await act(() => stepButton('Actuation point', 'more').click());
+      await pause();
+      const outsidePresses = [field().value, applied.length - beforeOutside];
+      // A press waiting for its pause is never written to another key: selecting SPACE inside the
+      // pause drops it (in a browser, focus leaving the column writes it to its own key first).
+      await render(matrix(180), { debug: false });
+      const beforeSwitch = applied.length;
+      await act(() => stepButton('Actuation point', 'more').click());
+      await byGrid();
+      await pause();
+      const switchedInPause = [applied.length - beforeSwitch, field().value];
+      // Leaving the column writes a pending press at once, to its own key.
+      await act(() => host.querySelector('button[aria-label^="A, row 2, column 1"]').click());
+      const beforeLeave = applied.length;
+      await act(() => stepButton('Actuation point', 'more').click());
+      await act(() => { stepButton('Actuation point', 'more').dispatchEvent(new FocusEvent('focusout', { bubbles: true })); });
+      const leftColumn = [applied.length - beforeLeave, applied.at(-1)?.slice(0, 3)];
+      // The same for another bank shown inside the pause (M2's snapshot under the M2 tab).
+      await render(matrix(180), { debug: false });
+      const beforeBank = applied.length;
+      await act(() => stepButton('Actuation point', 'more').click());
+      await render({ ...matrix(180), bank: 2 }, { bank: 2, debug: false });
+      await pause();
+      const bankInPause = [applied.length - beforeBank, field().value];
+      await render(matrix(180), { bank: 1, debug: false });
       const before = applied.length;
       for (const text of ['180', '5', '2.005', '2.001', '0.049', '0.01']) { await type(text); await leave(); }
       const refusedOutside = applied.length - before;
@@ -295,6 +349,15 @@ export async function verifyLiveKeyEditor(page) {
       const batchAllowed = [applyButton().disabled, several().querySelector('p.status') === null];
       await act(() => applyButton().click());
       const batchSent = batches.at(-1);
+      // Apply inside the pause of a less/more press sends the value shown, not the one before it.
+      // (3.150 is the most A's RT head allows, so the press goes down.)
+      await act(() => host.querySelector('section[aria-label="Several keys"] button[aria-label="New RT press: less"]').click());
+      const pressedBatchText = applyButton().textContent.trim();
+      await act(() => applyButton().click());
+      const batchPressed = batches.at(-1).slice(0, 3);
+      // Back to 3.150 for what follows (leaving the field writes the value it shows).
+      await act(() => host.querySelector('section[aria-label="Several keys"] button[aria-label="New RT press: more"]').click());
+      await act(() => { newPress().dispatchEvent(new FocusEvent('focusout', { bubbles: true })); });
       // An RT value also turns rapid trigger on: A, already at the value with rapid trigger off,
       // still counts as a change. In debug mode the batch is the one raw field, and A is skipped.
       const willChange = () => several().querySelector('.button-row .hint')?.textContent ?? '';
@@ -333,8 +396,8 @@ export async function verifyLiveKeyEditor(page) {
       const reconciliation = [...readbackRows()].map(row => [...row.cells].slice(1).map(cell => cell.textContent));
       const collateral = host.textContent.includes('2 changed byte(s) outside the selected records.');
       return { initial, typing, escaped, committed, refusedTexts, writing, written, dragging, released, grid, offGrid, lastApplied, boardValue,
-        droppedOnDisable, debugBeyond, storedBeyond, headInGap, beyondStep, beyondDrag, refusedOutside, insideRange, ranges, pressPreview, rtAuto, pressToTop, releaseToTop, headFits, headLow, headSteps, headOff,
-        headPreview, headSmall, headToTop, debugPair, storedOver, highPreview, highWritten, batchMany, batchRefused, batchAllowed, batchSent, batchFlagOnly, batchFlagSent, batchFlagOver, batchDebug, batchDebugSent, batchHeadOff, applied: applied.slice(0, 4), unresolved, reconciliation, collateral, width: innerWidth, height: innerHeight };
+        droppedOnDisable, debugBeyond, storedBeyond, headInGap, beyondStep, beyondDrag, sliderSteps, pressing, pressed, headFromOff, headPressed, outsidePresses, switchedInPause, leftColumn, bankInPause, refusedOutside, insideRange, ranges, pressPreview, rtAuto, pressToTop, releaseToTop, headFits, headLow, headSteps, headOff,
+        headPreview, headSmall, headToTop, debugPair, storedOver, highPreview, highWritten, batchMany, batchRefused, batchAllowed, batchSent, pressedBatchText, batchPressed, batchFlagOnly, batchFlagSent, batchFlagOver, batchDebug, batchDebugSent, batchHeadOff, applied: applied.slice(0, 4), unresolved, reconciliation, collateral, width: innerWidth, height: innerHeight };
     } finally {
       await act(() => root.unmount());
       globalThis.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;
@@ -351,6 +414,8 @@ export async function verifyLiveKeyEditor(page) {
     droppedOnDisable: ['0.925', 4], debugBeyond: [2, 1, 1000, 0, 50],
     beyondStep: ['6.000', '6.000', 'text', '6.000', 0, [[true, '6.000 mm'], [true, '6.000 mm'], [true, '6.000 mm'], [true, '6.000 mm']]],
     beyondDrag: [2, 380, 360],
+    sliderSteps: [190, 400, 10, 3], pressing: ['0.925', 0], pressed: [1, 185], headFromOff: '0.050', headPressed: [1, 10],
+    outsidePresses: ['6.000', 0], switchedInPause: [0, '1.200'], leftColumn: [1, [2, 1, 181]], bankInPause: [0, '0.900'],
     storedBeyond: ['6.000', 'text', '400'], headInGap: ['text', 'text'], refusedOutside: 0, insideRange: [2, 1, 400, 0, 50],
     // Off, still off for the stored value, previewed on, written on (press, release); actuation 1.000 keeps off; debug keeps off.
     rtAuto: ['false', 'false', 'true', 1, 1, 200, 0, 0],
@@ -363,6 +428,7 @@ export async function verifyLiveKeyEditor(page) {
     batchRefused: [true, 'Not sent: over 3.400 mm with the RT head of A.', 0],
     batchMany: 'Not sent: over 3.400 mm with the RT head of A, S, D and 1 more.',
     batchAllowed: [false, true], batchSent: [1, 'rtPress', 630, true],
+    pressedBatchText: 'Apply RT press 3.145 mm to 1 selected', batchPressed: [1, 'rtPress', 629],
     batchFlagOnly: [false, '1 selected · 1 will change'], batchFlagSent: [1, 'rtPress', 630, true],
     batchFlagOver: [true, 'Not sent: over 3.400 mm with the RT head of A.'],
     batchDebug: [true, '1 selected · 0 will change'], batchDebugSent: [1, 'rtPress', 630, false], batchHeadOff: ['Off', 'Apply RT head off to 1 selected'],

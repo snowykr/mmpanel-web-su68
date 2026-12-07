@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
 import { su68Labels, su68Matrix } from '../su68Matrix';
 import { Su68Board } from '../Su68Board';
 import { su68BatchPatch, type Su68BatchChange } from '../liveReadSession';
@@ -32,6 +32,8 @@ type KeyPatch = Record<MagneticField, number>;
 // typing the raw 180 (180 mm) is refused; debug mode takes any value of the 16-bit field. A
 // stored value beyond a range is shown exactly while the slider rests at its end.
 const sliderStep = 10;
+// A pause after the last press of a step button, after which the value is written.
+const nudgeCommitMs = 700;
 const sliders: Record<TravelKey, { min: number; max: number; floor?: number }> = {
   fixedPress: { min: 10, max: 400 },
   fixedRelease: { min: 0, max: 400 },
@@ -174,40 +176,92 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit, onPreview,
   latestPreview.current = onPreview;
   useEffect(() => { latestPreview.current?.(previewing); }, [previewing]);
   const endDrag = () => { if (drag !== null) { commit(drag); setDrag(null); } };
-  // A drag ends with the native change event (wherever the pointer is released); arrow keys end
-  // with the key release, so holding one moves several steps and commits once.
+  const endText = () => { if (text !== null) { commit(typed); setText(null); } };
+  // A drag ends with the native change event (wherever the pointer is released); a key ends with
+  // its release, so holding one moves several steps and commits once.
   const range = useRef<HTMLInputElement>(null);
-  const keyboard = useRef(false);
-  // A key that moves the slider is held (not a modifier, which a drag may come with).
+  // A key that moves the slider is held. Studio steps the slider itself (below), so a native
+  // change while one is held is not taken.
   const stepping = useRef(false);
   const latestEnd = useRef(endDrag);
   latestEnd.current = endDrag;
   useEffect(() => {
     const element = range.current;
     if (!element) return;
-    const onChange = () => { if (!keyboard.current) latestEnd.current(); };
+    const onChange = () => { if (!stepping.current) latestEnd.current(); };
     element.addEventListener('change', onChange);
     return () => element.removeEventListener('change', onChange);
   }, []);
+  // One step of `size` raw towards `direction` (+1 deeper, -1 shallower) within `bounds`, crossing
+  // the gap between zero and the floor. Null when the step does not move in its own direction
+  // (at the end of the range).
+  const stepFrom = (from: number, direction: 1 | -1, size: number, bounds: { min: number; max: number }) => {
+    const next = from + direction * size;
+    const stepped = Math.min(bounds.max, Math.max(bounds.min, next > 0 && next < floor ? (direction > 0 ? floor : 0) : next));
+    return (direction > 0 ? stepped > from : stepped < from) ? stepped : null;
+  };
+  // The number field's arrow keys and the buttons beside the slider step by 0.005 mm. A stored
+  // value outside the range is left alone: a step towards the range would be clamped to its end,
+  // a far larger change than one step.
+  const nudge = (direction: 1 | -1) => {
+    const from = typed ?? raw;
+    if (from === undefined || (typed === null && outside)) return false;
+    const stepped = stepFrom(from, direction, 1, limit);
+    if (stepped === null) return false;
+    setText(travelMm(stepped));
+    return true;
+  };
+  // Button presses are collected like typing and written once they pause, so quick presses make
+  // one write (a write disables the field, which would drop the next press).
+  const [pressed, setPressed] = useState(0);
+  const latestEndText = useRef(endText);
+  latestEndText.current = endText;
+  useEffect(() => {
+    if (!pressed) return;
+    const timer = setTimeout(() => latestEndText.current(), nudgeCommitMs);
+    return () => clearTimeout(timer);
+  }, [pressed]);
+  const press = (direction: 1 | -1) => { if (nudge(direction)) setPressed(count => count + 1); };
+  const sliderValue = Math.min(slider.max, Math.max(slider.min, shown ?? slider.min));
   return (
-    <div className="travel-row" data-editing={text !== null || drag !== null ? '' : undefined}>
+    <div className="travel-col" data-editing={text !== null || drag !== null ? '' : undefined}
+      // A typed or pressed value is written when focus leaves the column (or after the buttons' pause).
+      onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) endText(); }}>
       <span className="travel-label">{label}</span>
-      <input ref={range} type="range" aria-label={label} min={slider.min} max={slider.max} step={sliderStep} disabled={disabled}
-        value={Math.min(slider.max, Math.max(slider.min, shown ?? slider.min))}
-        aria-valuetext={shown === undefined ? undefined : shown === 0 && zeroLabel ? zeroLabel : `${travelMm(shown)} mm`}
-        onChange={event => {
-          // The slider shows a stored value outside the range at its end. A key there would step
-          // from that end and write a value never chosen; only a drag (or typing) replaces it.
-          if (stepping.current && beyondSlider && drag === null) return;
-          setDrag(event.currentTarget.valueAsNumber);
-        }}
-        onBlur={() => { keyboard.current = false; stepping.current = false; endDrag(); }}
-        onKeyDown={event => {
-          keyboard.current = true;
-          stepping.current = sliderKeys.includes(event.key);
-          if (beyondSlider && drag === null && sliderKeys.includes(event.key)) event.preventDefault();
-        }}
-        onKeyUp={() => { keyboard.current = false; stepping.current = false; endDrag(); }} />
+      <div className="travel-body">
+        <input ref={range} type="range" className="travel-slider" aria-label={label} aria-orientation="vertical"
+          min={slider.min} max={slider.max} step={sliderStep} disabled={disabled} value={sliderValue}
+          style={{ '--fill': `${((sliderValue - slider.min) / (slider.max - slider.min)) * 100}%` } as CSSProperties}
+          aria-valuetext={shown === undefined ? undefined : shown === 0 && zeroLabel ? zeroLabel : `${travelMm(shown)} mm`}
+          onChange={event => { if (!stepping.current) setDrag(event.currentTarget.valueAsNumber); }}
+          onBlur={() => { stepping.current = false; endDrag(); }}
+          onKeyDown={event => {
+            if (!sliderKeys.includes(event.key)) return;
+            // The slider runs top to bottom, deeper further down, so Studio steps it itself: the
+            // browser's own keys would move a vertical slider the other way.
+            event.preventDefault();
+            stepping.current = true;
+            // The slider shows a stored value outside its range at its end; a key there would step
+            // from that end and write a value never chosen. Only a drag or typing replaces it.
+            if (raw === undefined || (beyondSlider && drag === null)) return;
+            const from = drag ?? sliderValue;
+            const key = event.key;
+            const next = key === 'Home' ? (from > slider.min ? slider.min : null)
+              : key === 'End' ? (from < slider.max ? slider.max : null)
+              : stepFrom(from, key === 'ArrowDown' || key === 'ArrowRight' || key === 'PageDown' ? 1 : -1,
+                key.startsWith('Page') ? sliderStep * 5 : sliderStep, slider);
+            if (next !== null) setDrag(next);
+          }}
+          onKeyUp={() => { stepping.current = false; endDrag(); }} />
+        <span className="travel-steps">
+          <button type="button" className="travel-step" aria-label={`${label}: less`} disabled={disabled} onClick={() => press(-1)}>
+            <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 7.5 6 4l3.5 3.5" /></svg>
+          </button>
+          <button type="button" className="travel-step" aria-label={`${label}: more`} disabled={disabled} onClick={() => press(1)}>
+            <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" /></svg>
+          </button>
+        </span>
+      </div>
       <span className="travel-number">
         <input type={outside ? 'text' : 'number'} inputMode="decimal" aria-label={`${label} (mm)`}
           min={outside ? undefined : limit.min / TRAVEL_RAW_PER_MM} max={outside ? undefined : limit.max / TRAVEL_RAW_PER_MM} step={outside ? undefined : 1 / TRAVEL_RAW_PER_MM}
@@ -215,27 +269,17 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit, onPreview,
           title={`${travelMm(limit.min)}–${travelMm(limit.max)} mm`}
           value={text ?? (shown === undefined ? '' : travelMm(shown))}
           onChange={event => setText(event.currentTarget.value)}
-          onBlur={() => { if (text !== null) { commit(typed); setText(null); } }}
           onKeyDown={event => {
-            if (event.key === 'Enter') { if (text !== null) { commit(typed); setText(null); } }
+            if (event.key === 'Enter') endText();
             else if (event.key === 'Escape') setText(null);
             else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
-              // The arrow keys step by 0.005 mm here, not in the browser, so that a step crosses
-              // the gap between zero and the floor in either direction. (The field's own spin
-              // buttons step through the gap; a value inside it is refused like a typed one.)
+              // Stepped here, not by the browser, so that a step crosses the gap between zero and
+              // the floor in either direction.
               event.preventDefault();
-              const from = typed ?? raw;
-              // A stored value outside the range is left alone by either key: a step towards the
-              // range would be clamped to its end, a far larger change than one step.
-              if (from === undefined || (typed === null && outside)) return;
-              const up = event.key === 'ArrowUp';
-              const next = from + (up ? 1 : -1);
-              const stepped = Math.min(limit.max, Math.max(limit.min, next > 0 && next < floor ? (up ? floor : 0) : next));
-              // Only a step in the key's own direction: at the end of the range the key does nothing.
-              if (up ? stepped > from : stepped < from) setText(travelMm(stepped));
+              nudge(event.key === 'ArrowUp' ? 1 : -1);
             }
           }} />
-        {zeroLabel && shown === 0 && text === null ? <span className="travel-zero">{zeroLabel}</span> : <span aria-hidden="true">mm</span>}
+        {zeroLabel && shown === 0 && text === null ? <span className="travel-zero">{zeroLabel}</span> : <span className="travel-unit" aria-hidden="true">mm</span>}
       </span>
       {debug && <span className="travel-raw">{shown === undefined ? '' : `raw ${shown}`}</span>}
     </div>
@@ -261,14 +305,17 @@ function SingleKey({ status, debug, snapshot, restorePosition, onApply, onRestor
   // when together they would exceed 3.400 mm; seen on the stock screen), and changing an RT value
   // turns rapid trigger on (stock's RT view forces the flag in the copy it saves; read from its
   // code, a stock save was not captured). Debug mode writes exactly what is entered.
-  const [preview, setPreview] = useState<{ key: RtField; raw: number } | null>(null);
+  // The value being dragged or typed in an RT field of this key and bank (`at`).
+  const [preview, setPreview] = useState<{ key: RtField; raw: number; at: string } | null>(null);
+  const at = `${selected}:${snapshot?.bank ?? ''}`;
   const changeOf = (key: MagneticField, raw: number): Partial<KeyPatch> => {
     if (debug || !record || !isRtField(key)) return { [key]: raw };
     const other = isRtPair(key) ? rtPairGivesWay(key, raw, record[rtPairOther(key)]) : null;
     return { [key]: raw, ...(isRtPair(key) && other !== null ? { [rtPairOther(key)]: other } : {}), ...(record.rtFlag === 0 ? { rtFlag: 1 } : {}) };
   };
-  const previewed = preview && record && !reading && preview.raw !== record[preview.key] ? changeOf(preview.key, preview.raw) : {};
-  const value = (key: MagneticField) => pending[key] ?? (preview?.key === key ? undefined : previewed[key]) ?? record?.[key];
+  const shownPreview = preview?.at === at ? preview : null;
+  const previewed = shownPreview && record && !reading && shownPreview.raw !== record[shownPreview.key] ? changeOf(shownPreview.key, shownPreview.raw) : {};
+  const value = (key: MagneticField) => pending[key] ?? (shownPreview?.key === key ? undefined : previewed[key]) ?? record?.[key];
   // Every change is one verified write of the whole record with that field changed (and, for an
   // RT value, the rapid trigger flag when it was off and the other of head and press when it has
   // to give way).
@@ -279,9 +326,11 @@ function SingleKey({ status, debug, snapshot, restorePosition, onApply, onRestor
     setSent({ snapshot, position: selected, values });
     onApply(recordRow, recordColumn, { ...fields, ...values });
   };
-  const field = (key: TravelKey) => <TravelField key={key} label={labelOf(key)} raw={value(key)} slider={sliders[key]}
+  // Keyed by the key and bank too: an edit in progress (a press of the less/more buttons waiting
+  // for its pause) is dropped when another key or bank is shown, never written to it.
+  const field = (key: TravelKey) => <TravelField key={`${key}:${at}`} label={labelOf(key)} raw={value(key)} slider={sliders[key]}
     disabled={fieldsDisabled} debug={debug} onCommit={raw => commit(key, raw)} zeroLabel={key === 'rtHead' ? 'Off' : undefined}
-    onPreview={isRtField(key) ? raw => setPreview(current => raw === null ? (current?.key === key ? null : current) : { key, raw }) : undefined} />;
+    onPreview={isRtField(key) ? raw => setPreview(current => raw === null ? (current?.key === key ? null : current) : { key, raw, at }) : undefined} />;
   const rtOn = value('rtFlag') === 1;
 
   return (
@@ -289,6 +338,11 @@ function SingleKey({ status, debug, snapshot, restorePosition, onApply, onRestor
       <section className="card inspector" aria-label="Key editor">
         <div className="card-head">
           <h3>{keyName}{snapshot ? ` · M${snapshot.bank}` : ''}</h3>
+          <button className="switch-row" type="button" role="switch" aria-checked={rtOn} aria-label="Rapid trigger" disabled={fieldsDisabled}
+            onClick={() => commit('rtFlag', rtOn ? 0 : 1)}>
+            <span>Rapid trigger</span><span className="switch-state">{rtOn ? 'On' : 'Off'}</span><span className="switch-track" aria-hidden="true" />
+          </button>
+          {debug && <span className="travel-raw">{record ? `raw ${value('rtFlag')}` : ''}</span>}
           {debug && <label className="field inline"><span>Matrix key</span>
             <select value={selected} disabled={editDisabled} onChange={event => setSelected(event.currentTarget.value)}>
               {su68Matrix.map(position => (
@@ -309,23 +363,17 @@ function SingleKey({ status, debug, snapshot, restorePosition, onApply, onRestor
         <div className="card-body">
           {snapshot && !record && <p className="status" role="status">The selected matrix record is not in this snapshot.</p>}
           {unsupportedFlag && <p className="status" role="status">Editing is disabled: this key's rapid trigger flag is neither on nor off.</p>}
-          <div className="inspector-split">
-            <div className="inspector-group" role="group" aria-label="Actuation">
+          <div className="travel-split">
+            <div className="travel-cols" role="group" aria-label="Actuation">
               {field('fixedPress')}
               {field('fixedRelease')}
               {field('fixedDead')}
             </div>
-            <div className="inspector-group" role="group" aria-label="Rapid trigger settings">
-              <div className="toggle-row">
-                <button className="switch-row" type="button" role="switch" aria-checked={rtOn} aria-label="Rapid trigger" disabled={fieldsDisabled}
-                  onClick={() => commit('rtFlag', rtOn ? 0 : 1)}>
-                  <span>Rapid trigger</span><span className="switch-state">{rtOn ? 'On' : 'Off'}</span><span className="switch-track" aria-hidden="true" />
-                </button>
-                {debug && <span className="travel-raw">{record ? `raw ${value('rtFlag')}` : ''}</span>}
-              </div>
+            {/* Stock order: head, press (down), release (up). */}
+            <div className="travel-cols" role="group" aria-label="Rapid trigger settings">
+              {field('rtHead')}
               {field('rtPress')}
               {field('rtRelease')}
-              {field('rtHead')}
             </div>
           </div>
           {onResetMagnetic && record && !isResetDefault && !(reserved !== undefined && reserved !== 0) && (debug ? <Hint>Reset sets RT on, head 50, press 30, release 30, actuation 180, release 30, deadzone 0 (raw).</Hint> : null)}
@@ -385,7 +433,10 @@ function MultiKey({ status, debug, snapshot, batch, onApplyMagneticBatch }: Pick
   const [selection, setSelection] = useState<ReadonlySet<string>>(() => new Set());
   const [field, setField] = useState<Su68BatchChange['field']>('fixedPress');
   // The value to write, raw; it starts at the firmware default of the chosen setting.
-  const [value, setValue] = useState<number>(magResetDefault.fixedPress);
+  const [chosen, setValue] = useState<number>(magResetDefault.fixedPress);
+  // A value being dragged, typed or stepped and not yet committed: Apply uses it, as shown.
+  const [editing, setEditing] = useState<number | null>(null);
+  const value = editing ?? chosen;
   const busy = status === 'reading';
   const hasBank = snapshot !== null;
   const records = snapshot?.records ?? [];
@@ -448,6 +499,7 @@ function MultiKey({ status, debug, snapshot, batch, onApplyMagneticBatch }: Pick
               <select value={field} disabled={busy} onChange={event => {
                 const next = event.currentTarget.value as Su68BatchChange['field'];
                 setField(next);
+                setEditing(null);
                 setValue(magResetDefault[next]);
               }}>
                 {Object.entries(batchFields).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
@@ -460,7 +512,8 @@ function MultiKey({ status, debug, snapshot, batch, onApplyMagneticBatch }: Pick
                   <span>Rapid trigger</span><span className="switch-state">{value === 1 ? 'On' : 'Off'}</span><span className="switch-track" aria-hidden="true" />
                 </button>
               </div>
-              : <TravelField label={`New ${fieldLabel}`} raw={value} slider={sliders[field]} disabled={busy} debug={debug} onCommit={setValue}
+              : <TravelField key={field} label={`New ${fieldLabel}`} raw={chosen} slider={sliders[field]} disabled={busy} debug={debug} onCommit={setValue}
+                onPreview={setEditing}
                 zeroLabel={field === 'rtHead' ? 'Off' : undefined} />}
           </div>
           <div className="button-row">
