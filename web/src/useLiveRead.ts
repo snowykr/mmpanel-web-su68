@@ -185,6 +185,8 @@ export function useLiveRead() {
   }
   useEffect(() => {
     mounted.current = true;
+    // Reloaded with the hold: say why nothing is read by itself.
+    if (autoHeld.current) setWriteNote({ tone: 'alert', text: calibrationInterruptedNote });
     return () => {
       mounted.current = false;
       traceBuffer.current?.clear();

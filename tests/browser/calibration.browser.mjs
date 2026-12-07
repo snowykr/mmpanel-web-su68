@@ -261,6 +261,7 @@ async function run(page, url, scenario) {
         window.dispatchEvent(new Event('focus'));
         await sleep(800);
         const onReload = fake.log.requests.length;
+        const reloadNote = [...document.querySelectorAll('[role="alert"]')].some(el => el.textContent.includes('Calibration may still be running on the keyboard'));
         const send = fake.device.sendReport;
         let failOnce = true;
         fake.device.sendReport = async (...args) => { if (failOnce) { failOnce = false; throw Error('simulated send failure'); } return send.apply(fake.device, args); };
@@ -279,7 +280,7 @@ async function run(page, url, scenario) {
         reads = fullReads();
         window.dispatchEvent(new Event('focus'));
         await poll('the automatic read after the hold', () => fullReads() === reads + 1);
-        return { onReload, afterFailedRead, heldAfterFailure, afterSuccess: fullReads() - reads, held: localStorage.getItem('su68.calibrationHold') };
+        return { onReload, reloadNote, afterFailedRead, heldAfterFailure, afterSuccess: fullReads() - reads, held: localStorage.getItem('su68.calibrationHold') };
       });
     }
 
@@ -309,7 +310,7 @@ async function run(page, url, scenario) {
       assert.equal(result.readAfterEnd, 0, 'nothing is read while the keyboard may still be calibrating');
       assert.equal(result.otherDevice, 0, 'another HID device or another SU68 leaving does not end the hold');
       assert.equal(result.held, '1', 'the hold is kept for a reload');
-      assert.deepEqual(result.hold, { onReload: 0, afterFailedRead: 0, heldAfterFailure: '1', afterSuccess: 1, held: null },
+      assert.deepEqual(result.hold, { onReload: 0, reloadNote: true, afterFailedRead: 0, heldAfterFailure: '1', afterSuccess: 1, held: null },
         'after a reload nothing is read by itself; a failed explicit read keeps the hold, a successful one ends it');
       assert.equal(result.readOffered, true, 'Read keyboard is offered outside debug mode while part of the keyboard is not shown');
       assert.equal(result.versionReads, 2, 'the read on open and the start\'s firmware gate only');
