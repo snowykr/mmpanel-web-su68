@@ -35,7 +35,7 @@ export async function verifyLiveKeyEditor(page) {
     };
     const render = (snapshot, options = {}) => act(() => root.render(React.createElement(KeyTravel, { ...props, snapshot, ...options })));
     const select = () => [...host.querySelectorAll('label')].find(label => label.firstElementChild?.textContent === 'Matrix key').querySelector('select');
-    const field = () => host.querySelector('input[type="number"][aria-label="Actuation point (mm)"]');
+    const field = () => host.querySelector('input[aria-label="Actuation point (mm)"]');
     const slider = () => host.querySelector('input[type="range"][aria-label="Actuation point"]');
     const capture = () => [select().value, field().value, slider().getAttribute('aria-valuetext'), applied.length];
     const choose = value => act(() => {
@@ -113,7 +113,11 @@ export async function verifyLiveKeyEditor(page) {
       await leave();
       const debugBeyond = applied.at(-1);
       await render(matrix(1200), { debug: false });
-      const storedBeyond = [field().value, field().max, slider().value];
+      const storedBeyond = [field().value, field().type, slider().value];
+      // A stored RT head between Off and the floor (raw 9, 0.045 mm) is outside too: a text field.
+      await render({ ...matrix(1200), records: matrix(1200).records.map((record, i) => i === 0 ? { ...record, rtHead: 9 } : record) }, { debug: false });
+      const headInGap = [host.querySelector('input[aria-label="RT head (mm)"]').type, host.querySelector('input[aria-label="Actuation point (mm)"]').type];
+      await render(matrix(1200), { debug: false });
       // An arrow key never pulls a stored value beyond the range into it: on 6.000 mm (above the
       // field's 2.000) neither ArrowUp nor ArrowDown does anything, and leaving the field writes nothing.
       const beforeBeyond = applied.length;
@@ -123,11 +127,8 @@ export async function verifyLiveKeyEditor(page) {
         beyondAfter.push(field().value);
         await leave();
       }
-      // Nor does the field's own step (spin buttons, wheel): with no max on the field it moves one
-      // step from the stored value, which is refused like a typed one.
-      await act(() => { field().stepDown(); field().dispatchEvent(new Event('input', { bubbles: true })); });
-      beyondAfter.push(field().value);
-      await leave();
+      // Nor can the browser's own step (spin buttons, wheel): the field is a text field for it.
+      beyondAfter.push(field().type);
       // The slider shows it at its end (2.000): its keys do nothing either. The key's default is
       // prevented, and a step the browser made anyway (here simulated) is not taken or written.
       const sliderKeys = [];
@@ -164,7 +165,7 @@ export async function verifyLiveKeyEditor(page) {
       const insideRange = applied.at(-1);
       // RT head and RT press share the 3.400 mm of travel, as in the stock RT view: a value that
       // would exceed it pulls the other one back, shown while typing and written in the same record.
-      const rt = label => host.querySelector(`input[type="number"][aria-label="${label} (mm)"]`);
+      const rt = label => host.querySelector(`input[aria-label="${label} (mm)"]`);
       const typeIn = (label, value) => act(() => { setValue(rt(label), value); rt(label).dispatchEvent(new Event('input', { bubbles: true })); });
       const leaveOf = label => act(() => { rt(label).dispatchEvent(new FocusEvent('focusout', { bubbles: true })); });
       const pairOf = patch => [patch.rtHead, patch.rtPress, patch.rtRelease];
@@ -189,7 +190,7 @@ export async function verifyLiveKeyEditor(page) {
       const releaseToTop = pairOf(patches.at(-1));
       rtAuto.push(patches.at(-1).rtFlag);
       // An actuation edit leaves the flag alone.
-      const actuation = host.querySelector('input[type="number"][aria-label="Actuation point (mm)"]');
+      const actuation = host.querySelector('input[aria-label="Actuation point (mm)"]');
       await act(() => { setValue(actuation, '1'); actuation.dispatchEvent(new Event('input', { bubbles: true })); });
       await act(() => { actuation.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); });
       rtAuto.push(patches.at(-1).fixedPress, patches.at(-1).rtFlag);
@@ -273,7 +274,7 @@ export async function verifyLiveKeyEditor(page) {
         setting.value = 'rtPress';
         setting.dispatchEvent(new Event('change', { bubbles: true }));
       });
-      const newPress = () => several().querySelector('input[type="number"][aria-label="New RT press (mm)"]');
+      const newPress = () => several().querySelector('input[aria-label="New RT press (mm)"]');
       const setNew = async value => {
         await act(() => {
           setValue(newPress(), value);
@@ -317,7 +318,7 @@ export async function verifyLiveKeyEditor(page) {
         setting.value = 'rtHead';
         setting.dispatchEvent(new Event('change', { bubbles: true }));
       });
-      const newHead = several().querySelector('input[type="number"][aria-label="New RT head (mm)"]');
+      const newHead = several().querySelector('input[aria-label="New RT head (mm)"]');
       await act(() => { setValue(newHead, '0'); newHead.dispatchEvent(new Event('input', { bubbles: true })); });
       await act(() => { newHead.dispatchEvent(new FocusEvent('focusout', { bubbles: true })); });
       const batchHeadOff = [several().querySelector('.travel-zero')?.textContent ?? '', applyButton()?.textContent ?? [...several().querySelectorAll('button')].find(el => el.textContent.trim().startsWith('Apply'))?.textContent.trim()];
@@ -332,7 +333,7 @@ export async function verifyLiveKeyEditor(page) {
       const reconciliation = [...readbackRows()].map(row => [...row.cells].slice(1).map(cell => cell.textContent));
       const collateral = host.textContent.includes('2 changed byte(s) outside the selected records.');
       return { initial, typing, escaped, committed, refusedTexts, writing, written, dragging, released, grid, offGrid, lastApplied, boardValue,
-        droppedOnDisable, debugBeyond, storedBeyond, beyondStep, beyondDrag, refusedOutside, insideRange, ranges, pressPreview, rtAuto, pressToTop, releaseToTop, headFits, headLow, headSteps, headOff,
+        droppedOnDisable, debugBeyond, storedBeyond, headInGap, beyondStep, beyondDrag, refusedOutside, insideRange, ranges, pressPreview, rtAuto, pressToTop, releaseToTop, headFits, headLow, headSteps, headOff,
         headPreview, headSmall, headToTop, debugPair, storedOver, highPreview, highWritten, batchMany, batchRefused, batchAllowed, batchSent, batchFlagOnly, batchFlagSent, batchFlagOver, batchDebug, batchDebugSent, batchHeadOff, applied: applied.slice(0, 4), unresolved, reconciliation, collateral, width: innerWidth, height: innerHeight };
     } finally {
       await act(() => root.unmount());
@@ -348,9 +349,9 @@ export async function verifyLiveKeyEditor(page) {
     grid: ['4:5', '1.200', '1.200 mm', 3], offGrid: ['2:1', '0.925', '0.925 mm', 3],
     lastApplied: [2, 1, 185, 1, 50], boardValue: '0.925',
     droppedOnDisable: ['0.925', 4], debugBeyond: [2, 1, 1000, 0, 50],
-    beyondStep: ['6.000', '6.000', '5.995', '6.000', 0, [[true, '6.000 mm'], [true, '6.000 mm'], [true, '6.000 mm'], [true, '6.000 mm']]],
+    beyondStep: ['6.000', '6.000', 'text', '6.000', 0, [[true, '6.000 mm'], [true, '6.000 mm'], [true, '6.000 mm'], [true, '6.000 mm']]],
     beyondDrag: [2, 380, 360],
-    storedBeyond: ['6.000', '', '400'], refusedOutside: 0, insideRange: [2, 1, 400, 0, 50],
+    storedBeyond: ['6.000', 'text', '400'], headInGap: ['text', 'text'], refusedOutside: 0, insideRange: [2, 1, 400, 0, 50],
     // Off, still off for the stored value, previewed on, written on (press, release); actuation 1.000 keeps off; debug keeps off.
     rtAuto: ['false', 'false', 'true', 1, 1, 200, 0, 0],
     ranges: ['680', '680', '300'], pressPreview: ['0.000', 'Off'], pressToTop: [0, 680, 30], releaseToTop: [50, 30, 680], headFits: [300, 30, 30],
