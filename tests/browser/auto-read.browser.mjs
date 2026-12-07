@@ -3,27 +3,31 @@ import { bases } from '../fixtures/j2w68-hardware.mjs';
 import { auxLighting } from '../fixtures/j2w68-aux-lighting.mjs';
 import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 
-// Studio reads the keyboard once the user has chosen it in Chrome's chooser,
-// without a click on Read keyboard. A simulated SU68
-// (tests/fixtures/fake-su68-hid.mjs) is installed before navigation. No hardware.
+// Studio reads the keyboard by itself (`?autoread=1`; the runner turns automatic
+// reads off for every other check). The simulated SU68
+// (tests/fixtures/fake-su68-hid.mjs) is already granted, as after a first
+// "Request HID permission", and is installed before navigation. No hardware.
 //
-// connect:  "Request HID permission" and nothing else: the top bar shows the
-//           firmware and the bank and Read keyboard is enabled again.
-//           - exactly one DEV_INFO read;
-//           - no settings frame sent.
-//           Then the UI Disconnect: no page is read afterwards.
-// off:      with `?autoread=0` nothing is read after connecting.
+// open:       the page opens Studio straight away (no connect screen) and reads
+//             the keyboard once: firmware 1.5.7, bank M1, one DEV_INFO read, no
+//             settings frame.
+// replug:     the cable is unplugged and plugged back in: Studio reads the
+//             returning keyboard once by itself, again without a settings frame.
+// disconnect: after the UI Disconnect, a replug and a focus read nothing;
+//             Connect reads the keyboard.
+// off:        with `?autoread=0` the connect screen is shown and nothing is read.
 export async function verifyAutoRead(page, url) {
-  const connect = await run(page, url, 'connect');
-  assert.equal(connect.firmware, '1.5.7', 'the top bar shows the firmware read on connect');
-  assert.equal(connect.bank, 'M1', 'the top bar shows the active bank read on connect');
-  assert.equal(connect.versionReads, 1, 'DEV_INFO is read once, by the read on connect');
-  assert.ok(connect.pagesRead > 0, 'pages are read on connect');
-  assert.deepEqual(connect.writes, [], 'reading on connect sends no settings frame');
-  assert.deepEqual(connect.afterDisconnect, [connect.pagesRead, 1], 'nothing is read after the UI Disconnect');
+  const open = await run(page, url, 'open');
+  assert.deepEqual(open, { onboarding: false, firmware: '1.5.7', bank: 'M1', versionReads: 1, writes: [] },
+    'a granted keyboard opens Studio and is read once, with no settings frame');
+  const replug = await run(page, url, 'replug');
+  assert.deepEqual(replug, { versionReads: 2, writes: [], firmware: '1.5.7' }, 'the returning keyboard is read once by itself');
+  const disconnect = await run(page, url, 'disconnect');
+  assert.deepEqual(disconnect, { afterDisconnect: [1, true], afterConnect: [2, '1.5.7'], writes: [] },
+    'after the UI Disconnect nothing is read until Connect');
   const off = await run(page, url, 'off');
-  assert.deepEqual([off.pagesRead, off.versionReads, off.firmware], [0, 0, '—'], '?autoread=0 reads nothing on connect');
-  return { connect, off };
+  assert.deepEqual(off, { onboarding: true, pagesRead: 0, versionReads: 0 }, '?autoread=0 shows the connect screen and reads nothing');
+  return { open, replug, disconnect, off };
 }
 
 async function run(page, url, scenario) {
@@ -47,7 +51,7 @@ async function run(page, url, scenario) {
     });
     const target = new URL(url);
     target.searchParams.set('debug', '0');
-    if (scenario === 'off') target.searchParams.set('autoread', '0');
+    target.searchParams.set('autoread', scenario === 'off' ? '0' : '1');
     await page.goto(target.href);
     assert.equal(new URL(await page.url()).origin, origin);
     return await page.evaluate(async scenario => {
@@ -65,18 +69,37 @@ async function run(page, url, scenario) {
       const button = label => [...document.querySelectorAll('button')].find(el => el.textContent.trim() === label);
       const status = label => [...document.querySelectorAll('.status-item')]
         .find(item => item.querySelector('.status-label')?.textContent.trim().toLowerCase() === label)?.querySelector('.status-value')?.textContent.trim();
-      (await poll('Request HID permission', () => button('Request HID permission'))).click();
-      await poll('Read keyboard', () => button('Read keyboard'));
+      const idle = () => status('su68') !== 'Working…';
       if (scenario === 'off') {
+        await poll('the connect screen', () => button('Request HID permission'));
         await wait(800);
-        return { pagesRead: fake.log.requests.length, versionReads: fake.log.versionReads, firmware: status('firmware') };
+        return { onboarding: true, pagesRead: fake.log.requests.length, versionReads: fake.log.versionReads };
       }
-      await poll('the read on connect', () => status('firmware') === '1.5.7' && !button('Read keyboard').disabled);
-      const result = { firmware: status('firmware'), bank: status('bank'), versionReads: fake.log.versionReads,
-        pagesRead: fake.log.requests.length, writes: [...fake.log.writes] };
+      await poll('the read on open', () => status('firmware') === '1.5.7' && idle());
+      const onboarding = button('Request HID permission') !== undefined;
+      if (scenario === 'open') {
+        return { onboarding, firmware: status('firmware'), bank: status('bank'), versionReads: fake.log.versionReads, writes: [...fake.log.writes] };
+      }
+      if (scenario === 'replug') {
+        fake.unplug();
+        await poll('the disconnect', () => status('firmware') === '—');
+        fake.replug();
+        await poll('the read of the returning keyboard', () => fake.log.versionReads === 2 && status('firmware') === '1.5.7' && idle());
+        await wait(500);
+        return { versionReads: fake.log.versionReads, writes: [...fake.log.writes], firmware: status('firmware') };
+      }
+      // disconnect
       button('Disconnect').click();
+      await poll('Connect', () => button('Connect'));
+      const before = fake.log.requests.length;
+      fake.unplug();
+      fake.replug();
+      window.dispatchEvent(new Event('focus'));
       await wait(800);
-      return { ...result, afterDisconnect: [fake.log.requests.length, fake.log.versionReads] };
+      const afterDisconnect = [fake.log.versionReads, fake.log.requests.length === before];
+      button('Connect').click();
+      await poll('the read after Connect', () => fake.log.versionReads === 2 && status('firmware') === '1.5.7' && idle());
+      return { afterDisconnect, afterConnect: [fake.log.versionReads, status('firmware')], writes: [...fake.log.writes] };
     }, scenario);
   } finally {
     if (script) await page.cdp('Page.removeScriptToEvaluateOnNewDocument', { identifier: script.identifier });

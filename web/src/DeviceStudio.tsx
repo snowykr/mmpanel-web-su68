@@ -44,16 +44,12 @@ export function DeviceStudio() {
     setAlerts(list => list.some(entry => entry.key === key) ? list : [...list, { key, text, detail }].slice(-4)), []);
   const busy = live.status === 'reading';
   useFocusAcrossBusy(busy);
-  // Studio mounts once the user has chosen the keyboard in Chrome's chooser: read
-  // it then, as Read keyboard does, once. A disconnect, a replug or a calibration
-  // restart leaves Studio mounted, so the keyboard is read again only through
-  // Read keyboard (the user's choice of device).
-  // `?autoread=0` (URL only) keeps the unread state, for tests of it.
-  const readOnConnect = useRef(new URLSearchParams(location.search).get('autoread') === '0');
+  // Studio opens with a keyboard (chosen in Chrome's chooser or already granted): read it.
+  const readOnOpen = useRef(false);
   useEffect(() => {
-    if (readOnConnect.current) return;
-    readOnConnect.current = true;
-    void live.onReadAll();
+    if (readOnOpen.current) return;
+    readOnOpen.current = true;
+    live.onAutoRead();
   }, []);
   const shownSection = section === 'debug' && !debug ? 'travel' : section;
   const refused = keyEditsRefused(live.scene);
@@ -101,7 +97,9 @@ export function DeviceStudio() {
       </>}
       actions={<>
         <button className="primary" type="button" disabled={busy} onClick={live.onReadAll}>Read keyboard</button>
-        <button className="quiet" type="button" onClick={live.onDisconnect}>Disconnect</button>
+        {live.userDisconnected
+          ? <button className="quiet" type="button" disabled={busy} onClick={live.onConnect}>Connect</button>
+          : <button className="quiet" type="button" onClick={live.onDisconnect}>Disconnect</button>}
         <button className="quiet debug-toggle" type="button" aria-pressed={debug} title="Show raw protocol data and raw-value controls"
           onClick={() => setDebug(value => !value)}>Debug {debug ? 'on' : 'off'}</button>
       </>}

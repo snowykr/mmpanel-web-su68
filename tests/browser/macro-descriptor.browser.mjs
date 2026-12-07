@@ -61,8 +61,6 @@ export async function verifyMacroDescriptorReadback(page, url) {
     // The raw page reads are under Debug, shown in debug mode only.
     const target = new URL(url);
     target.searchParams.set('debug', '1');
-    // These scenarios start from the unread state: no read on connect.
-    target.searchParams.set('autoread', '0');
     await page.goto(target.href);
     assert.equal(new URL(await page.url()).origin, origin);
     const result = await page.evaluate(async () => {

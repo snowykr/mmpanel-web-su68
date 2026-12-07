@@ -291,8 +291,8 @@ test('notes: the lost list; sent-restarted clears the session; unconfirmed with 
   const sent = afterCalibration(state, result);
   assert.equal(sent.note.tone, 'status');
   assert.equal(sent.note.text, calibrationSentNote);
-  assert.equal(sent.note.text, 'Calibration sent; the keyboard restarted. Read the keyboard to verify.');
-  assert.match(sent.note.detail, /68 of 68 keys pressed.*does not reconnect by itself.*whether it saves is not measured/);
+  assert.equal(sent.note.text, 'Calibration sent; the keyboard restarted. The next read of the keyboard checks it.');
+  assert.match(sent.note.detail, /68 of 68 keys pressed.*reads the returning keyboard when it appears.*for information only.*whether it saves is not measured/);
   assert.equal(sent.state.scene, null, 'the session is cleared as on a disconnect');
   assert.deepEqual(sent.state.unsaved, []);
 

@@ -62,8 +62,6 @@ async function run(page, url, scenario) {
     });
     const target = new URL(url);
     target.searchParams.set('debug', '0');
-    // These scenarios start from the unread state: no read on connect.
-    target.searchParams.set('autoread', '0');
     if (scenario.endsWith('Unsaved') || scenario === 'profileUnconfirmed') target.searchParams.set('autosave', '1');
     await page.goto(target.href);
     assert.equal(new URL(await page.url()).origin, origin);

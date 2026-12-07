@@ -107,8 +107,6 @@ async function run(page, url, scenario) {
     });
     const target = new URL(url);
     target.searchParams.set('debug', '0');
-    // These scenarios start from the unread state: no read on connect.
-    target.searchParams.set('autoread', '0');
     // No value: Studio's own default (on). The runner switches auto-save off for every other check.
     if (scenario.startsWith('auto')) target.searchParams.set('autosave', scenario === 'auto' ? '' : '1');
     await page.goto(target.href);

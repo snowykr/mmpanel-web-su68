@@ -78,8 +78,8 @@ export function Calibration({ busy, debug, scene, firmware, calibration, run, ch
                   </span>
                 </div>
                 {run && <p className="status" role="status">{run.keys.length < J2W68_CAL_KEYS.length
-                  ? `Last run: ${run.keys.length} of ${J2W68_CAL_KEYS.length} keys pressed; not verifiable. Read the keyboard to see its calibration.`
-                  : 'Last run: 68 of 68 keys. Read the keyboard to verify it.'}</p>}
+                  ? `Last run: ${run.keys.length} of ${J2W68_CAL_KEYS.length} keys pressed; not verifiable. The next read of the keyboard shows its calibration.`
+                  : 'Last run: 68 of 68 keys. The next read of the keyboard checks it.'}</p>}
                 {check && <p className={check.kind === 'mismatch' ? 'status alert' : 'status'} role="status">{j2w68CalibrationCheckText(check)}.</p>}
               </>}
               {!running && confirming && listed && <div className="confirm" role="group" aria-label="Confirm calibration">
