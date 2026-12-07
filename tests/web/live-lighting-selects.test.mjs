@@ -81,3 +81,20 @@ test('Lighting selects: a choice holds on its image and a re-read or verified wr
   assert.notEqual(written.state.scene.images.mb, reread.scene.images.mb, 'the verified write re-read page 0x06');
   assert.equal(shownBacklightPreset({ page: reread.scene.images.mb, value: J2W68_MB_MODE.FPS }, written.state.scene.images.mb), NORMAL);
 });
+
+test('Lighting selects: an automatic re-read that finds the same bytes keeps the image and the choice; a changed page does not', async () => {
+  const { fake, state } = await readLighting({ 0x09: mcPage(MC_NORMALLY) });
+  const { mb } = state.scene.images;
+  const pick = { page: mb, value: J2W68_MB_MODE.FPS };
+  const hid = Object.assign(new EventTarget(), { getDevices: async () => [fake.device], requestDevice: async () => { throw new Error('none'); } });
+  fake.device.opened = false;
+  const same = adoptScene(state, await readOwnedSu68Scene(hid, signal(), ['light', 'mb', 'mc']), true);
+  assert.equal(same.scene.images.mb, mb, 'unchanged bytes keep the image');
+  assert.equal(shownBacklightPreset(pick, same.scene.images.mb), J2W68_MB_MODE.FPS);
+  // Changed on the keyboard meanwhile: the page is a new image and the select shows the device's preset.
+  fake.pages[0x06][0] = J2W68_MB_MODE.FPS === 3 ? 4 : 3;
+  fake.device.opened = false;
+  const changed = adoptScene(same, await readOwnedSu68Scene(hid, signal(), ['light', 'mb', 'mc']), true);
+  assert.notEqual(changed.scene.images.mb, mb);
+  assert.equal(shownBacklightPreset(pick, changed.scene.images.mb), fake.pages[0x06][0]);
+});

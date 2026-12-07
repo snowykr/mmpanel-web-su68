@@ -8,7 +8,7 @@ import {
 } from '../../../protocol/j2w68_protocol';
 import { J2W68_MB_STORED_FIELDS, J2W68_MC_STORED_FIELDS } from '../../../protocol/j2w68_expect';
 import { J2W68_LIGHT_SWITCH_FIELDS } from '../../../protocol/j2w68_transaction';
-import { ColourInput, EffectTiles, Info, NumberField, ReadButton, RefreshButton, SelectField, TabPanel, Tabs, valid } from '../ui';
+import { ColourInput, DraftMark, EffectTiles, Info, NumberField, ReadButton, RefreshButton, SelectField, TabPanel, Tabs, valid } from '../ui';
 import type { WriteProps } from './types';
 import { PerKeyColours, PressEffects, usePerKeyState } from './LightingPerKey';
 import { LightNumber, LightSwitch, lightLabels } from './lightingShared';
@@ -104,6 +104,8 @@ function Backlight({ busy, debug, scene, onWrite }: WriteProps) {
 
   return (
     <>
+      <DraftMark active={(presetPick !== null && presetPick.page === mb && presetPick.value !== mbDecoded?.mode)
+        || (presetDraft.page === mb && Object.keys(presetDraft.values).length > 0)} />
       <section className="card" aria-label="Backlight switch">
         <div className="card-body row-wrap zone-row">
           {light ? <LightSwitch field="buttomActived" busy={busy} light={light} onWrite={onWrite} /> : <p className="hint" role="status">Read the lighting to show the backlight.</p>}
@@ -183,6 +185,8 @@ function Underglow({ busy, debug, scene, onWrite }: WriteProps) {
   const setMcValues = (values: Record<string, number>) => setMcDraft({ ...mcDraft, values: { ...mcDraft.values, ...values } });
   return (
     <>
+      <DraftMark active={(mcPick !== null && mcPick.page === mc && mcPick.value !== mcDecoded?.mode)
+        || (mcDraft.page === mc && Object.keys(mcDraft.values).length > 0)} />
       <section className="card" aria-label="Underglow switch">
         <div className="card-body row-wrap zone-row">
           {light ? <LightSwitch field="circleActived" busy={busy} light={light} onWrite={onWrite} info="Turning Back Light off also darkens the underglow." />
@@ -237,6 +241,7 @@ function RawLightFields({ busy, scene, onWrite }: WriteProps) {
   const shownFieldValue = pickedOrDevice(fieldPick, light, currentFieldValue);
   return (
     <section className="card" aria-label="Raw lighting fields">
+      <DraftMark active={fieldPick !== null && fieldPick.page === light && fieldPick.value !== currentFieldValue} />
       <div className="card-body">
         {light ? <p className="hint debug-line">LIGHT_CFG (raw): <code>{J2W68_LIGHT_CFG_FIELDS.map((name, i) => `${name} ${light[i]}`).join(' · ')}</code></p>
           : <p className="hint" role="status">Read the lighting first.</p>}

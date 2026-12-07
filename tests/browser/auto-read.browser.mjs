@@ -13,7 +13,8 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 //             settings frame.
 // replug:     the cable is unplugged; a connect event while it is away (stale)
 //             reads nothing and shows no alert, nor does one whose keyboard leaves
-//             between the presence check and the read (no chooser); plugged back in, Studio reads the
+//             between the presence check and the read (no chooser); plugged back in
+//             (with a second connect event in the same tick), Studio reads the
 //             returning keyboard once by itself, again without a settings frame.
 // disconnect: after the UI Disconnect, a replug and a focus read nothing;
 //             Connect reads the keyboard; after another Disconnect no read button
@@ -35,13 +36,28 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 //             the auto-save hold, and the save is not sent again.
 // saveUnconfirmed: the same with a save that is sent but not confirmed: one
 //             save frame, the alert and the hold stay after the automatic read.
+// focus:      returning to the window reads the keyboard again: a Backlight tile
+//             picked but not applied holds the read until the pick is gone; a
+//             change made on the keyboard meanwhile (active bank M2) shows after
+//             the tab is shown again; a second return within 3 s reads nothing;
+//             one while a value is being edited reads when the edit ends; focus
+//             and visibilitychange together read once; a press right after focus
+//             postpones the read; a click that writes goes first, then one full read;
+//             leaving again before the read (hidden, or blur) cancels it.
+// focusSave:  auto-save on: an edit, then a return to the window inside the quiet
+//             period: the read runs and the save goes out once afterwards.
+// focusSlow:  a read on open that outlasts the 3 s interval (one report held
+//             4 s): a return to the window during it adds no second read.
+// early:      Studio opens, but the keyboard leaves before its first read; it returns
+//             while the tab is hidden (not read);
+//             a return within 3 s of opening reads it (no full read yet, so no interval).
 // off:        with `?autoread=0` the connect screen is shown and nothing is read.
 export async function verifyAutoRead(page, url) {
   const open = await run(page, url, 'open');
   assert.deepEqual(open, { onboarding: false, firmware: '1.5.7', bank: 'M1', versionReads: 1, writes: [], readButtons: [false, 0], flashed: false },
     'a granted keyboard opens Studio and is read once, with no settings frame');
   const replug = await run(page, url, 'replug');
-  assert.deepEqual(replug, { stale: [0, 1, true], race: [0, 0, true], versionReads: 2, writes: [], firmware: '1.5.7' },
+  assert.deepEqual(replug, { stale: [0, 1, true], race: [0, 0, true], versionReads: 2, writes: [], firmware: '1.5.7', hidden: [0, 1] },
     'a stale connect event reads nothing; the returning keyboard is read once by itself');
   const disconnect = await run(page, url, 'disconnect');
   assert.deepEqual(disconnect, { afterDisconnect: [1, true], afterConnect: [2, '1.5.7'], afterRead: [true, 3, true, false], writes: [] },
@@ -75,9 +91,18 @@ export async function verifyAutoRead(page, url) {
   assert.match(saveUnconfirmed.alertAfter, /Save M1 was not confirmed/);
   assert.ok(saveUnconfirmed.hold.includes('Auto-save waits after a problem.'), `the hold stays (${saveUnconfirmed.hold})`);
   assert.ok(saveUnconfirmed.versionReads >= 3, 'an automatic read followed the unconfirmed save');
+  const focus = await run(page, url, 'focus');
+  assert.deepEqual(focus, { picked: true, afterFocus: [1, 2], afterVisible: [3, 'M2'], soon: 3, editing: [3, 4], press: 1, click: [1, '0811', true, 1], leftAgain: [0, 0, 0], joined: 1, typedDraft: [0, true, 1] },
+    'a return to the window reads again, keeps an unapplied pick, shows outside changes, and is rate-limited');
+  const focusSave = await run(page, url, 'focusSave');
+  assert.deepEqual(focusSave, { reads: 1, saves: 1, count: 'All saved ▾' }, 'a return to the window during the quiet period reads, then the save goes out once');
+  const focusSlow = await run(page, url, 'focusSlow');
+  assert.deepEqual(focusSlow, { stillReading: true, fullReads: 1 }, 'a full read running when the window returns is that return\'s read');
+  const early = await run(page, url, 'early');
+  assert.deepEqual(early, { readsAtOpen: 0, whileHidden: 0, early: true, versionReads: 1 }, 'a return before any full read is not held back by the interval');
   const off = await run(page, url, 'off');
   assert.deepEqual(off, { onboarding: true, pagesRead: 0, versionReads: 0 }, '?autoread=0 shows the connect screen and reads nothing');
-  return { open, replug, disconnect, fps, bank, afterFail, saveThrows, saveUnconfirmed, off };
+  return { open, replug, disconnect, fps, bank, afterFail, saveThrows, saveUnconfirmed, focus, focusSave, focusSlow, early, off };
 }
 
 async function run(page, url, scenario) {
@@ -88,7 +113,9 @@ async function run(page, url, scenario) {
     const fake = createFake({
       pages: { 0x01: images.devInit, 0x19: images.magBank, 0x1a: images.magBank, 0x1b: images.magBank,
         0x06: images.mb, 0x11: images.lightCfg, 0x0f: images.g24, 0x0d: images.combo, 0x07: aux.mixTop, 0x08: aux.mixEnter },
-    }, { rebootDisconnectMs: 30, rebootReconnectMs: 300, sendRejects(logical) {
+    }, { rebootDisconnectMs: 30, rebootReconnectMs: 300,
+      // focus: a slow Back Light write when the check asks for one (window.su68SlowLight).
+      sendDelayMs: logical => logical[0] === 0x08 && logical[1] === 0x11 && window.su68SlowLight ? 1500 : 0, sendRejects(logical) {
       // saveThrows: Save M1 (08 c9) fails to send.
       if (scenario !== 'saveThrows' || logical[0] !== 0x08 || logical[1] !== 0xc9) return false;
       window.su68SaveAttempts = (window.su68SaveAttempts ?? 0) + 1;
@@ -102,6 +129,26 @@ async function run(page, url, scenario) {
     } });
     Object.defineProperty(navigator, 'hid', { value: fake.hid });
     window.su68Fake = fake;
+    // early: the keyboard is there when the page checks for it (Studio opens), and gone before
+    // Studio's own presence check, so Studio starts without a full read.
+    if (scenario === 'early') {
+      const getDevices = fake.hid.getDevices.bind(fake.hid);
+      let first = true;
+      fake.hid.getDevices = async () => {
+        const found = await getDevices();
+        if (first) { first = false; fake.unplug(); }
+        return found;
+      };
+    }
+    if (scenario === 'focusSlow') {
+      // A slow keyboard: the third report of the read on open is held 4 s.
+      const send = fake.device.sendReport;
+      let sends = 0;
+      fake.device.sendReport = (...args) => {
+        if (++sends === 1) window.su68FirstSend = performance.now();
+        return (sends === 3 ? new Promise(resolve => setTimeout(resolve, 4000)) : Promise.resolve()).then(() => send.apply(fake.device, args));
+      };
+    }
     // Whether Read keyboard ever rendered (the fallback must not flash before the read on open).
     new MutationObserver(() => {
       if (!window.su68ReadSeen && [...document.querySelectorAll('button')].some(el => el.textContent.trim() === 'Read keyboard')) window.su68ReadSeen = true;
@@ -117,7 +164,7 @@ async function run(page, url, scenario) {
     const target = new URL(url);
     target.searchParams.set('debug', '0');
     target.searchParams.set('autoread', scenario === 'off' ? '0' : '1');
-    if (scenario.startsWith('save')) target.searchParams.set('autosave', '1');
+    if (scenario.startsWith('save') || scenario === 'focusSave') target.searchParams.set('autosave', '1');
     await page.goto(target.href);
     assert.equal(new URL(await page.url()).origin, origin);
     return await page.evaluate(async scenario => {
@@ -140,6 +187,33 @@ async function run(page, url, scenario) {
         await poll('the connect screen', () => button('Request HID permission'));
         await wait(800);
         return { onboarding: true, pagesRead: fake.log.requests.length, versionReads: fake.log.versionReads };
+      }
+      if (scenario === 'focusSlow') {
+        // 3.2 s after the read's first report: past the interval, the read still running.
+        await poll('the first report', () => window.su68FirstSend !== undefined);
+        await wait(window.su68FirstSend + 3200 - performance.now());
+        const stillReading = !idle();
+        window.dispatchEvent(new Event('focus'));
+        await poll('the slow read on open', () => status('firmware') === '1.5.7' && idle());
+        await wait(1000);
+        return { stillReading, fullReads: fake.log.requests.join(',').split('2,4,19,').length - 1 };
+      }
+      if (scenario === 'early') {
+        // Opened without the keyboard; it arrives while the tab is hidden (not read), and the window
+        // returns within 3 s of opening: no full read has happened, so the interval does not apply.
+        await poll('Studio', () => document.querySelector('nav[aria-label="Sections"]'));
+        await wait(300);
+        const readsAtOpen = fake.log.requests.length;
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+        fake.replug();
+        await wait(200);
+        const whileHidden = fake.log.requests.length - readsAtOpen;
+        delete document.visibilityState;
+        const returnedAt = performance.now();
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.dispatchEvent(new Event('focus'));
+        await poll('the read on return', () => status('firmware') === '1.5.7' && idle());
+        return { readsAtOpen, whileHidden, early: returnedAt < 3000, versionReads: fake.log.versionReads };
       }
       await poll('the read on open', () => status('firmware') === '1.5.7' && idle());
       const onboarding = button('Request HID permission') !== undefined;
@@ -179,6 +253,153 @@ async function run(page, url, scenario) {
           .find(el => el.textContent.includes('Save M3: saved to keyboard'))?.textContent);
         return { ...shown, verified: /M3 row 4, column 5/.test(verified), value, unsavedKept, saved: !!saved,
           frames: fake.log.writes.map(frame => frame.slice(0, 4)) };
+      }
+      if (scenario === 'focus') {
+        const back = type => type === 'focus' ? window.dispatchEvent(new Event('focus')) : document.dispatchEvent(new Event('visibilitychange'));
+        (await poll('Lighting', () => [...document.querySelectorAll('nav[aria-label="Sections"] button')].find(el => el.textContent.trim().endsWith('Lighting')))).click();
+        const activeLabel = (await poll('the active Backlight tile', () => document.querySelector('[role="group"][aria-label="Backlight preset"] button.preset-card[aria-pressed="true"]'))).getAttribute('aria-label');
+        const tile = await poll('an unpicked Backlight tile', () => document.querySelector('[role="group"][aria-label="Backlight preset"] button.preset-card[aria-pressed="false"]:not([disabled])'));
+        const label = tile.getAttribute('aria-label');
+        tile.click();
+        const pressed = () => document.querySelector(`[role="group"][aria-label="Backlight preset"] button.preset-card[aria-label="${label}"]`)?.getAttribute('aria-pressed') === 'true';
+        const picked = await poll('the pick', pressed);
+        await wait(3100);
+        // A preset picked and not applied: a return to the window waits (the pick holds only on its image).
+        back('visibilitychange');
+        back('focus');
+        await wait(800);
+        const draftWaits = fake.log.versionReads;
+        // The active preset picked again (no draft): the waiting read follows. Focus and
+        // visibilitychange together (as returning to a tab fires both) gave one read.
+        (await poll('the active tile', () => document.querySelector(`[role="group"][aria-label="Backlight preset"] button.preset-card[aria-label="${activeLabel}"]`))).click();
+        await poll('the read on focus', () => fake.log.versionReads === 2 && idle());
+        await wait(200);
+        const afterFocus = [draftWaits, fake.log.versionReads];
+        // Changed on the keyboard meanwhile (as Fn + a bank key would): the active bank is M2.
+        fake.pages[0x01][11] = 1;
+        await wait(3100);
+        back('visibilitychange');
+        await poll('the read when shown', () => fake.log.versionReads === 3 && idle() && status('bank') === 'M2');
+        const afterVisible = [fake.log.versionReads, status('bank')];
+        back('focus');
+        await wait(500);
+        const soon = fake.log.versionReads;
+        await wait(3100);
+        const marker = document.createElement('div');
+        marker.setAttribute('data-editing', '');
+        document.body.append(marker);
+        back('focus');
+        await wait(800);
+        const editing = [fake.log.versionReads];
+        // The edit ends: the postponed read follows.
+        marker.remove();
+        await poll('the read after the edit', () => fake.log.versionReads === 4 && idle());
+        editing.push(fake.log.versionReads);
+        const fullReads = () => fake.log.requests.join(',').split('2,4,19,').length - 1;
+        // A press right after the return (the click that brought the window back) postpones the read.
+        await wait(3100);
+        let reads = fullReads();
+        back('focus');
+        await wait(50);
+        document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+        await wait(2000);
+        const press = fullReads() - reads;
+        // A click that writes: the write goes first, then one full read.
+        await wait(1200);
+        reads = fullReads();
+        back('focus');
+        await wait(50);
+        (await poll('Back Light', () => document.querySelector('[role="switch"][aria-label="Back Light"]:not([disabled])'))).click();
+        await poll('the Back Light write', () => fake.log.writes.length === 1);
+        const writeFirst = fullReads() === reads;
+        await poll('the read after the write', () => fullReads() === reads + 1 && idle());
+        await wait(800);
+        const click = [fake.log.writes.length, fake.log.writes[0]?.slice(0, 4), writeFirst, fullReads() - reads];
+        // Passing through: back, then hidden again within 50 ms: no read.
+        await wait(3100);
+        reads = fullReads();
+        back('focus');
+        await wait(50);
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+        document.dispatchEvent(new Event('visibilitychange'));
+        await wait(1000);
+        const leftAgain = [fullReads() - reads];
+        delete document.visibilityState;
+        // On to another window (alt-tab to MMPanel, the tab still visible): focus, then blur.
+        back('focus');
+        await wait(50);
+        window.dispatchEvent(new Event('blur'));
+        await wait(1000);
+        leftAgain.push(fullReads() - reads);
+        // A return during a slow write queues its read behind the write; leaving the window drops it.
+        window.su68SlowLight = true;
+        await wait(3100);
+        reads = fullReads();
+        (await poll('Back Light', () => document.querySelector('[role="switch"][aria-label="Back Light"]:not([disabled])'))).click();
+        await poll('the slow write', () => fake.log.writes.length === 2);
+        back('focus');
+        await wait(600);
+        window.dispatchEvent(new Event('blur'));
+        await poll('the end of the slow write', () => idle() && document.querySelector('[role="switch"][aria-label="Back Light"]:not([disabled])'));
+        await wait(1000);
+        leftAgain.push(fullReads() - reads);
+        window.su68SlowLight = false;
+        // A connect during a return's presence check joins it: leaving the window then keeps the read.
+        await wait(3100);
+        reads = fullReads();
+        const getDevices = fake.hid.getDevices;
+        let slow = true;
+        fake.hid.getDevices = async () => { if (slow) { slow = false; await wait(700); } return getDevices.call(fake.hid); };
+        back('focus');
+        await wait(450);
+        fake.hid.dispatchEvent(Object.assign(new Event('connect'), { device: fake.device }));
+        await wait(50);
+        window.dispatchEvent(new Event('blur'));
+        await poll('the joined read', () => fullReads() === reads + 1 && idle());
+        await wait(800);
+        fake.hid.getDevices = getDevices;
+        const joined = fullReads() - reads;
+        // A brightness typed and not applied: a return waits, and the typed value stays; putting the
+        // shown value back lets the read follow.
+        await wait(3100);
+        reads = fullReads();
+        const input = await poll('the brightness field', () => [...document.querySelectorAll('label.field')]
+          .find(el => el.textContent.startsWith('Backlight brightness'))?.querySelector('input'));
+        const type = text => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, text);
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        };
+        const original = input.value;
+        type(String((Number(original) + 7) % 256));
+        const typed = input.value;
+        back('focus');
+        await wait(1000);
+        const typedDraft = [fullReads() - reads, input.value === typed];
+        type(original);
+        await poll('the read after the draft', () => fullReads() === reads + 1 && idle());
+        typedDraft.push(fullReads() - reads);
+        return { picked, afterFocus, afterVisible, soon, editing, press, click, leftAgain, joined, typedDraft };
+      }
+      if (scenario === 'focusSave') {
+        await wait(3100);
+        // Only a full read reads the Programming pages 0x02, 0x04 and 0x13 (a magnetic write or save
+        // reads DEV_INIT, 0x18 and the banks).
+        const fullReads = () => fake.log.requests.join(',').split('2,4,19,').length - 1;
+        const reads = fullReads();
+        const cell = await poll('Space key', () => document.querySelector('button[aria-label="SPACE, row 4, column 5"]'));
+        cell.click();
+        await poll('Space key selected', () => cell.getAttribute('aria-pressed') === 'true');
+        const field = await poll('Actuation point field', () => document.querySelector('input[type="number"][aria-label="Actuation point (mm)"]:not([disabled])'));
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, '0.950');
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+        field.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+        await poll('the write', () => fake.log.writes.length === 1 && idle());
+        window.dispatchEvent(new Event('focus'));
+        await poll('the save', () => fake.log.writes.some(frame => frame.startsWith('08c9')) && idle());
+        await wait(3000);
+        return { reads: fullReads() - reads,
+          saves: fake.log.writes.filter(frame => frame.startsWith('08c9')).length,
+          count: document.querySelector('.unsaved-toggle')?.textContent };
       }
       if (scenario === 'saveThrows' || scenario === 'saveUnconfirmed') {
         const failure = scenario === 'saveThrows' ? 'did not complete' : 'was not confirmed';
@@ -264,10 +485,34 @@ async function run(page, url, scenario) {
         const race = [chooser, fake.log.requests.length - requestsBefore, (document.querySelector('[role="alert"]')?.textContent ?? '') === alertBefore];
         fake.hid.getDevices = getDevices;
         fake.hid.requestDevice = requestDevice;
+        // A presence check that finds nothing (a slow, stale one) while the keyboard arrives: the
+        // connect during it runs one more check, which reads.
+        let slowEmpty = true;
+        fake.hid.getDevices = async () => {
+          if (slowEmpty) { slowEmpty = false; await wait(300); return []; }
+          return getDevices();
+        };
+        fake.hid.dispatchEvent(Object.assign(new Event('connect'), { device: fake.device }));
+        await wait(50);
         fake.replug();
+        // A second connect in the same tick (as two interfaces of one keyboard can announce): one read.
+        fake.hid.dispatchEvent(Object.assign(new Event('connect'), { device: fake.device }));
+        await wait(400);
+        fake.hid.getDevices = getDevices;
         await poll('the read of the returning keyboard', () => fake.log.versionReads === 2 && status('firmware') === '1.5.7' && idle());
         await wait(500);
-        return { stale, race, versionReads: fake.log.versionReads, writes: [...fake.log.writes], firmware: status('firmware') };
+        const versionReads = fake.log.versionReads;
+        // A hidden tab leaves a replugged keyboard alone (MMPanel may be using it); showing the tab reads it.
+        await wait(3100);
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+        fake.unplug();
+        fake.replug();
+        await wait(800);
+        const whileHidden = fake.log.versionReads - versionReads;
+        delete document.visibilityState;
+        document.dispatchEvent(new Event('visibilitychange'));
+        await poll('the read when shown', () => fake.log.versionReads === versionReads + 1 && status('firmware') === '1.5.7' && idle());
+        return { stale, race, versionReads, writes: [...fake.log.writes], firmware: status('firmware'), hidden: [whileHidden, fake.log.versionReads - versionReads] };
       }
       // disconnect
       button('Disconnect').click();
