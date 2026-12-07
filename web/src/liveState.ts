@@ -18,7 +18,7 @@ import { J2W68_MC_MODE_ONLY_MODES, J2W68_MC_STORED_FIELDS } from '../../protocol
 import type { J2w68MacroStep, J2w68RebootDevField } from '../../protocol/j2w68_frames.ts';
 import type { J2w68Bank } from '../../protocol/read_j2w68.ts';
 
-export const disconnectedNote = 'The keyboard disconnected. Unsaved RAM edits on it are gone, except device settings and lighting saved by a Fn release; read it again.';
+export const disconnectedNote = 'The keyboard disconnected. Unsaved RAM edits on it are gone, except device settings and lighting saved by a Fn release.';
 export const ramOnlyNote = 'Applied (RAM only): lost on reconnect or power cycle until it is saved to the keyboard.';
 // Every Fn release on the keyboard makes the firmware run the 08 f2 save itself
 // (unsolicited SAVE_END, claude-fn-save-* 2026-11-23); banks and layers are not saved.
@@ -646,17 +646,18 @@ export function calibrationConfirmation(state: LiveState) {
   return { lost, unknown };
 }
 
-export const calibrationSentNote = 'Calibration sent; the keyboard restarted. Read the keyboard to verify.';
+export const calibrationSentNote = 'Calibration sent; the keyboard restarted. The next read of the keyboard checks it.';
 
 // After the run Studio has no keyboard: the session is cleared as on a disconnect
-// (the restart discarded the RAM edits anyway), and the next Read keyboard, the
-// user's choice of device, is checked against the run (verifyJ2w68CalibrationRun).
+// (the restart discarded the RAM edits anyway), and the next read of page 0x18 (by
+// itself when the keyboard returns, or Read keyboard with ?autoread=0) is checked
+// against the run (verifyJ2w68CalibrationRun). The check is for information only.
 export function afterCalibration(state: LiveState, result: J2w68CalibrationResult): { state: LiveState; note: LiveNote } {
   const keys = `${result.keys.length} of 68 keys pressed`;
   const partial = result.keys.length < 68 ? ` With ${keys}, the read can show the page but cannot verify it.` : '';
   if (result.outcome === 'sent-restarted') {
     return { state: rebootedState(state), note: { tone: 'status', text: calibrationSentNote,
-      detail: `Calibration (${keys}): both frames were sent once and the keyboard left the bus, as when it saves page 0x18 and restarts. Studio does not reconnect by itself: no property of the returning keyboard identifies it, so Read keyboard (your choice of device) reads it and checks page 0x18 against this run's key minima. The restart discarded the unsaved RAM edits, unless the Fn press during calibration saved device settings and lighting first (an ordinary Fn release does; during calibration the captures show no SAVE_END, and whether it saves is not measured).${partial}` } };
+      detail: `Calibration (${keys}): both frames were sent once and the keyboard left the bus, as when it saves page 0x18 and restarts. Studio reads the returning keyboard when it appears (with ?autoread=0, on Read keyboard) and checks page 0x18 against this run's key minima. The check is for information only: no property of the returning keyboard identifies it, so a different SU68 shows as not matching. The restart discarded the unsaved RAM edits, unless the Fn press during calibration saved device settings and lighting first (an ordinary Fn release does; during calibration the captures show no SAVE_END, and whether it saves is not measured).${partial}` } };
   }
   const problems = result.problems.join(' ');
   if (result.startFailed) {

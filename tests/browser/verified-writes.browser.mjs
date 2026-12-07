@@ -54,8 +54,6 @@ async function run(page, url, scenario) {
     // The additions use the raw lighting field editor, which only debug mode shows.
     const target = new URL(url);
     target.searchParams.set('debug', scenario === 'additions' ? '1' : '0');
-    // These scenarios start from the unread state: no read on connect.
-    target.searchParams.set('autoread', '0');
     await page.goto(target.href);
     assert.equal(new URL(await page.url()).origin, origin);
     const result = await page.evaluate(async ([scenario, magResetLabel]) => {

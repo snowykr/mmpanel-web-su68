@@ -22,6 +22,8 @@ import type { RestorePlan } from './restorePlan';
 import type { J2w68CounterStrafeMode, J2w68RebootDevField } from '../../protocol/j2w68_frames';
 import type { J2w68Bank } from '../../protocol/read_j2w68';
 import { createTraceBuffer, type TraceBuffer } from './traceBuffer';
+import { autoReadEnabled } from './autoRead';
+import { isSu68SettingsDevice, type HidDeviceMetadata } from './hidIdentity';
 
 const traceLimit = 120;
 function hex(wire: Uint8Array) {
@@ -96,6 +98,11 @@ export function useLiveRead() {
   // Set to the task label once a reboot frame (FPS Enhance, performance mode) is
   // sent: the disconnect that follows is the expected reboot.
   const expectingReboot = useRef<string | null>(null);
+  // After the UI Disconnect nothing is read by itself until Connect.
+  const [userDisconnected, setUserDisconnected] = useState(false);
+  const userDisconnectedRef = useRef(false);
+  // A read asked for while another task ran: done when that task ends.
+  const readPending = useRef(false);
   const mounted = useRef(true);
   // Every transition goes through the pure module; the ref lets a task read the
   // state it started from without waiting for a render.
@@ -126,6 +133,8 @@ export function useLiveRead() {
     // A disconnect discards the keyboard's RAM edits: drop the images, the
     // snapshot, the restore handle and the unsaved list of that device.
     const onDisconnect = (event: Event) => {
+      // A read queued for a keyboard that has now left is dropped.
+      readPending.current = false;
       const rebooting = expectingReboot.current;
       if (rebooting && hidDisconnected(liveRef.current, event) !== liveRef.current) {
         // Like a restart, without dropping the reboot task that caused it.
@@ -139,12 +148,21 @@ export function useLiveRead() {
       const before = liveRef.current;
       setLive(state => hidDisconnected(state, event));
       if (liveRef.current !== before) {
+        // The keyboard is gone: so is its firmware version in the top bar.
+        setFirmware(null);
         // Calibration started and not ended: the keyboard may still be calibrating.
         setWriteNote({ tone: 'alert', text: calibratingRef.current ? calibrationInterruptedNote : disconnectedNote });
       }
     };
+    // A granted SU68 that appears (a replug, or the return after a calibration
+    // restart or a reboot) is read by itself.
+    const onConnect = (event: Event) => {
+      const device = (event as Event & { device?: HidDeviceMetadata }).device;
+      if (device && isSu68SettingsDevice(device)) requestReadRef.current();
+    };
     hid.addEventListener('disconnect', onDisconnect);
-    return () => hid.removeEventListener('disconnect', onDisconnect);
+    hid.addEventListener('connect', onConnect);
+    return () => { hid.removeEventListener('disconnect', onDisconnect); hid.removeEventListener('connect', onConnect); };
   }, []);
 
   const bound = () => liveRef.current.snapshot ?? liveRef.current.scene ?? undefined;
@@ -157,6 +175,8 @@ export function useLiveRead() {
   async function task<T>(work: (hid: LiveHid, signal: AbortSignal) => Promise<T>, done: (value: T) => void,
     failed?: (failure: unknown) => string | void, flight: InFlightTask | null = null) {
     if (active.current) return;
+    // Any device task after the UI Disconnect (Read keyboard, a section read) connects again.
+    if (userDisconnectedRef.current) { userDisconnectedRef.current = false; setUserDisconnected(false); }
     const controller = new AbortController();
     active.current = controller;
     inFlight.current = flight;
@@ -180,10 +200,43 @@ export function useLiveRead() {
     } finally {
       if (active.current === controller) { active.current = null; inFlight.current = null; }
       if (mounted.current) setStatus(liveRef.current.snapshot ? 'ready' : failedNow ? 'error' : 'idle');
+      if (readPending.current && mounted.current) { readPending.current = false; setTimeout(() => requestReadRef.current(), 0); }
     }
   }
 
+  // Every automatic read goes through here: once Studio opens, when a granted
+  // SU68 appears, and after the task that was running when one was asked for.
+  // Never while calibrating or waiting for a reboot, after the UI Disconnect, or
+  // with ?autoread=0. A failed read is not repeated by itself.
+  // A read is never sent during another task: one asked for then (a keyboard returning during an FPS
+  // Enhance, performance-mode or calibration restart) follows the task. While keys are being
+  // calibrated nothing is read or queued.
+  const autoReadBlocked = () => !autoReadEnabled() || userDisconnectedRef.current || calibratingRef.current;
+  function requestRead() {
+    if (autoReadBlocked()) return;
+    if (active.current || finishingRef.current || expectingReboot.current !== null) { readPending.current = true; return; }
+    // Only a granted SU68 that is present: a read never opens Chrome's chooser by itself.
+    const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
+    void (async () => {
+      const present = (await hid?.getDevices?.().catch(() => []) ?? []).filter(isSu68SettingsDevice).length === 1;
+      if (!present || !mounted.current || autoReadBlocked()) return;
+      if (active.current) readPending.current = true; else void readAll();
+    })();
+  }
+  const requestReadRef = useRef(requestRead);
+  requestReadRef.current = requestRead;
+
+  // Connect (after the UI Disconnect): the user's own read of the keyboard there now.
+  function connect() {
+    userDisconnectedRef.current = false;
+    setUserDisconnected(false);
+    void readAll();
+  }
+
   function disconnect() {
+    userDisconnectedRef.current = true;
+    setUserDisconnected(true);
+    readPending.current = false;
     const flight = active.current ? inFlight.current : null;
     const wasCalibrating = calibratingRef.current;
     const wasFinishing = finishingRef.current && active.current !== null;
@@ -649,7 +702,7 @@ export function useLiveRead() {
     restorePosition: canRestore && previous ? { row: previous.record.row, column: previous.record.column } : null,
     onRead: read, onActivateMagneticBank: activateMagneticBank, onReadInfo: readInfo, onReadPageCrcs: readPageCrcs,
     onReadPage: readPage, onReadLayer1Macro: () => readPage(0x02, true), onReadScene: readScene, onWrite: write,
-    onSave: save, onWriteBatch: writeBatch, onSetRebootSetting: setRebootSetting, rebootConfirmation: (field: J2w68RebootDevField, value: 0 | 1) => rebootConfirmation(live, field, value), onWriteCounterStrafe: writeCounterStrafe, onDisconnect: disconnect, onApply, onResetMagnetic: resetMagnetic, onRestore, canRestore,
+    onSave: save, onWriteBatch: writeBatch, onSetRebootSetting: setRebootSetting, rebootConfirmation: (field: J2w68RebootDevField, value: 0 | 1) => rebootConfirmation(live, field, value), onWriteCounterStrafe: writeCounterStrafe, onDisconnect: disconnect, onConnect: connect, userDisconnected, onAutoRead: requestRead, onApply, onResetMagnetic: resetMagnetic, onRestore, canRestore,
     onApplyMagneticBatch: applyMagneticBatch,
     calibration, calibrationRun,
     calibrationCheck: calibrationCheck && calibrationCheck.page === shownCal ? calibrationCheck.check : null,
