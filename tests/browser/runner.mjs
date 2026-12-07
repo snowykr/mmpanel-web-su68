@@ -15,7 +15,11 @@ const files = readdirSync(import.meta.dirname).filter(name => name.endsWith('.br
 let server, browser, url;
 
 before(async () => {
-  server = await createServer({ configFile: path.join(root, 'vite.config.ts'), server: { host: '127.0.0.1', port: 0, strictPort: false }, logLevel: 'warn' });
+  // No file watching and no HMR: on macOS the watcher can report a source change made just before
+  // the server started, and Vite then reloads the page in the middle of a check ("Execution context
+  // was destroyed").
+  server = await createServer({ configFile: path.join(root, 'vite.config.ts'),
+    server: { host: '127.0.0.1', port: 0, strictPort: false, watch: null, hmr: false }, logLevel: 'warn' });
   await server.listen();
   const { port } = server.httpServer.address();
   url = `http://127.0.0.1:${port}/`;
