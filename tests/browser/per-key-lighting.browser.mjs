@@ -111,10 +111,11 @@ async function run(page, url, scenario) {
         await tab('Press effects');
         // The effect is a tile; choosing it only picks, Set writes it.
         const before = fake.log.writes.length;
+        const ripple = await poll('Ripple tile', () => document.querySelector('[role="group"][aria-labelledby] button.preset-card[aria-label="Ripple"]'));
         const pressTiles = [...document.querySelectorAll('[role="group"][aria-labelledby] button.preset-card')];
         if (pressTiles.length !== 9 || pressTiles.some(tile => !tile.querySelector('svg.effect-icon') || tile.querySelector('svg.effect-icon[data-fallback]')))
           throw Error(`press effect tiles ${pressTiles.length}, some without their own icon`);
-        (await poll('Ripple tile', () => document.querySelector('[role="group"][aria-labelledby] button.preset-card[aria-label="Ripple"]'))).click();
+        ripple.click();
         await new Promise(resolve => setTimeout(resolve, 100));
         if (fake.log.writes.length !== before) throw Error('choosing a press effect tile wrote');
         await click('Set press effect');
