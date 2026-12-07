@@ -108,9 +108,9 @@ main { min-width: 0; padding: var(--space-3) var(--space-5) 4rem; }
 .card-actions { display: flex; gap: var(--space-2); }
 .card-body { display: grid; gap: var(--space-3); padding: var(--space-3) var(--space-4); }
 .field { min-width: 0; display: grid; gap: .3rem; font-size: .8rem; }
-.field > span { color: #cdd3e0; }
+.field > span:not(.number-box) { color: #cdd3e0; }
 .field.inline { display: flex; align-items: center; gap: var(--space-2); }
-.field.inline > span { flex: none; white-space: nowrap; }
+.field.inline > span:not(.number-box) { flex: none; white-space: nowrap; }
 .field input:not([type='range']):not([type='color']):not([type='file']), .field select { min-width: 0; width: 100%; background: var(--raised); border: 1px solid var(--line); border-radius: .4rem; padding: .38rem .45rem; color: inherit; }
 .field input[type='color'] { width: 4rem; height: 2rem; padding: .1rem; background: var(--raised); border: 1px solid var(--line); border-radius: .4rem; }
 .field input[type='range'] { width: 100%; margin: 0; }
@@ -120,7 +120,7 @@ input, progress { accent-color: var(--accent); }
 .row-wrap { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-3) var(--space-5); }
 .field-apply { display: flex; align-items: end; gap: .35rem; }
 .field-apply .field { width: 12rem; }
-.field-apply .field > span { white-space: nowrap; }
+.field-apply .field > span:not(.number-box) { white-space: nowrap; }
 /* The label may be wider than the field: it overflows above the Apply button, and the input keeps the field's width. */
 .field-apply .field { grid-template-columns: minmax(0, 1fr); }
 .check { display: flex; align-items: center; gap: .4rem; font-size: .8rem; }
@@ -145,7 +145,7 @@ legend { font-size: .78rem; color: var(--muted); padding: 0 .3rem; }
 .debug-block { display: grid; gap: var(--space-2); padding-top: var(--space-2); border-top: 1px dashed var(--line); }
 .key-picks { display: grid; grid-template-columns: 7rem repeat(5, minmax(0, 1fr)); gap: var(--space-2); align-items: end; }
 .key-picks-label { font-size: .8rem; color: #cdd3e0; padding-bottom: .5rem; }
-.key-picks .field > span { font-size: .7rem; color: var(--muted); }
+.key-picks .field > span:not(.number-box) { font-size: .7rem; color: var(--muted); }
 
 /* Presets */
 .preset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(6.6rem, 1fr)); gap: .35rem; align-content: start; }
@@ -251,8 +251,8 @@ thead th { color: var(--muted); font-weight: 600; position: sticky; top: 0; back
 .radio-list small { display: block; margin-top: .14rem; }
 .draft-group { display: grid; gap: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--line); }
 .two-up { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; }
-.macro-step { display: grid; grid-template-columns: minmax(0, 1fr) 4rem; gap: .35rem; border-bottom: 1px solid var(--line); padding-bottom: .5rem; }
-.macro-step button { justify-self: start; }
+.macro-step { display: grid; grid-template-columns: minmax(0, 1fr) 6rem; gap: .35rem; border-bottom: 1px solid var(--line); padding-bottom: .5rem; }
+.macro-step > button { justify-self: start; }
 progress { width: 100%; }
 .studio:not(:has(.savebar)) .sidebar { top: 3.25rem; height: calc(100dvh - 3.25rem); }
 
@@ -276,7 +276,7 @@ progress { width: 100%; }
 .workbench .card-body { padding: var(--space-3); gap: .6rem; }
 .workbench .card-head { padding: .5rem var(--space-3); }
 .workbench .field-grid { grid-template-columns: repeat(auto-fill, minmax(11rem, 15rem)); gap: var(--space-2) var(--space-3); }
-.workbench .field > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.workbench .field > span:not(.number-box) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .workbench .button-row .primary, .workbench .button-row .quiet { padding: .38rem .6rem; }
 /* Two groups of an inspector side by side. */
 .inspector-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3) var(--space-5); align-items: start; }
@@ -436,7 +436,7 @@ progress { width: 100%; }
 .inspector-group > .field-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .form-line .field-grid > .colour-field, .form-line .field-grid > .check { width: auto; }
 .form-line > .batch-bar { flex: 1 1 100%; }
-.card-head .field.inline > span { flex: none; overflow: visible; }
+.card-head .field.inline > span:not(.number-box) { flex: none; overflow: visible; }
 
 /* Info: a circled i; its note shows on hover or keyboard focus. The note stays in the DOM;
    while hidden it takes no room, so it never adds a scrollbar. */

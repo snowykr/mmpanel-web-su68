@@ -48,13 +48,13 @@ export async function verifyNumberField(page) {
     changes.length = 0;
     await act(() => setOuter(0));
     await act(() => { up().dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 })); });
-    const atPress = changes.length;
+    const atPress = [changes.length, host.querySelector('[data-editing]') !== null];
     // Outside act(), so each repeat renders before the next, as in the browser.
     globalThis.IS_REACT_ACT_ENVIRONMENT = false;
     await wait(560);
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     await act(() => { up().dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0 })); up().click(); });
-    const held = [atPress, changes.length >= 3, input().value];
+    const held = [...atPress, changes.length >= 3, input().value, host.querySelector('[data-editing]') === null];
     const afterRelease = changes.length;
     await wait(200);
     const stopped = changes.length === afterRelease;
@@ -70,6 +70,15 @@ export async function verifyNumberField(page) {
     await wait(250);
     globalThis.IS_REACT_ACT_ENVIRONMENT = true;
     heldToEnd.push(input().value);
+    // A pointer's press, release and click (detail 1) is one step, not two.
+    await act(() => setOuter(1));
+    changes.length = 0;
+    await act(() => {
+      up().dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 }));
+      up().dispatchEvent(new PointerEvent('pointerup', { bubbles: true, button: 0 }));
+      up().dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+    });
+    const pointerClick = [changes.slice(), input().value];
     // A click on the label text focuses the input and presses nothing.
     changes.length = 0;
     await act(() => host.querySelector('.field > span').click());
@@ -81,7 +90,7 @@ export async function verifyNumberField(page) {
     await act(() => root.unmount());
     host.remove();
     globalThis.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;
-    return { clicks, atMax, atMin, above, fromEmpty, held, stopped, heldToEnd, labelClick, disabled };
+    return { clicks, atMax, atMin, above, fromEmpty, held, stopped, heldToEnd, pointerClick, labelClick, disabled };
   });
   assert.deepEqual(result, {
     clicks: ['4', [3, 4]],
@@ -89,12 +98,13 @@ export async function verifyNumberField(page) {
     atMin: [true, false],
     above: [true, false, '5'],
     fromEmpty: '0',
-    held: [1, true, String(result.held[2])],
+    held: [1, true, true, String(result.held[3]), true],
     stopped: true,
     heldToEnd: ['5', true, '1'],
+    pointerClick: [[2], '2'],
     labelClick: [true, 0],
     disabled: [true, true],
   });
-  assert.ok(Number(result.held[2]) >= 3, `holding repeats (reached ${result.held[2]})`);
+  assert.ok(Number(result.held[3]) >= 3, `holding repeats (reached ${result.held[3]})`);
   return result;
 }

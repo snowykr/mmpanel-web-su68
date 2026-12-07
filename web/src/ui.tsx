@@ -22,6 +22,8 @@ export function NumberField({ label, value, min, max, disabled, onChange }: {
   const latest = useRef({ value, onChange });
   latest.current = { value, onChange };
   const repeat = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // While a held button repeats, the box holds auto-save (data-editing): a hold sends no input events.
+  const [repeating, setRepeating] = useState(false);
   // One step; false when the value cannot move (at an end), which also ends a repeat.
   const step = (direction: 1 | -1) => {
     const { value: from, onChange: change } = latest.current;
@@ -30,7 +32,7 @@ export function NumberField({ label, value, min, max, disabled, onChange }: {
     change(next);
     return true;
   };
-  const stop = () => { if (repeat.current !== null) clearTimeout(repeat.current); repeat.current = null; };
+  const stop = () => { if (repeat.current !== null) clearTimeout(repeat.current); repeat.current = null; setRepeating(false); };
   // A release anywhere (a button disabled at its end gets no pointerup of its own)
   // or the window losing focus ends a repeat.
   useEffect(() => {
@@ -49,6 +51,7 @@ export function NumberField({ label, value, min, max, disabled, onChange }: {
     stop();
     if (!step(direction)) return;
     const again = (delay: number) => { repeat.current = setTimeout(() => { if (step(direction)) again(60); else stop(); }, delay); };
+    setRepeating(true);
     again(400);
   };
   const button = (direction: 1 | -1) => {
@@ -67,7 +70,7 @@ export function NumberField({ label, value, min, max, disabled, onChange }: {
   };
   return (
     <label className="field"><span>{label}</span>
-      <span className="number-box">
+      <span className="number-box" data-editing={repeating ? '' : undefined}>
         <input type="number" inputMode="numeric" min={min} max={max} step={1} value={Number.isNaN(value) ? '' : value} disabled={disabled}
           onChange={event => onChange(event.currentTarget.value === '' ? NaN : Number(event.currentTarget.value))} />
         <span className="number-steps">{button(1)}{button(-1)}</span>
