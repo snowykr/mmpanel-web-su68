@@ -162,9 +162,9 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit, onPreview,
   const shown = drag ?? typed ?? raw;
   const commit = (value: number | null) => { if (value !== null && raw !== undefined && value !== raw) onCommit(value); };
   // A stored value outside the range (or between zero and the floor) is never pulled into the
-  // range by a step. The number field then carries no min and max: the browser's own step (spin
-  // buttons, wheel) would otherwise jump to the range's end, a valid value that leaving the field
-  // writes. Without them it moves one step from the stored value, which is refused like a typed one.
+  // range by a step. The field is then a text field: the browser has no step of its own there
+  // (spin buttons, wheel), which would jump to the range's end or across the floor and give a
+  // valid value that leaving the field writes. Typing still replaces the value.
   const outside = raw !== undefined && (raw < limit.min || raw > limit.max || (raw > 0 && raw < floor));
   // The slider keeps its own range in debug mode too, so a value the field takes can still sit
   // beyond the slider's end.
@@ -209,7 +209,8 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit, onPreview,
         }}
         onKeyUp={() => { keyboard.current = false; stepping.current = false; endDrag(); }} />
       <span className="travel-number">
-        <input type="number" inputMode="decimal" aria-label={`${label} (mm)`} min={outside ? undefined : limit.min / TRAVEL_RAW_PER_MM} max={outside ? undefined : limit.max / TRAVEL_RAW_PER_MM} step={1 / TRAVEL_RAW_PER_MM}
+        <input type={outside ? 'text' : 'number'} inputMode="decimal" aria-label={`${label} (mm)`}
+          min={outside ? undefined : limit.min / TRAVEL_RAW_PER_MM} max={outside ? undefined : limit.max / TRAVEL_RAW_PER_MM} step={outside ? undefined : 1 / TRAVEL_RAW_PER_MM}
           disabled={disabled} aria-invalid={text !== null && typed === null ? true : undefined}
           title={`${travelMm(limit.min)}–${travelMm(limit.max)} mm`}
           value={text ?? (shown === undefined ? '' : travelMm(shown))}

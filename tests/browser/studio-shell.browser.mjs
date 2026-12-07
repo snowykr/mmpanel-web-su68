@@ -50,6 +50,8 @@ export async function verifySaveAll(page, url) {
 // autoUnknown: a direct edit that was sent and not confirmed lists its bank as "outcome unknown";
 //              after Read keyboard and a later edit of that bank auto-save sends no save, and the
 //              Save button does.
+// autoGap:     an edit made right after one automatic save, while the queue moves on, is not saved
+//              by that queue: it waits for its own quiet period.
 // autoEq:      an EQ send that changes nothing readable ("sent, but not confirmed") is listed as
 //              "outcome unknown" too: a later confirmed write of that table is not auto-saved, and
 //              the Save button saves. (An EQ send that changes the preset is verified and saved.)
@@ -57,7 +59,7 @@ export async function verifySaveAll(page, url) {
 //              reason: no save frame for it and no layer selection.
 export async function verifyAutoSave(page, url) {
   return { auto: await run(page, url, 'auto'), autoFail: await run(page, url, 'autoFail'), autoBlocked: await run(page, url, 'autoBlocked'),
-    autoUnknown: await run(page, url, 'autoUnknown'), autoEq: await run(page, url, 'autoEq') };
+    autoUnknown: await run(page, url, 'autoUnknown'), autoEq: await run(page, url, 'autoEq'), autoGap: await run(page, url, 'autoGap') };
 }
 
 const mcPage = '030000ff00ff70170000000000001027000000000000b80b000000000000c409000000000000d4300000000000008813000000ff00ff0000000000ff00ffe803000000ff00ff8813000000ff00ff8813000000ff00ffc409000000ff00ff9411000000ff00ffb0040000';
@@ -454,6 +456,25 @@ async function run(page, url, scenario) {
           await poll('saved by the button', () => frames('08c9') === 1 && count().includes('All saved'));
           return { ...shared(), alert, listed, afterEdit };
         }
+        if (scenario === 'autoGap') {
+          // An M1 edit, then Lighting: the queue saves M1 once edits pause.
+          await key('Q');
+          await setTravel('Actuation point', '0.850');
+          await nav('Lighting');
+          const backLight = () => document.querySelector('[role="switch"][aria-label="Back Light"]:not([disabled])');
+          await poll('M1 saved', () => frames('08c9') === 1, 8000);
+          // Right after that save, while the queue moves on, the user switches Back Light.
+          let clicked = 0;
+          for (let i = 0; i < 400 && !clicked; i++) {
+            const button = backLight();
+            // As a pointer clicks: pointerdown, then click.
+            if (button) { button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); button.click(); clicked = performance.now(); } else await wait(5);
+          }
+          await poll('settings saved', () => frames('08f2') === 1, 8000);
+          const gap = Math.round(performance.now() - clicked);
+          await idle();
+          return { ...shared(), gap, saves: [frames('08c9'), frames('08f2')], final: count() };
+        }
         if (scenario === 'autoEq') {
           await nav('Lighting');
           (await poll('EQ preset', () => document.querySelector('[aria-label="Backlight preset"] button[aria-label^="EQ"]:not([disabled])'))).click();
@@ -651,6 +672,10 @@ async function run(page, url, scenario) {
       assert.equal(result.listed, '1 unsaved ▾', 'the bank of the unconfirmed edit is listed');
       assert.deepEqual(result.afterEdit, [2, 0, '2 unsaved ▾', ['Not saved automatically (M1): press Save.']],
         'after the re-read and a later edit of the bank, auto-save still sends no save');
+    } else if (scenario === 'autoGap') {
+      assert.ok(result.gap >= 1900, `an edit made between two automatic saves waits for its own quiet period (saved after ${result.gap} ms)`);
+      assert.deepEqual(result.saves, [1, 1]);
+      assert.equal(result.final, 'All saved ▾');
     } else if (scenario === 'autoEq') {
       assert.match(result.alert, /sent, but not confirmed/);
       assert.equal(result.listed, '1 unsaved ▾');

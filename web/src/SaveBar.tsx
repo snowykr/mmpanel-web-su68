@@ -121,6 +121,15 @@ export function SaveBar({ busy, scene, unsaved, selfSavedUnknown, onSave, onRead
     const changed = latest.current.unsaved.filter(entry => before.get(entry.family) !== signatureOf(entry)).map(entry => entry.family);
     if (changed.length) setLeftByRun(current => new Set([...current, ...changed]));
   }, [hold, holdOffersSaves]);
+  // When the user last edited, pressed or typed anything. An automatic queue starts each table's
+  // save only after a full quiet period, so an edit made between two of its saves is not saved
+  // without one: the queue stops there and starts again once edits pause.
+  const lastActivity = useRef(0);
+  useEffect(() => {
+    const mark = () => { lastActivity.current = Date.now(); };
+    for (const name of activityEvents) document.addEventListener(name, mark, true);
+    return () => { for (const name of activityEvents) document.removeEventListener(name, mark, true); };
+  }, []);
   const latestSaveAll = useRef(saveAll);
   latestSaveAll.current = saveAll;
   useEffect(() => {
@@ -154,7 +163,7 @@ export function SaveBar({ busy, scene, unsaved, selfSavedUnknown, onSave, onRead
         if (!entry) continue;
         const action = saveActionOf(family, now.busy, now.scene);
         if (auto) {
-          if (!now.autoSave || now.hold || now.failed || autoSaveHold()) return;
+          if (!now.autoSave || now.hold || now.failed || autoSaveHold() || Date.now() - lastActivity.current < autoSaveIdleMs) return;
           if (!autoDue(entry, action)) continue;
         } else if (action.blocked) { setQueueNote(`Stopped before ${familyLabels[family]}: ${action.reason || 'not ready.'}`); return; }
         await saveOne(family, action);
