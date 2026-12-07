@@ -21,7 +21,7 @@ export type FnEntry = {
   row: number; column: number;
   /** Held with Fn besides the key (the layer keys need Right Alt). */
   withRightAlt?: boolean;
-  /** MMPanel's board legend. */
+  /** MMPanel's board legend (empty where its board shows none: Q and A are only in its list). */
   label: string;
   /** MMPanel's list name, when it differs from the legend. */
   name?: string;
@@ -40,7 +40,7 @@ export const su68FnLayer: readonly FnEntry[] = [
   ...fKeys,
   { row: 0, column: 13, label: 'Calc', group: 'key' },
   { row: 1, column: 0, label: 'Back On/Off', group: 'switch', state: { kind: 'light', field: 'buttomActived' } },
-  { row: 1, column: 1, label: 'Mode', name: 'Switch light mode', group: 'switch' },
+  { row: 1, column: 1, label: '', name: 'Switch light mode', group: 'switch' },
   { row: 1, column: 9, label: 'RST', group: 'reset', measured: true,
     warning: 'Factory reset: every setting and the calibration return to the factory state.' },
   { row: 1, column: 10, label: 'Print', group: 'key' },
@@ -49,7 +49,7 @@ export const su68FnLayer: readonly FnEntry[] = [
   { row: 1, column: 13, label: 'Enter On/Off', group: 'switch', state: { kind: 'light', field: 'enterActived' } },
   { row: 1, column: 14, label: 'Mute', group: 'key' },
   { row: 2, column: 0, label: 'Under On/Off', group: 'switch', state: { kind: 'light', field: 'circleActived' } },
-  { row: 2, column: 1, label: 'U mode', name: 'Switch Under light', group: 'switch' },
+  { row: 2, column: 1, label: '', name: 'Switch Under light', group: 'switch' },
   { row: 2, column: 4, label: 'Pair', group: 'mode' },
   { row: 2, column: 5, label: 'RT 1', group: 'travel', state: { kind: 'bank', value: 0 } },
   { row: 2, column: 6, label: 'RT 2', group: 'travel', state: { kind: 'bank', value: 1 } },

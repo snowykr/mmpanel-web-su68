@@ -25,6 +25,7 @@ test("MMPanel's board legends sit on the keys its screenshots show", () => {
   assert.equal(legend.ESC, '3x Bri');
   assert.equal(legend.BACK, 'Calc');
   assert.equal(legend.TAB, 'Back On/Off');
+  assert.deepEqual([legend.Q, legend.A], ['', ''], 'MMPanel lists Q and A but shows no legend on them');
   // MMPanel's board draws RST on I, but its list says O and Fn + O was measured as the factory reset.
   assert.equal(legend.O, 'RST');
   assert.equal(legend.I, undefined);

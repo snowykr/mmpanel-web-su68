@@ -39,7 +39,7 @@ export function KeymapFn({ scene }: WriteProps) {
             aria-label={entry ? `${fnCombo(entry, label)}: ${entry.name ?? entry.label}${state ? `, ${state}` : ''}` : undefined}
             aria-hidden={entry ? undefined : true}>
             <span className="key-label">{label}</span>
-            {entry && <span className="key-value">{entry.label}</span>}
+            {entry?.label && <span className="key-value">{entry.label}</span>}
           </div>
         );
       }} />
