@@ -109,6 +109,14 @@ async function run(page, url, scenario) {
         await click('Set breathing colour');
         notes.push(await note('Breathing colour on E: verified by complete readback'));
         await tab('Press effects');
+        // The effect is a tile; choosing it only picks, Set writes it.
+        const before = fake.log.writes.length;
+        const pressTiles = [...document.querySelectorAll('[role="group"][aria-labelledby] button.preset-card')];
+        if (pressTiles.length !== 9 || pressTiles.some(tile => !tile.querySelector('svg.effect-icon') || tile.querySelector('svg.effect-icon[data-fallback]')))
+          throw Error(`press effect tiles ${pressTiles.length}, some without their own icon`);
+        (await poll('Ripple tile', () => document.querySelector('[role="group"][aria-labelledby] button.preset-card[aria-label="Ripple"]'))).click();
+        await new Promise(resolve => setTimeout(resolve, 100));
+        if (fake.log.writes.length !== before) throw Error('choosing a press effect tile wrote');
         await click('Set press effect');
         notes.push(await note('Press effect on E: verified by complete readback'));
         await poll('unsaved MixTop entry', () => unsaved().includes('Device settings & lighting: Static colour on E'));
@@ -145,7 +153,7 @@ async function run(page, url, scenario) {
       assert.deepEqual(result.writes.slice(0, 3), [
         '08080103010101ffff0000000000000000000000', // static colour: on, mode 1, A ff R ff G 00 B 00
         '08080103010102000000ff000000000000000000', // breathing: mode 2, stored breath A 00, R 00 G 00 B ff
-        '0809010000030100010001ff0000000000000000', // press effect: SINGLE, custom 1, R ff G 00 B 00
+        '0809010000030100040001ff0000000000000000', // press effect: RIPPLE (byte 8 = 4, its tile), custom 1, R ff G 00 B 00
       ]);
       assert.match(result.writes[3], /^08c500/);
       assert.deepEqual(result.writes.slice(4), [

@@ -148,12 +148,24 @@ legend { font-size: .78rem; color: var(--muted); padding: 0 .3rem; }
 .key-picks .field > span:not(.number-box) { font-size: .7rem; color: var(--muted); }
 
 /* Presets */
-.preset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(6.6rem, 1fr)); gap: .35rem; align-content: start; }
+.preset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.2rem, 1fr)); gap: .35rem; align-content: start; }
 .preset-card { display: flex; flex-direction: column; align-items: flex-start; gap: .2rem; min-height: 2.5rem; padding: .35rem .55rem; text-align: left;
   background: var(--raised); color: inherit; border: 1px solid var(--line); border-radius: .5rem; font-size: .82rem; font-weight: 600; }
 .preset-card:hover:not(:disabled) { border-color: #56628f; }
 .preset-card[aria-pressed='true'] { border-color: var(--accent); background: var(--accent-soft); }
 .preset-card small { font-weight: 400; }
+/* An effect tile: its icon beside the name, and the Active marker or a note under the name. */
+.preset-card:has(> .effect-icon) { display: grid; grid-template-columns: 1.5rem minmax(0, 1fr); column-gap: .5rem; row-gap: .15rem; align-items: center; }
+.preset-card > .effect-icon { grid-row: 1 / span 2; width: 1.5rem; height: 1.5rem; color: #8f98b3; }
+.preset-card:not(:has(> .preset-extra)) > .effect-icon { grid-row: 1; }
+.preset-card[aria-pressed='true'] > .effect-icon, .preset-card:hover:not(:disabled) > .effect-icon { color: var(--accent); }
+.preset-name { min-width: 0; overflow-wrap: anywhere; line-height: 1.2; }
+.preset-extra { display: flex; align-items: center; gap: .35rem; min-width: 0; }
+.field-grid > .tile-field { grid-column: 1 / -1; }
+.form-line .field-grid > .tile-field { flex-basis: 100%; width: 100%; }
+/* A few effects (press effects): one row of tiles, each as wide as its name. */
+.tile-field .preset-grid { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: max-content; justify-content: start; }
+.tile-field .preset-card { min-width: 8.2rem; }
 .preset-detail { display: grid; gap: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--line); }
 .preset-list { display: grid; gap: .2rem; margin: 0; padding: 0; list-style: none; }
 .preset-list li, .preset-form { display: flex; justify-content: space-between; align-items: end; gap: var(--space-2); }

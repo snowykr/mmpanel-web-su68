@@ -111,11 +111,18 @@ async function run(page, url, scenario) {
         await nav('Lighting');
         await click('Read lighting');
         await note('Active: Normal');
+        // Every named effect tile has its own icon; only raw modes fall back.
+        const fallbacks = group => [...document.querySelectorAll(`[role="group"][aria-label="${group}"] button.preset-card`)]
+          .filter(tile => tile.querySelector('svg.effect-icon[data-fallback]')).map(tile => tile.getAttribute('aria-label'));
+        const presetTiles = document.querySelectorAll('[role="group"][aria-label="Backlight preset"] button.preset-card').length;
+        if (presetTiles !== 25 || fallbacks('Backlight preset').length) throw Error(`preset tiles ${presetTiles}, without an icon: ${fallbacks('Backlight preset')}`);
         (await poll('Dark preset', () => document.querySelector('button.preset-card[aria-label="Dark"]:not([disabled])'))).click();
         await click('Apply preset');
         notes.push(await note('Backlight preset Dark: verified by complete readback'));
         await tab('Underglow');
         await note('Active: Breath');
+        const underglowTiles = document.querySelectorAll('[role="group"][aria-label="Underglow mode"] button.preset-card').length;
+        if (underglowTiles !== 16 || fallbacks('Underglow mode').join() !== 'Mode 0,Mode 14,Mode 15') throw Error(`underglow tiles ${underglowTiles}, without an icon: ${fallbacks('Underglow mode')}`);
         (await poll('mode 15', () => document.querySelector('button.preset-card[aria-label="Mode 15"]:not([disabled])'))).click();
         await click('Apply mode');
         notes.push(await note('Underglow Mode 15: verified by complete readback'));
