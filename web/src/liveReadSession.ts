@@ -274,14 +274,15 @@ export function sceneFromSnapshot(snapshot: LiveSnapshot): LiveScene {
 }
 
 // Newer images replace older ones of the same device; a different device starts over.
-// An image read again with the same bytes keeps its object, so what is bound to it (a tile picked
-// but not applied, a choice made on that page) survives a re-read that changed nothing.
-export function mergeLiveScene(current: LiveScene | null, next: LiveScene): LiveScene {
+// `keepUnchanged` (automatic reads): an image read again with the same bytes keeps its object, so
+// what is bound to it (a tile picked but not applied) survives a re-read that changed nothing. An
+// explicit read replaces every image it read, returning every choice to the device value.
+export function mergeLiveScene(current: LiveScene | null, next: LiveScene, keepUnchanged = false): LiveScene {
   if (!current || !isSameLiveDevice(current, next)) return next;
   const images = { ...current.images };
   for (const [key, image] of Object.entries(next.images) as [J2w68ImageKey, Uint8Array | undefined][]) {
     const old = images[key];
-    if (!image || !old || old.length !== image.length || old.some((byte, i) => byte !== image[i])) images[key] = image;
+    if (!keepUnchanged || !image || !old || old.length !== image.length || old.some((byte, i) => byte !== image[i])) images[key] = image;
   }
   const merged: LiveScene = { images, bankTokens: { ...current.bankTokens, ...next.bankTokens } };
   return bind(merged, boundDevice(next));

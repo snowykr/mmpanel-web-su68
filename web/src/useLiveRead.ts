@@ -61,6 +61,8 @@ function message(failure: unknown) {
 
 // The shortest time between a full read and a read on returning to the window.
 export const focusReadMinMs = 3000;
+// How long a read on returning to the window waits for the input that brought it back.
+export const focusReadDelayMs = 300;
 
 // What an automatic read sees of WebHID: the granted devices, and a chooser that always
 // refuses (NoGrantedSu68), so a read nobody clicked for never shows Chrome's device picker.
@@ -132,6 +134,11 @@ export function useLiveRead() {
   const userDisconnectedRef = useRef(false);
   // A read asked for while another task ran: done when that task ends.
   const readPending = useRef(false);
+  // After a calibration that may still be running on the keyboard (not confirmed, or a failed start):
+  // no automatic read until an explicit read, or until the keyboard leaves the bus.
+  const autoHeld = useRef(false);
+  // A presence check of requestRead in flight: another request then waits for it.
+  const presenceCheck = useRef(false);
   const mounted = useRef(true);
   // Every transition goes through the pure module; the ref lets a task read the
   // state it started from without waiting for a render.
@@ -162,8 +169,9 @@ export function useLiveRead() {
     // A disconnect discards the keyboard's RAM edits: drop the images, the
     // snapshot, the restore handle and the unsaved list of that device.
     const onDisconnect = (event: Event) => {
-      // A read queued for a keyboard that has now left is dropped.
+      // A read queued for a keyboard that has now left is dropped; a keyboard that left is no longer calibrating.
       readPending.current = false;
+      autoHeld.current = false;
       setAutoWaiting(false);
       const rebooting = expectingReboot.current;
       if (rebooting && hidDisconnected(liveRef.current, event) !== liveRef.current) {
@@ -188,7 +196,8 @@ export function useLiveRead() {
     // restart or a reboot) is read by itself.
     const onConnect = (event: Event) => {
       const device = (event as Event & { device?: HidDeviceMetadata }).device;
-      if (device && isSu68SettingsDevice(device)) requestReadRef.current();
+      // A hidden tab leaves the keyboard alone (MMPanel may be using it); its return to view reads.
+      if (device && isSu68SettingsDevice(device) && document.visibilityState !== 'hidden') requestReadRef.current();
     };
     hid.addEventListener('disconnect', onDisconnect);
     hid.addEventListener('connect', onConnect);
@@ -218,6 +227,7 @@ export function useLiveRead() {
     // An automatic read keeps the alert of a write or save it follows (it holds auto-save, and the
     // read does not answer it); a read's own failure is answered by the next read.
     if (!automatic || readFailedRef.current) setError(null);
+    if (!automatic && flight === null) autoHeld.current = false;
     setReadFailed(false);
     if (automatic) setAutoWaiting(false);
     const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
@@ -250,15 +260,19 @@ export function useLiveRead() {
   // calibrated nothing is read or queued.
   // Also nothing while the calibration end frame waits for the restart: if the keyboard does not
   // restart it may still be calibrating; if it does, its return is read on the connect event.
-  const autoReadBlocked = () => !autoReadEnabled() || userDisconnectedRef.current || calibratingRef.current || finishingRef.current;
+  const autoReadBlocked = () => !autoReadEnabled() || userDisconnectedRef.current || calibratingRef.current || finishingRef.current
+    || autoHeld.current;
   function requestRead() {
     if (autoReadBlocked()) { setAutoWaiting(false); return; }
     setAutoWaiting(true);
     if (active.current || expectingReboot.current !== null) { readPending.current = true; return; }
     // Only a granted SU68 that is present: a read never opens Chrome's chooser by itself.
+    if (presenceCheck.current) return;
+    presenceCheck.current = true;
     const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
     void (async () => {
       const present = (await hid?.getDevices?.().catch(() => []) ?? []).filter(isSu68SettingsDevice).length === 1;
+      presenceCheck.current = false;
       if (!present || !mounted.current || autoReadBlocked()) { setAutoWaiting(false); return; }
       if (active.current) readPending.current = true; else void readKeyboard(true);
     })();
@@ -270,15 +284,28 @@ export function useLiveRead() {
   // changed on it meanwhile (Fn chords, another program). Only when idle, not while a value is
   // being typed or dragged, and at most once per focusReadMinMs after the last full read.
   const lastFullRead = useRef(0);
+  // The read waits focusReadDelayMs, so the click that brought the window back lands first; any
+  // pointer, key or click input in that time cancels it.
   useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const cancel = () => { if (timer !== null) { clearTimeout(timer); timer = null; } };
     const onReturn = () => {
-      if (document.visibilityState !== 'visible' || active.current) return;
-      if (performance.now() - lastFullRead.current < focusReadMinMs || document.querySelector('[data-editing]')) return;
-      requestReadRef.current();
+      if (document.visibilityState !== 'visible' || timer !== null) return;
+      timer = setTimeout(() => {
+        timer = null;
+        if (active.current || performance.now() - lastFullRead.current < focusReadMinMs || document.querySelector('[data-editing]')) return;
+        requestReadRef.current();
+      }, focusReadDelayMs);
     };
     window.addEventListener('focus', onReturn);
     document.addEventListener('visibilitychange', onReturn);
-    return () => { window.removeEventListener('focus', onReturn); document.removeEventListener('visibilitychange', onReturn); };
+    for (const type of ['pointerdown', 'keydown', 'click']) window.addEventListener(type, cancel, true);
+    return () => {
+      cancel();
+      window.removeEventListener('focus', onReturn);
+      document.removeEventListener('visibilitychange', onReturn);
+      for (const type of ['pointerdown', 'keydown', 'click']) window.removeEventListener(type, cancel, true);
+    };
   }, []);
 
   // Connect (after the UI Disconnect): the user's own read of the keyboard there now.
@@ -350,12 +377,17 @@ export function useLiveRead() {
         // Every section's images, plus the Key travel snapshot of the viewed bank
         // (the active bank on the first read; the tab only moves then).
         setLive(state => adoptFullRead(state, scene, bankRef.current,
-          fullReadRef.current !== null && state.scene !== null && isSameLiveDevice(fullReadRef.current.scene, state.scene)));
+          fullReadRef.current !== null && state.scene !== null && isSameLiveDevice(fullReadRef.current.scene, state.scene), automatic));
         if (liveRef.current.snapshot) setBank(liveRef.current.snapshot.bank);
         clearDisconnectedNote();
         if (scene.firmware) { setFirmware(scene.firmware); setFullRead({ firmware: scene.firmware, scene }); }
+        lastFullRead.current = performance.now();
       },
-      failure => { if (failure instanceof NoGrantedSu68) { setAutoWaiting(false); return false; } setReadFailed(true); },
+      failure => {
+        lastFullRead.current = performance.now();
+        if (failure instanceof NoGrantedSu68) { setAutoWaiting(false); return false; }
+        setReadFailed(true);
+      },
       null, automatic);
   }
 
@@ -552,6 +584,8 @@ export function useLiveRead() {
       result => {
         let note: LiveNote | undefined;
         setLive(state => { const next = afterCalibration(state, result); note = next.note; return next.state; });
+        // The keyboard did not restart, or the start frame may have landed: it may still be calibrating.
+        if (result.startFailed || !result.disconnected) autoHeld.current = true;
         if (result.disconnected || result.startFailed) {
           // Studio has no keyboard after the restart, or cannot trust what it showed after a failed
           // start frame: clear the rest as the UI Disconnect does.
@@ -563,7 +597,7 @@ export function useLiveRead() {
         }
         setWriteNote(note ?? null);
       },
-      failure => started ? `${message(failure)} ${calibrationInterruptedNote}` : undefined,
+      failure => { if (!started) return undefined; autoHeld.current = true; return `${message(failure)} ${calibrationInterruptedNote}`; },
       { families: [], label: 'Calibration', owner, noReread: true },
     );
   }

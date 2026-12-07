@@ -13,7 +13,8 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 //             settings frame.
 // replug:     the cable is unplugged; a connect event while it is away (stale)
 //             reads nothing and shows no alert, nor does one whose keyboard leaves
-//             between the presence check and the read (no chooser); plugged back in, Studio reads the
+//             between the presence check and the read (no chooser); plugged back in
+//             (with a second connect event in the same tick), Studio reads the
 //             returning keyboard once by itself, again without a settings frame.
 // disconnect: after the UI Disconnect, a replug and a focus read nothing;
 //             Connect reads the keyboard; after another Disconnect no read button
@@ -39,14 +40,18 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 //             picked but not applied survives a re-read that changed nothing; a
 //             change made on the keyboard meanwhile (active bank M2) shows after
 //             the tab is shown again; a second return within 3 s, or one while a
-//             value is being edited, reads nothing. No settings frame.
+//             value is being edited, reads nothing; focus and visibilitychange
+//             together read once; a click right after focus is written and
+//             cancels that read.
+// focusSave:  auto-save on: an edit, then a return to the window inside the quiet
+//             period: the read runs and the save goes out once afterwards.
 // off:        with `?autoread=0` the connect screen is shown and nothing is read.
 export async function verifyAutoRead(page, url) {
   const open = await run(page, url, 'open');
   assert.deepEqual(open, { onboarding: false, firmware: '1.5.7', bank: 'M1', versionReads: 1, writes: [], readButtons: [false, 0], flashed: false },
     'a granted keyboard opens Studio and is read once, with no settings frame');
   const replug = await run(page, url, 'replug');
-  assert.deepEqual(replug, { stale: [0, 1, true], race: [0, 0, true], versionReads: 2, writes: [], firmware: '1.5.7' },
+  assert.deepEqual(replug, { stale: [0, 1, true], race: [0, 0, true], versionReads: 2, writes: [], firmware: '1.5.7', hidden: [0, 1] },
     'a stale connect event reads nothing; the returning keyboard is read once by itself');
   const disconnect = await run(page, url, 'disconnect');
   assert.deepEqual(disconnect, { afterDisconnect: [1, true], afterConnect: [2, '1.5.7'], afterRead: [true, 3, true, false], writes: [] },
@@ -81,11 +86,14 @@ export async function verifyAutoRead(page, url) {
   assert.ok(saveUnconfirmed.hold.includes('Auto-save waits after a problem.'), `the hold stays (${saveUnconfirmed.hold})`);
   assert.ok(saveUnconfirmed.versionReads >= 3, 'an automatic read followed the unconfirmed save');
   const focus = await run(page, url, 'focus');
-  assert.deepEqual(focus, { picked: true, afterFocus: [2, true], afterVisible: [3, 'M2'], soon: 3, editing: 3, writes: [] },
+  // click: the write's firmware gate reads DEV_INFO once (4); no full read follows.
+  assert.deepEqual(focus, { picked: true, afterFocus: [2, true], afterVisible: [3, 'M2'], soon: 3, editing: 3, click: [1, '0811', 4] },
     'a return to the window reads again, keeps an unapplied pick, shows outside changes, and is rate-limited');
+  const focusSave = await run(page, url, 'focusSave');
+  assert.deepEqual(focusSave, { reads: 1, saves: 1, count: 'All saved ▾' }, 'a return to the window during the quiet period reads, then the save goes out once');
   const off = await run(page, url, 'off');
   assert.deepEqual(off, { onboarding: true, pagesRead: 0, versionReads: 0 }, '?autoread=0 shows the connect screen and reads nothing');
-  return { open, replug, disconnect, fps, bank, afterFail, saveThrows, saveUnconfirmed, focus, off };
+  return { open, replug, disconnect, fps, bank, afterFail, saveThrows, saveUnconfirmed, focus, focusSave, off };
 }
 
 async function run(page, url, scenario) {
@@ -125,7 +133,7 @@ async function run(page, url, scenario) {
     const target = new URL(url);
     target.searchParams.set('debug', '0');
     target.searchParams.set('autoread', scenario === 'off' ? '0' : '1');
-    if (scenario.startsWith('save')) target.searchParams.set('autosave', '1');
+    if (scenario.startsWith('save') || scenario === 'focusSave') target.searchParams.set('autosave', '1');
     await page.goto(target.href);
     assert.equal(new URL(await page.url()).origin, origin);
     return await page.evaluate(async scenario => {
@@ -197,6 +205,8 @@ async function run(page, url, scenario) {
         const pressed = () => document.querySelector(`[role="group"][aria-label="Backlight preset"] button.preset-card[aria-label="${label}"]`)?.getAttribute('aria-pressed') === 'true';
         const picked = await poll('the pick', pressed);
         await wait(3100);
+        // Focus and visibilitychange together (as returning to a tab fires both): one read.
+        back('visibilitychange');
         back('focus');
         await poll('the read on focus', () => fake.log.versionReads === 2 && idle());
         await wait(200);
@@ -217,7 +227,37 @@ async function run(page, url, scenario) {
         back('focus');
         await wait(500);
         marker.remove();
-        return { picked, afterFocus, afterVisible, soon, editing: fake.log.versionReads, writes: [...fake.log.writes] };
+        const editing = fake.log.versionReads;
+        // The click that brings the window back lands first: the Back Light switch writes, and the
+        // read that click cancelled does not follow.
+        await wait(3100);
+        back('focus');
+        await wait(50);
+        (await poll('Back Light', () => document.querySelector('[role="switch"][aria-label="Back Light"]:not([disabled])'))).click();
+        await poll('the Back Light write', () => fake.log.writes.length === 1 && idle());
+        await wait(800);
+        return { picked, afterFocus, afterVisible, soon, editing, click: [fake.log.writes.length, fake.log.writes[0]?.slice(0, 4), fake.log.versionReads] };
+      }
+      if (scenario === 'focusSave') {
+        await wait(3100);
+        // Only a full read reads the Programming pages 0x02, 0x04 and 0x13 (a magnetic write or save
+        // reads DEV_INIT, 0x18 and the banks).
+        const fullReads = () => fake.log.requests.join(',').split('2,4,19,').length - 1;
+        const reads = fullReads();
+        const cell = await poll('Space key', () => document.querySelector('button[aria-label="SPACE, row 4, column 5"]'));
+        cell.click();
+        await poll('Space key selected', () => cell.getAttribute('aria-pressed') === 'true');
+        const field = await poll('Actuation point field', () => document.querySelector('input[type="number"][aria-label="Actuation point (mm)"]:not([disabled])'));
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, '0.950');
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+        field.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+        await poll('the write', () => fake.log.writes.length === 1 && idle());
+        window.dispatchEvent(new Event('focus'));
+        await poll('the save', () => fake.log.writes.some(frame => frame.startsWith('08c9')) && idle());
+        await wait(3000);
+        return { reads: fullReads() - reads,
+          saves: fake.log.writes.filter(frame => frame.startsWith('08c9')).length,
+          count: document.querySelector('.unsaved-toggle')?.textContent };
       }
       if (scenario === 'saveThrows' || scenario === 'saveUnconfirmed') {
         const failure = scenario === 'saveThrows' ? 'did not complete' : 'was not confirmed';
@@ -304,9 +344,22 @@ async function run(page, url, scenario) {
         fake.hid.getDevices = getDevices;
         fake.hid.requestDevice = requestDevice;
         fake.replug();
+        // A second connect in the same tick (as two interfaces of one keyboard can announce): one read.
+        fake.hid.dispatchEvent(Object.assign(new Event('connect'), { device: fake.device }));
         await poll('the read of the returning keyboard', () => fake.log.versionReads === 2 && status('firmware') === '1.5.7' && idle());
         await wait(500);
-        return { stale, race, versionReads: fake.log.versionReads, writes: [...fake.log.writes], firmware: status('firmware') };
+        const versionReads = fake.log.versionReads;
+        // A hidden tab leaves a replugged keyboard alone (MMPanel may be using it); showing the tab reads it.
+        await wait(3100);
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+        fake.unplug();
+        fake.replug();
+        await wait(800);
+        const whileHidden = fake.log.versionReads - versionReads;
+        delete document.visibilityState;
+        document.dispatchEvent(new Event('visibilitychange'));
+        await poll('the read when shown', () => fake.log.versionReads === versionReads + 1 && status('firmware') === '1.5.7' && idle());
+        return { stale, race, versionReads, writes: [...fake.log.writes], firmware: status('firmware'), hidden: [whileHidden, fake.log.versionReads - versionReads] };
       }
       // disconnect
       button('Disconnect').click();
