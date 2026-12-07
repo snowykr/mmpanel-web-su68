@@ -45,9 +45,12 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 //               why (the hold could not outlive a reload).
 // preReadUnplug: the keyboard leaves during the start's pre-read: no frame, and
 //               no hold is left behind.
+// preReadOtherTab: the same while another tab stored its own hold: that hold stays.
+// endRejected:  the end frame lands and the keyboard restarts, but its send
+//               rejects: not confirmed, and the hold stays.
 export async function verifyCalibration(page, url) {
   const out = {};
-  for (const scenario of ['applied', 'unconfirmed', 'otherUnit', 'partial', 'none', 'unplug', 'disconnect', 'finishing', 'auto', 'autoStuck', 'noStorage', 'preReadUnplug']) out[scenario] = await run(page, url, scenario);
+  for (const scenario of ['applied', 'unconfirmed', 'otherUnit', 'partial', 'none', 'unplug', 'disconnect', 'finishing', 'auto', 'autoStuck', 'noStorage', 'preReadUnplug', 'preReadOtherTab', 'endRejected']) out[scenario] = await run(page, url, scenario);
   return out;
 }
 
@@ -134,13 +137,19 @@ async function run(page, url, scenario) {
       const lost = document.querySelector('ul[aria-label="Unsaved edits the restart discards"]')?.textContent ?? '';
       const exportOffered = buttons('Export backup first').some(el => !el.disabled);
       const writesBefore = fake.log.writes.length;
-      if (scenario === 'preReadUnplug') {
-        // The keyboard leaves during the start's pre-read, before any calibration frame.
+      if (scenario === 'preReadUnplug' || scenario === 'preReadOtherTab') {
+        // The keyboard leaves during the start's pre-read, before any calibration frame. In
+        // preReadOtherTab another tab's calibration has meanwhile stored its own hold.
         const send = fake.device.sendReport;
-        fake.device.sendReport = async (...args) => { fake.device.sendReport = send; fake.unplug(); return send.apply(fake.device, args); };
+        fake.device.sendReport = async (...args) => {
+          fake.device.sendReport = send;
+          if (scenario === 'preReadOtherTab') localStorage.setItem('su68.calibrationHold', 'other-tab');
+          fake.unplug();
+          return send.apply(fake.device, args);
+        };
       }
       await click('Start calibration');
-      if (scenario === 'preReadUnplug') {
+      if (scenario === 'preReadUnplug' || scenario === 'preReadOtherTab') {
         await poll('the disconnect', () => !fake.device.opened);
         await idle();
         await new Promise(resolve => setTimeout(resolve, 500));
@@ -182,7 +191,24 @@ async function run(page, url, scenario) {
         return { scenario, notes, before, confirmation, lost, exportOffered, readButtons, finishBefore, zeroHint, count, quiet, missingHint, storedBefore, runLow, unpressedInRun,
           writes: fake.log.writes.slice(writesBefore), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
+      if (scenario === 'endRejected') {
+        // The end frame lands (the keyboard restarts), but its send rejects: not confirmed.
+        const send = fake.device.sendReport;
+        fake.device.sendReport = async (...args) => {
+          await send.apply(fake.device, args);
+          if (fake.log.writes.at(-1) === '0830020000000000000000000000000000000000') throw new DOMException('simulated rejection', 'NetworkError');
+        };
+      }
       await click('Finish calibration');
+      if (scenario === 'endRejected') {
+        await poll('the end frame', () => fake.log.writes.includes('0830020000000000000000000000000000000000'));
+        await poll('the restart', () => !fake.device.opened);
+        await idle();
+        await new Promise(resolve => setTimeout(resolve, 800));
+        return { scenario, notes: [...document.querySelectorAll('[role="status"], [role="alert"]')].map(el => el.textContent),
+          writes: fake.log.writes.slice(writesBefore), held: localStorage.getItem('su68.calibrationHold'),
+          viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
+      }
       if (scenario === 'autoStuck') {
         // Returning to the window while Finish waits for the restart reads nothing, then or later.
         await new Promise(resolve => setTimeout(resolve, 1000));
@@ -276,10 +302,17 @@ async function run(page, url, scenario) {
         viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
     }, { scenario, interrupted, endUnknown, sentNote });
 
-    if (scenario === 'preReadUnplug') {
+    if (scenario === 'preReadUnplug' || scenario === 'preReadOtherTab') {
       assert.deepEqual(result.writes, [], 'no calibration frame');
       assert.equal(result.calibrating, false);
-      assert.equal(result.held, null, 'a start that failed before its start frame leaves no hold');
+      assert.equal(result.held, scenario === 'preReadUnplug' ? null : 'other-tab',
+        'a start that failed before its start frame leaves no hold of its own, and keeps another tab\'s');
+      return result;
+    }
+    if (scenario === 'endRejected') {
+      assert.deepEqual(result.writes, [START, END], 'each frame once');
+      assert.ok(result.notes.some(text => /not confirmed/i.test(text)), `not confirmed (${result.notes.join(' | ')})`);
+      assert.notEqual(result.held, null, 'an unconfirmed end keeps the hold, even though the keyboard left the bus');
       return result;
     }
     if (scenario === 'noStorage') {
@@ -320,7 +353,7 @@ async function run(page, url, scenario) {
         window.dispatchEvent(new Event('focus'));
         await sleep(800);
         const afterFailedRead = fullReads() - reads;
-        const heldAfterFailure = localStorage.getItem('su68.calibrationHold');
+        const heldAfterFailure = localStorage.getItem('su68.calibrationHold') !== null;
         (await poll('Read keyboard again', () => readButton() ?? [...document.querySelectorAll('button')].find(el => el.textContent.trim() === 'Read again' && !el.disabled))).click();
         await poll('the explicit read', () => fullReads() === reads + 1);
         await idle();
@@ -358,8 +391,8 @@ async function run(page, url, scenario) {
       assert.equal(result.readAfterEnd, 0, 'nothing is read while the keyboard may still be calibrating');
       assert.equal(result.otherDevice, 0, 'another HID device or another SU68 leaving does not end the hold');
       assert.equal(result.ownReplug, 0, 'the keyboard itself leaving and returning does not end the hold');
-      assert.equal(result.held, '1', 'the hold is kept for a reload');
-      assert.deepEqual(result.hold, { onReload: 0, reloadNote: true, afterFailedRead: 0, heldAfterFailure: '1', afterSuccess: 1, held: null },
+      assert.notEqual(result.held, null, 'the hold is kept for a reload');
+      assert.deepEqual(result.hold, { onReload: 0, reloadNote: true, afterFailedRead: 0, heldAfterFailure: true, afterSuccess: 1, held: null },
         'after a reload nothing is read by itself; a failed explicit read keeps the hold, a successful one ends it');
       assert.equal(result.readOffered, true, 'Read keyboard is offered outside debug mode while part of the keyboard is not shown');
       assert.equal(result.versionReads, 2, 'the read on open and the start\'s firmware gate only');
