@@ -1,6 +1,6 @@
 # su68-driver
 
-SU68 Studio is a browser configurator for the SU68 magnetic keyboard (USB `2233:0061`, firmware 1.5.7). It talks to the keyboard over WebHID, with no installed driver. The repository also holds the protocol library it is built on, and the evidence behind that library.
+SU68 Studio is a browser configurator for the SU68 magnetic keyboard (USB `2233:0061`, firmware 1.5.7). It talks to the keyboard over WebHID, with no installed driver. It is served at <https://su68-driver.vercel.app/> (desktop Chrome). The repository also holds the protocol library it is built on, and the evidence behind that library.
 
 This is an independent project. It is not affiliated with or endorsed by the keyboard's maker or the authors of its stock MMPanel software.
 
@@ -10,7 +10,7 @@ This is an independent project. It is not affiliated with or endorsed by the key
 - **Edits through one verified transaction.** A write starts from a fresh read of the affected tables (the preimage). It is sent once and then checked against the exact predicted result; anything else is reported as *unconfirmed*: never retried, never rolled back. Three exceptions are reported as such:
   - EQ gains are sent but cannot be read back;
   - macro steps cannot be read back until the layer is saved;
-  - calibration restarts the keyboard and is checked on the next **Read keyboard**.
+  - calibration restarts the keyboard, which is read again and checked when it returns.
 - **Edits:**
   - actuation and rapid trigger per key, in millimetres (the stock display scale);
   - remaps, DKS, Fn, media and mouse targets, macros and Combo;
@@ -50,7 +50,7 @@ npm ci
 npm run dev        # Studio at http://127.0.0.1:5173/
 ```
 
-Close MMPanel, open the page, choose **Request HID permission**, pick the SU68 if the browser shows its HID chooser (a keyboard already granted to the page is used directly), then **Read keyboard**. **Continue in test mode** looks around without a keyboard.
+Close MMPanel, open the page, choose **Request HID permission**, and pick the SU68 if the browser shows its HID chooser (a keyboard already granted to the page is used directly). Studio then reads the whole keyboard by itself, and again whenever the keyboard comes back (a replug, a calibration or a reboot). After a reload, a keyboard already granted opens Studio directly. After a change that could not be confirmed, and when you return to the window, it reads the keyboard again by itself. Because the open tab reads the keyboard, press **Disconnect** or close the tab before using MMPanel. Outside debug mode the only read button is **Read keyboard**, shown while part of the keyboard is not shown. **Disconnect** stops automatic reads until **Connect**. **Continue in test mode** looks around without a keyboard; while a granted keyboard is plugged in, open the page with `?autoread=0` to reach it.
 
 | Command | What it does |
 | --- | --- |

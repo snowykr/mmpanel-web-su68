@@ -18,7 +18,7 @@ import { J2W68_MC_MODE_ONLY_MODES, J2W68_MC_STORED_FIELDS } from '../../protocol
 import type { J2w68MacroStep, J2w68RebootDevField } from '../../protocol/j2w68_frames.ts';
 import type { J2w68Bank } from '../../protocol/read_j2w68.ts';
 
-export const disconnectedNote = 'The keyboard disconnected. Unsaved RAM edits on it are gone, except device settings and lighting saved by a Fn release; read it again.';
+export const disconnectedNote = 'The keyboard disconnected. Unsaved RAM edits on it are gone, except device settings and lighting saved by a Fn release.';
 export const ramOnlyNote = 'Applied (RAM only): lost on reconnect or power cycle until it is saved to the keyboard.';
 // Every Fn release on the keyboard makes the firmware run the 08 f2 save itself
 // (unsolicited SAVE_END, claude-fn-save-* 2026-11-23); banks and layers are not saved.
@@ -188,9 +188,9 @@ export function clearUnsaved(list: readonly UnsavedEntry[], family: UnsavedFamil
 
 // Newer images of the same device replace older ones; the bank snapshot follows
 // its bank (and its DEV_INIT) when the readback covers it.
-export function adoptScene(current: LiveState, next: LiveScene): LiveState {
+export function adoptScene(current: LiveState, next: LiveScene, keepUnchanged = false): LiveState {
   const state = resetUnsavedForDevice(current, next);
-  const scene = mergeLiveScene(state.scene, next);
+  const scene = mergeLiveScene(state.scene, next, keepUnchanged);
   let snapshot = state.snapshot;
   const same = (a?: Uint8Array, b?: Uint8Array) => a === b || (!!a && !!b && a.length === b.length && a.every((v, i) => v === b[i]));
   if (snapshot) {
@@ -216,11 +216,14 @@ export function adoptScene(current: LiveState, next: LiveScene): LiveState {
 // bank's snapshot is built from the scene. On the first read (no snapshot) the
 // active bank's is adopted. A new snapshot is built from the scene the read
 // returned so its device binding holds. No snapshot when the bank is unknown.
-export function adoptFullRead(current: LiveState, scene: LiveScene, viewed?: J2w68Bank): LiveState {
-  const state = adoptScene(current, scene);
+// `keepViewed`: an earlier full read of this keyboard is still in effect (an automatic read after an
+// unconfirmed write dropped the viewed bank's snapshot): keep the bank being viewed.
+// `keepUnchanged`: an automatic read (see mergeLiveScene).
+export function adoptFullRead(current: LiveState, scene: LiveScene, viewed?: J2w68Bank, keepViewed = false, keepUnchanged = false): LiveState {
+  const state = adoptScene(current, scene, keepUnchanged);
   const dev = scene.images.dev;
   const active = dev ? dev[11] : undefined;
-  const bank = current.snapshot && viewed !== undefined ? viewed
+  const bank = (current.snapshot || keepViewed) && viewed !== undefined ? viewed
     : active !== undefined && active <= 2 ? (active + 1) as J2w68Bank : undefined;
   if (bank === undefined) return state;
   if (state.snapshot?.bank === bank && isSameLiveDevice(state.snapshot, scene)) return state;
@@ -270,6 +273,9 @@ export type InFlightTask = {
   // A run (profile apply, restore) may write several macro records.
   macros?: readonly { layer: number; row: number; col: number }[];
   selfSaving?: J2w68ImageKey;
+  // Calibration and the reboot actions: the keyboard restarts, and its return is read by itself
+  // (a WebHID connect), so an image they drop does not call for a read right away.
+  noReread?: true;
 };
 
 // The UI's own Disconnect: images go, but the keyboard still holds its RAM edits.
@@ -646,17 +652,18 @@ export function calibrationConfirmation(state: LiveState) {
   return { lost, unknown };
 }
 
-export const calibrationSentNote = 'Calibration sent; the keyboard restarted. Read the keyboard to verify.';
+export const calibrationSentNote = 'Calibration sent; the keyboard restarted. The next read of the keyboard checks it.';
 
 // After the run Studio has no keyboard: the session is cleared as on a disconnect
-// (the restart discarded the RAM edits anyway), and the next Read keyboard, the
-// user's choice of device, is checked against the run (verifyJ2w68CalibrationRun).
+// (the restart discarded the RAM edits anyway), and the next read of page 0x18 (by
+// itself when the keyboard returns, or Read keyboard with ?autoread=0) is checked
+// against the run (verifyJ2w68CalibrationRun). The check is for information only.
 export function afterCalibration(state: LiveState, result: J2w68CalibrationResult): { state: LiveState; note: LiveNote } {
   const keys = `${result.keys.length} of 68 keys pressed`;
   const partial = result.keys.length < 68 ? ` With ${keys}, the read can show the page but cannot verify it.` : '';
   if (result.outcome === 'sent-restarted') {
     return { state: rebootedState(state), note: { tone: 'status', text: calibrationSentNote,
-      detail: `Calibration (${keys}): both frames were sent once and the keyboard left the bus, as when it saves page 0x18 and restarts. Studio does not reconnect by itself: no property of the returning keyboard identifies it, so Read keyboard (your choice of device) reads it and checks page 0x18 against this run's key minima. The restart discarded the unsaved RAM edits, unless the Fn press during calibration saved device settings and lighting first (an ordinary Fn release does; during calibration the captures show no SAVE_END, and whether it saves is not measured).${partial}` } };
+      detail: `Calibration (${keys}): both frames were sent once and the keyboard left the bus, as when it saves page 0x18 and restarts. Studio reads the returning keyboard when it appears (with ?autoread=0, on Read keyboard) and checks page 0x18 against this run's key minima. The check is for information only: no property of the returning keyboard identifies it, so a different SU68 shows as not matching. The restart discarded the unsaved RAM edits, unless the Fn press during calibration saved device settings and lighting first (an ordinary Fn release does; during calibration the captures show no SAVE_END, and whether it saves is not measured).${partial}` } };
   }
   const problems = result.problems.join(' ');
   if (result.startFailed) {

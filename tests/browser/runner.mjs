@@ -27,11 +27,12 @@ after(async () => {
   await server?.close();
 });
 
-// Auto-save is on by default in Studio. The checks drive each save themselves, so it is off for
-// every page unless the check asks for it in its own URL.
+// Auto-save and automatic reads are on by default in Studio. The checks drive each save and read
+// themselves, so both are off for every page unless the check asks for them in its own URL.
 function autoSaveOff(href) {
   const target = new URL(href);
   if (!target.searchParams.has('autosave')) target.searchParams.set('autosave', '0');
+  if (!target.searchParams.has('autoread')) target.searchParams.set('autoread', '0');
   return target.href;
 }
 

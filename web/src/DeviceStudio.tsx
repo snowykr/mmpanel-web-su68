@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useLiveRead } from './useLiveRead';
 import { useDebugMode } from './debugMode';
+import { autoReadEnabled } from './autoRead';
+import { missingBackupImages } from './deviceBackup';
 import { decodeJ2w68DevConfig } from '../../protocol/j2w68_protocol';
 import { su68Matrix } from './su68Matrix';
 import { ProgressLine } from './plan';
@@ -17,7 +19,7 @@ import { Device } from './sections/Device';
 import { LiveProfiles } from './sections/Profiles';
 import { Backup, type ImportedBackup } from './sections/Backup';
 import { Debug } from './sections/Debug';
-import { TabPanel, Tabs, useFocusAcrossBusy } from './ui';
+import { ReadButtonsContext, TabPanel, Tabs, useFocusAcrossBusy } from './ui';
 
 // Device mode: the live keyboard. useLiveRead() lives here, above the section
 // switch, so a section change never aborts a running task. Each section keeps
@@ -44,6 +46,13 @@ export function DeviceStudio() {
     setAlerts(list => list.some(entry => entry.key === key) ? list : [...list, { key, text, detail }].slice(-4)), []);
   const busy = live.status === 'reading';
   useFocusAcrossBusy(busy);
+  // Studio opens with a keyboard (chosen in Chrome's chooser or already granted): read it.
+  const readOnOpen = useRef(false);
+  useEffect(() => {
+    if (readOnOpen.current) return;
+    readOnOpen.current = true;
+    live.onAutoRead();
+  }, []);
   const shownSection = section === 'debug' && !debug ? 'travel' : section;
   const refused = keyEditsRefused(live.scene);
   // While the Mac layer (or any layer byte outside 0–2) is active, every KEY
@@ -79,7 +88,14 @@ export function DeviceStudio() {
   const note = writeNote && writeNote.tone !== 'alert' && writeNote !== dismissed ? writeNote : null;
   const title = sectionList.find(item => item.id === shownSection)?.label ?? '';
 
+  // Read buttons only in debug mode or with ?autoread=0: otherwise every read is automatic.
+  const readButtons = debug || !autoReadEnabled();
+  // Outside debug mode Read keyboard still shows while part of the keyboard is not shown and nothing
+  // runs (no granted keyboard on open, a read that ended, a calibration or reboot that was not
+  // confirmed): there is always a way to read.
+  const incomplete = !busy && !live.autoWaiting && missingBackupImages(live.scene?.images).length > 0;
   return (
+    <ReadButtonsContext.Provider value={readButtons}>
     <Shell title={title} section={shownSection} onSection={setSection}
       sections={['travel', 'keymap', 'lighting', 'device', 'profiles', 'calibration', ...(debug ? ['debug' as const] : [])]}
       status={<>
@@ -89,8 +105,11 @@ export function DeviceStudio() {
         <StatusItem label="Layer" value={layerName(layerByte(live.scene))} tone={refused ? 'busy' : undefined} />
       </>}
       actions={<>
-        <button className="primary" type="button" disabled={busy} onClick={live.onReadAll}>Read keyboard</button>
-        <button className="quiet" type="button" onClick={live.onDisconnect}>Disconnect</button>
+        {(readButtons || (incomplete && !live.userDisconnected))
+          && <button className="primary" type="button" disabled={busy} onClick={live.onReadAll}>Read keyboard</button>}
+        {live.userDisconnected
+          ? <button className="quiet" type="button" disabled={busy} onClick={live.onConnect}>Connect</button>
+          : <button className="quiet" type="button" onClick={live.onDisconnect}>Disconnect</button>}
         <button className="quiet debug-toggle" type="button" aria-pressed={debug} title="Show raw protocol data and raw-value controls"
           onClick={() => setDebug(value => !value)}>Debug {debug ? 'on' : 'off'}</button>
       </>}
@@ -105,6 +124,7 @@ export function DeviceStudio() {
         </>} alerts={(alerts.length > 0 || shownError) && <div className="alerts">
         {shownError && <div className="alert-strip">
           <div role="alert" className="toast-text"><span className="toast-main">{shownError}</span></div>
+          {!readButtons && live.readFailed && <button className="quiet small" type="button" disabled={busy} onClick={live.onReadAll}>Read again</button>}
           <button type="button" className="notice-close" aria-label="Dismiss" onClick={() => setDismissedError(errorText)}>×</button>
         </div>}
         {alerts.map(entry => <div className="alert-strip" key={alerts.indexOf(entry)}>
@@ -137,5 +157,6 @@ export function DeviceStudio() {
         pageCrcs={live.pageCrcs} page={live.page} trace={live.trace} onReadInfo={live.onReadInfo} onReadPageCrcs={live.onReadPageCrcs}
         onReadPage={live.onReadPage} onReadLayer1Macro={live.onReadLayer1Macro} onReadScene={live.onReadScene} />}
     </Shell>
+    </ReadButtonsContext.Provider>
   );
 }

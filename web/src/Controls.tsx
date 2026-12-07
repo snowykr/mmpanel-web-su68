@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from 'react';
+import { useId, useState } from 'react';
+import { Dropdown, NumberField, type DropdownOption } from './ui';
 import { rows } from './fixture';
 import { dksPhases, lightingModes, responseModes, socdModes, travel, normalizeTravel, type Layer, type Profile, type Trigger } from './profile';
 
@@ -13,15 +14,20 @@ function Range({ label, value, max, suffix = '', disabled, onChange }: {
   </label>;
 }
 
-export function Select<T extends string>({ label, value, onChange, children }: {
-  label: string; value: T; onChange: (value: T) => void; children: ReactNode;
+export function Select<T extends string>({ label, value, options, onChange }: {
+  label: string; value: T; options: readonly DropdownOption<T>[]; onChange: (value: T) => void;
 }) {
-  return <label className="field"><span>{label}</span><select value={value} onChange={e => onChange(e.currentTarget.value as T)}>{children}</select></label>;
+  const id = useId();
+  return <div className="field"><span id={id}>{label}</span><Dropdown labelledBy={id} value={value} options={options} onChange={onChange} /></div>;
 }
 
-function Options({ values }: { values: readonly string[] }) {
-  return <>{values.map(value => <option key={value}>{value}</option>)}</>;
-}
+const plain = <T extends string,>(values: readonly T[]): DropdownOption<T>[] => values.map(value => ({ value, label: value }));
+const actionOptions = plain(actions);
+const effectOptions = lightingModes.map(mode => ({ value: mode, label: mode[0].toUpperCase() + mode.slice(1) }));
+const socdOptions = plain(socdModes);
+const baseOptions = [{ value: '', label: 'Default key' }, ...actionOptions];
+const inheritOptions = [{ value: '', label: 'Inherit base layer' }, ...actionOptions];
+const dksOptions = [{ value: '', label: 'Unassigned' }, ...actionOptions];
 
 function TravelField({ label, value, disabled, onChange }: {
   label: string; value: number; disabled?: boolean; onChange: (mm: number) => void;
@@ -57,7 +63,7 @@ export function TriggerControls({ trigger, onChange }: { trigger: Trigger; onCha
 
 export function LightingControls({ value, onChange }: { value: Profile['lighting']; onChange: (changes: Partial<Profile['lighting']>) => void }) {
   return <>
-    <Select label="Effect" value={value.mode} onChange={mode => onChange({ mode })}>{lightingModes.map(mode => <option value={mode} key={mode}>{mode[0].toUpperCase() + mode.slice(1)}</option>)}</Select>
+    <Select label="Effect" value={value.mode} options={effectOptions} onChange={mode => onChange({ mode })} />
     <label className="field color"><span>Color</span><input aria-label="Color" type="color" value={value.color} disabled={value.mode === 'off' || value.mode === 'spectrum'} onChange={e => onChange({ color: e.currentTarget.value })} /></label>
     <Range label="Brightness" value={value.brightness} max={100} suffix="%" disabled={value.mode === 'off'} onChange={brightness => onChange({ brightness })} />
     <Range label="Animation speed" value={value.speed} max={100} suffix="%" disabled={value.mode !== 'pulse' && value.mode !== 'spectrum'} onChange={speed => onChange({ speed })} />
@@ -71,9 +77,7 @@ export function PerformanceControls({ value, onChange }: { value: Profile['respo
 }
 
 export function KeymapControls({ layer, value, onChange }: { layer: Layer; value: string; onChange: (binding: string) => void }) {
-  return <Select label={`${layer} assignment`} value={value} onChange={onChange}>
-    <option value="">{layer === 'Base' ? 'Default key' : 'Inherit base layer'}</option><Options values={actions} />
-  </Select>;
+  return <Select label={`${layer} assignment`} value={value} options={layer === 'Base' ? baseOptions : inheritOptions} onChange={onChange} />;
 }
 
 export function FunctionControls({ id, value, onChange }: { id: string; value: Profile['functions']; onChange: (value: Profile['functions']) => void }) {
@@ -86,17 +90,16 @@ export function FunctionControls({ id, value, onChange }: { id: string; value: P
   }
   return <>
     <div className="draft-group"><h4>Counter-strafe</h4>
-      <Select label="Counter-strafe mode" value={socdModes.includes(socd.mode) ? socd.mode : 'Off'} onChange={mode => onChange({ ...value, socd: { mode } })}><Options values={socdModes} /></Select>
+      <Select label="Counter-strafe mode" value={socdModes.includes(socd.mode) ? socd.mode : 'Off'} options={socdOptions} onChange={mode => onChange({ ...value, socd: { mode } })} />
     </div>
     <div className="draft-group"><h4>Dynamic keystrokes</h4><div className="two-up">
-      {dksPhases.map(phase => <Select label={phase} key={phase} value={dks[id]?.[phase] ?? ''} onChange={action => onChange({ ...value, dks: { ...dks, [id]: { ...dks[id], [phase]: action } } })}>
-        <option value="">Unassigned</option><Options values={actions} />
-      </Select>)}
+      {dksPhases.map(phase => <Select label={phase} key={phase} value={dks[id]?.[phase] ?? ''} options={dksOptions} onChange={action => onChange({ ...value, dks: { ...dks, [id]: { ...dks[id], [phase]: action } } })} />)}
     </div></div>
     <div className="draft-group"><h4>Macro sequence</h4>
       {sequence.map((step, i) => <div key={i} className="macro-step">
-        <Select label={`Action ${i + 1}`} value={step.action} onChange={action => changeMacro(sequence.map((entry, j) => i === j ? { ...entry, action } : entry))}><Options values={actions} /></Select>
-        <label className="field"><span>Delay (ms)</span><input type="number" min={0} max={5000} value={step.delay} onChange={event => { const delay = Math.min(5000, Math.max(0, event.currentTarget.valueAsNumber || 0)); changeMacro(sequence.map((entry, j) => i === j ? { ...entry, delay } : entry)); }} /></label>
+        <Select label={`Action ${i + 1}`} value={step.action} options={actionOptions} onChange={action => changeMacro(sequence.map((entry, j) => i === j ? { ...entry, action } : entry))} />
+        <NumberField label="Delay (ms)" value={step.delay} min={0} max={5000}
+          onChange={value => { const delay = Math.min(5000, Math.max(0, value || 0)); changeMacro(sequence.map((entry, j) => i === j ? { ...entry, delay } : entry)); }} />
         <button type="button" className="quiet" onClick={() => changeMacro(sequence.filter((_, j) => j !== i))}>Remove {i + 1}</button>
       </div>)}
       <button type="button" className="quiet" onClick={() => changeMacro([...sequence, { action: 'Space', delay: 0 }])}>Add action</button>

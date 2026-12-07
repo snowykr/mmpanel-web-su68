@@ -4,7 +4,7 @@ import type { J2w68SaveRequest, LiveScene } from './liveReadSession';
 import { autoSaveIdleMs, useAutoSave } from './autoSave';
 import { outcomeUnknownMark, type UnsavedEntry, type UnsavedFamily } from './liveState';
 import { activeLayerOf, keyEditsRefused, macLayerReason, programmingKeys, type WriteProps } from './sections/types';
-import { Info } from './ui';
+import { Info, ReadButton } from './ui';
 
 // The global save bar: how many changes are only in keyboard RAM, one Save for
 // all of them, and a menu with every table and its own save action.
@@ -237,8 +237,8 @@ export function SaveBar({ busy, scene, unsaved, selfSavedUnknown, onSave, onRead
           <ul>{selfSavedUnknown.map((entry, i) => <li key={i}>{entry.text}</li>)}</ul>
         </>}
         <div className="button-row">
-          <button className="quiet small" type="button" disabled={busy} onClick={() => onReadScene(J2W68_DRIVER_SAVE_KEYS)}>Read device settings and lighting</button>
-          <button className="quiet small" type="button" disabled={busy} onClick={() => onReadScene(['me'])}>Read press effects</button>
+          <ReadButton className="quiet small" disabled={busy} onClick={() => onReadScene(J2W68_DRIVER_SAVE_KEYS)}>Read device settings and lighting</ReadButton>
+          <ReadButton className="quiet small" disabled={busy} onClick={() => onReadScene(['me'])}>Read press effects</ReadButton>
         </div>
       </section>
     </div>

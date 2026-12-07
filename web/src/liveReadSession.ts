@@ -37,6 +37,11 @@ export function isSameLiveDevice(a: object | null | undefined, b: object | null 
   return device !== undefined && b !== null && b !== undefined && boundDevices.get(b) === device;
 }
 
+// The device a scene or snapshot was read from.
+export function boundDeviceOf(bound: object | null | undefined) {
+  return bound ? boundDevices.get(bound) : undefined;
+}
+
 export function isBoundLiveDevice(bound: object | null | undefined, event: Event) {
   const device = bound ? boundDevices.get(bound) : undefined;
   return device !== undefined && device === (event as Event & { device?: LiveHidDevice }).device;
@@ -274,11 +279,17 @@ export function sceneFromSnapshot(snapshot: LiveSnapshot): LiveScene {
 }
 
 // Newer images replace older ones of the same device; a different device starts over.
-export function mergeLiveScene(current: LiveScene | null, next: LiveScene): LiveScene {
+// `keepUnchanged` (automatic reads): an image read again with the same bytes keeps its object, so
+// what is bound to it (a tile picked but not applied) survives a re-read that changed nothing. An
+// explicit read replaces every image it read, returning every choice to the device value.
+export function mergeLiveScene(current: LiveScene | null, next: LiveScene, keepUnchanged = false): LiveScene {
   if (!current || !isSameLiveDevice(current, next)) return next;
-  const merged: LiveScene = {
-    images: { ...current.images, ...next.images }, bankTokens: { ...current.bankTokens, ...next.bankTokens },
-  };
+  const images = { ...current.images };
+  for (const [key, image] of Object.entries(next.images) as [J2w68ImageKey, Uint8Array | undefined][]) {
+    const old = images[key];
+    if (!keepUnchanged || !image || !old || old.length !== image.length || old.some((byte, i) => byte !== image[i])) images[key] = image;
+  }
+  const merged: LiveScene = { images, bankTokens: { ...current.bankTokens, ...next.bankTokens } };
   return bind(merged, boundDevice(next));
 }
 
@@ -689,8 +700,8 @@ type CalibrationSessionOptions = {
 
 // Manual calibration on the bound keyboard (`08 30 01`, the key stream, `08 30 02`):
 // one open handle from the pre-read to the end frame, then only the wait for the
-// expected disconnect. Studio never reconnects to, opens or reads the keyboard that
-// returns: the next Read keyboard is the user's choice of device. A disconnect
+// expected disconnect. This session never reconnects to, opens or reads the keyboard
+// that returns; Studio reads it afterwards like any granted SU68 that appears. A disconnect
 // before the end frame aborts the session (the keyboard may still be calibrating).
 // There is no deadline while keys are pressed: only `finish`, `signal` or a
 // disconnect end it. The ownership fence on the device is held until its open,

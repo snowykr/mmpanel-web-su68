@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { pickedOrDevice, type DevicePick } from '../liveState';
 import { J2W68_LIGHT_CFG_FIELDS, type J2w68LightCfgField } from '../../../protocol/j2w68_protocol';
-import { NumberField, Toggle, valid } from '../ui';
+import { DraftMark, NumberField, Toggle, valid } from '../ui';
 import type { WriteProps } from './types';
 
 export const lightLabels: Record<J2w68LightCfgField, string> = {
@@ -34,6 +34,7 @@ export function LightNumber({ field, busy, light, onWrite }: Pick<WriteProps, 'b
   const shown = pickedOrDevice(pick, light, current);
   return (
     <div className="field-apply">
+      <DraftMark active={pick !== null && pick.page === light && pick.value !== current} />
       <NumberField label={`${label} (0–255)`} value={shown} min={0} max={255} disabled={!light} onChange={value => setPick({ page: light, value })} />
       <button className="quiet" type="button" aria-label={`Apply ${label.toLowerCase()}`} disabled={busy || !light || !valid(shown, 0, 255) || shown === current}
         onClick={() => { onWrite({ kind: 'light', field, value: shown }, label); setPick(null); }}>Apply</button>

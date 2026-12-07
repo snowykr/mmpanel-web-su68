@@ -63,7 +63,7 @@
 // ('coincide': except the pressed keys, whose min equals what this run streamed).
 // `08 30 03`/`04` (cancel, reset) and `08 33` (MAG_MODEL) throw: never sent.
 // log.calibration records 'start', 'end' and the pressed indices. api.unplug() is a
-// cable unplug (disconnect, no return).
+// cable unplug (disconnect, no return); api.replug() plugs it back in afterwards.
 //
 // The function is self-contained (no imports, no outer references) so browser
 // smoke tests can inject `createFakeSu68.toString()` into a page.
@@ -697,6 +697,21 @@ export function createFakeSu68(init = {}, options = {}) {
   Object.defineProperty(api, 'calibrating', { get: () => calibrating, enumerable: true });
   // A cable unplug: the device leaves the bus and does not come back.
   api.unplug = () => { connected = false; device.opened = false; announce('disconnect', device); };
+  // Plugging it back in after unplug(): unsaved RAM edits are gone (every table as last
+  // saved) and a new device object connects.
+  api.replug = () => {
+    if (connected) throw new Error('Fake SU68: replug() needs unplug() first');
+    for (const [selector, page] of Object.entries(pages)) page.set(saved[selector]);
+    bankTokens.splice(0, 3, ...savedTokens);
+    savedSteps.forEach((map, layer) => { steps[layer] = new Map(map); dirty[layer] = false; });
+    sticky = false;
+    pending = [];
+    pendingMacro = null;
+    lastSelector = null;
+    device = makeDevice();
+    connected = true;
+    announce('connect', device);
+  };
   Object.defineProperty(api, 'device', { get: () => device, enumerable: true });
   return api;
 }

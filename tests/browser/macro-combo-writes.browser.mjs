@@ -72,13 +72,14 @@ async function run(page, url, scenario) {
       const click = async label => (await button(label)).click();
       const note = text => poll(text, () => [...document.querySelectorAll('[role="status"], [role="alert"]')]
         .find(el => el.textContent.includes(text))?.textContent);
+      // A Studio dropdown: open it, then click the option (its list is drawn only while open).
       const select = async (label, optionPrefix) => {
-        const element = await poll(label, () => [...document.querySelectorAll('label')]
-          .find(el => el.firstElementChild?.textContent === label)?.querySelector('select'));
-        const option = [...element.options].find(o => o.textContent.startsWith(optionPrefix));
-        if (!option) throw Error(`No option ${optionPrefix} in ${label}`);
-        element.value = option.value;
-        element.dispatchEvent(new Event('change', { bubbles: true }));
+        const combobox = await poll(label, () => [...document.querySelectorAll('.field')]
+          .find(el => el.firstElementChild?.textContent === label)?.querySelector('[role="combobox"]:not([disabled])'));
+        combobox.click();
+        const option = await poll(`${label}: ${optionPrefix}`, () => [...(document.getElementById(combobox.getAttribute('aria-controls'))
+          ?.querySelectorAll('[role="option"]') ?? [])].find(o => o.textContent.startsWith(optionPrefix)));
+        option.click();
       };
       const unsaved = () => document.querySelector('section[aria-label="Unsaved changes"]')?.textContent ?? '';
       const nav = async name => (await poll(`section ${name}`, () => [...document.querySelectorAll('nav[aria-label="Sections"] button')]

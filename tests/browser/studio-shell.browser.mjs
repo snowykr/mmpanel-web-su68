@@ -265,9 +265,9 @@ async function run(page, url, scenario) {
         const keymapSteps = [
           await step('Keymap', 'ArrowRight', 'macros'),
           await step('Keymap', 'ArrowLeft', 'assign'),
-          await step('Keymap', 'ArrowLeft', 'strafe'),
+          await step('Keymap', 'ArrowLeft', 'fnmap'),
           await step('Keymap', 'ArrowRight', 'assign'),
-          await step('Keymap', 'End', 'strafe'),
+          await step('Keymap', 'End', 'fnmap'),
           await step('Keymap', 'Home', 'assign'),
         ];
         await nav('Lighting');
@@ -346,7 +346,12 @@ async function run(page, url, scenario) {
         const toggle = () => document.querySelector('.autosave-toggle');
         const count = () => document.querySelector('.unsaved-toggle').textContent;
         const why = () => [...document.querySelectorAll('.save-why')].map(el => el.textContent);
-        const key = async name => (await poll(`${name} key`, () => document.querySelector(`button[aria-label^="${name}, row 1"]`))).click();
+        // The editor's fields are drawn for a key once the board shows it selected.
+        const key = async name => {
+          const cell = await poll(`${name} key`, () => document.querySelector(`button[aria-label^="${name}, row 1"]`));
+          cell.click();
+          await poll(`${name} selected`, () => cell.getAttribute('aria-pressed') === 'true');
+        };
         const initial = [toggle().textContent, toggle().getAttribute('aria-pressed')];
         const shared = () => ({ scenario, opened: fake.device.opened, viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth });
         await poll('M1 editor', () => editor()?.querySelector('h3')?.textContent.includes('M1'));
@@ -555,7 +560,7 @@ async function run(page, url, scenario) {
         await click('Read M2');
         await idle();
         await poll('M2 editor', () => editor()?.querySelector('h3')?.textContent.includes('M2'));
-        (await poll('Q key', () => document.querySelector('button[aria-label^="Q, row 1, column 1"]'))).click();
+        { const cell = await poll('Q key', () => document.querySelector('button[aria-label^="Q, row 1, column 1"]')); cell.click(); await poll('Q key selected', () => cell.getAttribute('aria-pressed') === 'true'); }
         // The field is disabled while its write runs; the keyboard focus returns to it afterwards.
         (await poll('M2 field', () => editor()?.querySelector('input[aria-label="Actuation point (mm)"]:not([disabled])'))).focus();
         await setTravel('Actuation point', '0.850');
@@ -576,7 +581,7 @@ async function run(page, url, scenario) {
 
       // saveAll
       await poll('M1 editor', () => editor()?.querySelector('h3')?.textContent.includes('M1'));
-      (await poll('Q key', () => document.querySelector('button[aria-label^="Q, row 1, column 1"]'))).click();
+      { const cell = await poll('Q key', () => document.querySelector('button[aria-label^="Q, row 1, column 1"]')); cell.click(); await poll('Q key selected', () => cell.getAttribute('aria-pressed') === 'true'); }
       await setTravel('Actuation point', '0.850');
       notes.push(await note('M1 row 1, column 1'));
       await nav('Lighting');
@@ -642,8 +647,8 @@ async function run(page, url, scenario) {
         assert.deepEqual(entry, { label: entry.label, ids: true, roving: true, panel: true }, entry.label);
       }
       assert.deepEqual(result.keymapSteps, [
-        ['ArrowRight', 'macros', '-1,0,-1,-1'], ['ArrowLeft', 'assign', '0,-1,-1,-1'], ['ArrowLeft', 'strafe', '-1,-1,-1,0'],
-        ['ArrowRight', 'assign', '0,-1,-1,-1'], ['End', 'strafe', '-1,-1,-1,0'], ['Home', 'assign', '0,-1,-1,-1'],
+        ['ArrowRight', 'macros', '-1,0,-1,-1,-1'], ['ArrowLeft', 'assign', '0,-1,-1,-1,-1'], ['ArrowLeft', 'fnmap', '-1,-1,-1,-1,0'],
+        ['ArrowRight', 'assign', '0,-1,-1,-1,-1'], ['End', 'fnmap', '-1,-1,-1,-1,0'], ['Home', 'assign', '0,-1,-1,-1,-1'],
       ]);
       assert.equal(result.rawHidden, true);
       assert.deepEqual(result.lightingSteps, [['ArrowLeft', 'press', '-1,-1,-1,0'], ['ArrowRight', 'backlight', '0,-1,-1,-1']],
