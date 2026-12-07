@@ -59,6 +59,19 @@ function message(failure: unknown) {
 }
 
 
+// What an automatic read sees of WebHID: the granted devices, and a chooser that always
+// refuses (NoGrantedSu68), so a read nobody clicked for never shows Chrome's device picker.
+class NoGrantedSu68 extends Error {}
+function grantedOnly(hid: LiveHid): LiveHid {
+  return {
+    getDevices: () => hid.getDevices?.() ?? Promise.resolve([]),
+    requestDevice: () => Promise.reject(new NoGrantedSu68('No granted SU68 is connected.')),
+    addEventListener: hid.addEventListener.bind(hid),
+    removeEventListener: hid.removeEventListener.bind(hid),
+    dispatchEvent: hid.dispatchEvent.bind(hid),
+  };
+}
+
 export function useLiveRead() {
   const [status, setStatus] = useState<'idle' | 'reading' | 'ready' | 'error'>('idle');
   const [error, setError] = useState<string | null>(null);
@@ -173,7 +186,7 @@ export function useLiveRead() {
   // whose device has not disconnected (and no UI Disconnect happened) since it
   // started; otherwise the outcome is dropped and the disconnect notice stays.
   async function task<T>(work: (hid: LiveHid, signal: AbortSignal) => Promise<T>, done: (value: T) => void,
-    failed?: (failure: unknown) => string | void, flight: InFlightTask | null = null) {
+    failed?: (failure: unknown) => string | void | false, flight: InFlightTask | null = null) {
     if (active.current) return;
     // Any device task after the UI Disconnect (Read keyboard, a section read) connects again.
     if (userDisconnectedRef.current) { userDisconnectedRef.current = false; setUserDisconnected(false); }
@@ -193,9 +206,9 @@ export function useLiveRead() {
       if (current()) done(value);
     } catch (failure) {
       if (current()) {
-        failedNow = true;
+        // `false`: a failure with nothing to report (an automatic read whose keyboard left).
         const replaced = failed?.(failure);
-        setError(replaced ?? message(failure));
+        if (replaced !== false) { failedNow = true; setError(replaced ?? message(failure)); }
       }
     } finally {
       if (active.current === controller) { active.current = null; inFlight.current = null; }
@@ -220,7 +233,7 @@ export function useLiveRead() {
     void (async () => {
       const present = (await hid?.getDevices?.().catch(() => []) ?? []).filter(isSu68SettingsDevice).length === 1;
       if (!present || !mounted.current || autoReadBlocked()) return;
-      if (active.current) readPending.current = true; else void readAll();
+      if (active.current) readPending.current = true; else void readKeyboard(true);
     })();
   }
   const requestReadRef = useRef(requestRead);
@@ -272,8 +285,11 @@ export function useLiveRead() {
   }
 
   // Every image a backup or a restore needs, with DEV_INFO first.
-  function readAll() {
-    return task((hid, signal) => readOwnedSu68Scene(hid, signal, [...deviceBackupKeys, 'cal'], bound(), { trace: record, firmware: true }),
+  // `automatic`: the read sees only granted devices, so it can never open Chrome's chooser; a
+  // keyboard that left after requestRead's presence check ends it quietly.
+  function readAll() { return readKeyboard(false); }
+  function readKeyboard(automatic: boolean) {
+    return task((hid, signal) => readOwnedSu68Scene(automatic ? grantedOnly(hid) : hid, signal, [...deviceBackupKeys, 'cal'], bound(), { trace: record, firmware: true }),
       scene => {
         // Every section's images, plus the Key travel snapshot of the viewed bank
         // (the active bank on the first read; the tab only moves then).
@@ -281,7 +297,8 @@ export function useLiveRead() {
         if (liveRef.current.snapshot) setBank(liveRef.current.snapshot.bank);
         clearDisconnectedNote();
         if (scene.firmware) { setFirmware(scene.firmware); setFullRead({ firmware: scene.firmware, scene }); }
-      });
+      },
+      failure => failure instanceof NoGrantedSu68 ? false : undefined);
   }
 
   // The full-device backup of the shown images, or why there is none.
