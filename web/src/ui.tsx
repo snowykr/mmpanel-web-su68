@@ -22,20 +22,33 @@ export function NumberField({ label, value, min, max, disabled, onChange }: {
   const latest = useRef({ value, onChange });
   latest.current = { value, onChange };
   const repeat = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const byPointer = useRef(false);
+  // One step; false when the value cannot move (at an end), which also ends a repeat.
   const step = (direction: 1 | -1) => {
     const { value: from, onChange: change } = latest.current;
     const next = Number.isFinite(from) ? Math.min(max, Math.max(min, Math.round(from) + direction)) : min;
-    if (next !== from) change(next);
+    if (next === from) return false;
+    change(next);
+    return true;
   };
   const stop = () => { if (repeat.current !== null) clearTimeout(repeat.current); repeat.current = null; };
-  useEffect(() => stop, []);
+  // A release anywhere (a button disabled at its end gets no pointerup of its own)
+  // or the window losing focus ends a repeat.
+  useEffect(() => {
+    window.addEventListener('pointerup', stop);
+    window.addEventListener('pointercancel', stop);
+    window.addEventListener('blur', stop);
+    return () => {
+      stop();
+      window.removeEventListener('pointerup', stop);
+      window.removeEventListener('pointercancel', stop);
+      window.removeEventListener('blur', stop);
+    };
+  }, []);
   useEffect(() => { if (disabled) stop(); }, [disabled]);
   const hold = (direction: 1 | -1) => {
-    byPointer.current = true;
-    step(direction);
-    const again = (delay: number) => { repeat.current = setTimeout(() => { step(direction); again(60); }, delay); };
     stop();
+    if (!step(direction)) return;
+    const again = (delay: number) => { repeat.current = setTimeout(() => { if (step(direction)) again(60); else stop(); }, delay); };
     again(400);
   };
   const button = (direction: 1 | -1) => {
@@ -45,8 +58,9 @@ export function NumberField({ label, value, min, max, disabled, onChange }: {
         disabled={disabled || atEnd}
         onPointerDown={event => { if (event.button === 0) { event.preventDefault(); hold(direction); } }}
         onPointerUp={stop} onPointerLeave={stop} onPointerCancel={stop}
-        // A click without a pointer press (assistive technology, a test) steps once.
-        onClick={() => { if (byPointer.current) byPointer.current = false; else step(direction); }}>
+        // A click without a pointer press (assistive technology, a test) steps once;
+        // a pointer's click (detail 1 or more) was its press, already stepped.
+        onClick={event => { if (event.detail === 0) step(direction); }}>
         <svg viewBox="0 0 12 12" aria-hidden="true"><path d={direction > 0 ? 'M3 7.5 6 4.5l3 3' : 'M3 4.5 6 7.5l3-3'} /></svg>
       </button>
     );

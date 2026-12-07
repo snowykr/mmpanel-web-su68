@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { Dropdown, type DropdownOption } from './ui';
+import { Dropdown, NumberField, type DropdownOption } from './ui';
 import { rows } from './fixture';
 import { dksPhases, lightingModes, responseModes, socdModes, travel, normalizeTravel, type Layer, type Profile, type Trigger } from './profile';
 
@@ -98,7 +98,8 @@ export function FunctionControls({ id, value, onChange }: { id: string; value: P
     <div className="draft-group"><h4>Macro sequence</h4>
       {sequence.map((step, i) => <div key={i} className="macro-step">
         <Select label={`Action ${i + 1}`} value={step.action} options={actionOptions} onChange={action => changeMacro(sequence.map((entry, j) => i === j ? { ...entry, action } : entry))} />
-        <label className="field"><span>Delay (ms)</span><input type="number" min={0} max={5000} value={step.delay} onChange={event => { const delay = Math.min(5000, Math.max(0, event.currentTarget.valueAsNumber || 0)); changeMacro(sequence.map((entry, j) => i === j ? { ...entry, delay } : entry)); }} /></label>
+        <NumberField label="Delay (ms)" value={step.delay} min={0} max={5000}
+          onChange={value => { const delay = Math.min(5000, Math.max(0, value || 0)); changeMacro(sequence.map((entry, j) => i === j ? { ...entry, delay } : entry)); }} />
         <button type="button" className="quiet" onClick={() => changeMacro(sequence.filter((_, j) => j !== i))}>Remove {i + 1}</button>
       </div>)}
       <button type="button" className="quiet" onClick={() => changeMacro([...sequence, { action: 'Space', delay: 0 }])}>Add action</button>

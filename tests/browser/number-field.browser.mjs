@@ -58,6 +58,18 @@ export async function verifyNumberField(page) {
     const afterRelease = changes.length;
     await wait(200);
     const stopped = changes.length === afterRelease;
+    // Held to the end and never released (a disabled button gets no pointerup): the
+    // repeat ends there, so a value set afterwards stays.
+    await act(() => setOuter(3));
+    await act(() => { up().dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0 })); });
+    globalThis.IS_REACT_ACT_ENVIRONMENT = false;
+    await wait(700);
+    const heldToEnd = [input().value, up().disabled];
+    await act(() => setOuter(1));
+    globalThis.IS_REACT_ACT_ENVIRONMENT = false;
+    await wait(250);
+    globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+    heldToEnd.push(input().value);
     // A click on the label text focuses the input and presses nothing.
     changes.length = 0;
     await act(() => host.querySelector('.field > span').click());
@@ -69,7 +81,7 @@ export async function verifyNumberField(page) {
     await act(() => root.unmount());
     host.remove();
     globalThis.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;
-    return { clicks, atMax, atMin, above, fromEmpty, held, stopped, labelClick, disabled };
+    return { clicks, atMax, atMin, above, fromEmpty, held, stopped, heldToEnd, labelClick, disabled };
   });
   assert.deepEqual(result, {
     clicks: ['4', [3, 4]],
@@ -79,6 +91,7 @@ export async function verifyNumberField(page) {
     fromEmpty: '0',
     held: [1, true, String(result.held[2])],
     stopped: true,
+    heldToEnd: ['5', true, '1'],
     labelClick: [true, 0],
     disabled: [true, true],
   });
