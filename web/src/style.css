@@ -120,6 +120,8 @@ input, progress { accent-color: var(--accent); }
 .field-apply { display: flex; align-items: end; gap: .35rem; }
 .field-apply .field { width: 12rem; }
 .field-apply .field > span { white-space: nowrap; }
+/* The label may be wider than the field: it overflows above the Apply button, and the input keeps the field's width. */
+.field-apply .field { grid-template-columns: minmax(0, 1fr); }
 .check { display: flex; align-items: center; gap: .4rem; font-size: .8rem; }
 .check-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(12rem, 1fr)); gap: .3rem var(--space-3); }
 fieldset { border: 1px solid var(--line); border-radius: .5rem; padding: var(--space-2) var(--space-3); margin: 0; }
@@ -484,3 +486,17 @@ progress { width: 100%; }
 .dropdown-option[aria-selected='true']::before { background: var(--accent); }
 .dropdown-option.active { background: var(--accent-soft); }
 .dropdown-option[aria-disabled='true'] { color: #5d6478; cursor: default; }
+
+/* NumberField (ui.tsx): up and down buttons inside the box. */
+.number-box { position: relative; display: block; min-width: 0; }
+.field .number-box input { padding-right: 1.7rem; }
+.number-box input::-webkit-inner-spin-button, .number-box input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+.number-box input { -moz-appearance: textfield; appearance: textfield; }
+.number-steps { position: absolute; top: 1px; right: 1px; bottom: 1px; display: grid; grid-template-rows: 1fr 1fr; width: 1.35rem;
+  border-left: 1px solid var(--line); border-radius: 0 .36rem .36rem 0; overflow: hidden; }
+.number-step { display: grid; place-items: center; padding: 0; background: transparent; border: 0; color: var(--muted); }
+.number-step + .number-step { border-top: 1px solid var(--line); }
+.number-step:hover:not(:disabled) { background: #2a2e3b; color: #edf0f7; }
+.number-step:active:not(:disabled) { background: var(--accent-soft); }
+.number-step:disabled { opacity: .35; cursor: default; }
+.number-step svg { width: .62rem; height: .62rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }

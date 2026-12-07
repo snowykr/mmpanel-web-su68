@@ -15,10 +15,49 @@ export const valid = (value: number, min: number, max: number) => Number.isInteg
 export function NumberField({ label, value, min, max, disabled, onChange }: {
   label: string; value: number; min: number; max: number; disabled?: boolean; onChange: (value: number) => void;
 }) {
+  // Up and down buttons in the box, as the stock panel's: one step per press,
+  // repeating while held. They change the draft only, like typing; the field's
+  // own Apply writes it. The input comes first in the label, so a click on the
+  // label text focuses it rather than pressing a button.
+  const latest = useRef({ value, onChange });
+  latest.current = { value, onChange };
+  const repeat = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const byPointer = useRef(false);
+  const step = (direction: 1 | -1) => {
+    const { value: from, onChange: change } = latest.current;
+    const next = Number.isFinite(from) ? Math.min(max, Math.max(min, Math.round(from) + direction)) : min;
+    if (next !== from) change(next);
+  };
+  const stop = () => { if (repeat.current !== null) clearTimeout(repeat.current); repeat.current = null; };
+  useEffect(() => stop, []);
+  useEffect(() => { if (disabled) stop(); }, [disabled]);
+  const hold = (direction: 1 | -1) => {
+    byPointer.current = true;
+    step(direction);
+    const again = (delay: number) => { repeat.current = setTimeout(() => { step(direction); again(60); }, delay); };
+    stop();
+    again(400);
+  };
+  const button = (direction: 1 | -1) => {
+    const atEnd = Number.isFinite(value) && (direction > 0 ? value >= max : value <= min);
+    return (
+      <button type="button" tabIndex={-1} className="number-step" aria-label={`${label}: ${direction > 0 ? 'increase' : 'decrease'}`}
+        disabled={disabled || atEnd}
+        onPointerDown={event => { if (event.button === 0) { event.preventDefault(); hold(direction); } }}
+        onPointerUp={stop} onPointerLeave={stop} onPointerCancel={stop}
+        // A click without a pointer press (assistive technology, a test) steps once.
+        onClick={() => { if (byPointer.current) byPointer.current = false; else step(direction); }}>
+        <svg viewBox="0 0 12 12" aria-hidden="true"><path d={direction > 0 ? 'M3 7.5 6 4.5l3 3' : 'M3 4.5 6 7.5l3-3'} /></svg>
+      </button>
+    );
+  };
   return (
     <label className="field"><span>{label}</span>
-      <input type="number" inputMode="numeric" min={min} max={max} step={1} value={Number.isNaN(value) ? '' : value} disabled={disabled}
-        onChange={event => onChange(event.currentTarget.value === '' ? NaN : Number(event.currentTarget.value))} />
+      <span className="number-box">
+        <input type="number" inputMode="numeric" min={min} max={max} step={1} value={Number.isNaN(value) ? '' : value} disabled={disabled}
+          onChange={event => onChange(event.currentTarget.value === '' ? NaN : Number(event.currentTarget.value))} />
+        <span className="number-steps">{button(1)}{button(-1)}</span>
+      </span>
     </label>
   );
 }
