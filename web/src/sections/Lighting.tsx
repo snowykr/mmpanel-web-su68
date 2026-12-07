@@ -115,12 +115,15 @@ function Backlight({ busy, debug, scene, onWrite }: WriteProps) {
           <h3>Preset</h3>
           {mbDecoded && <span className="pill" role="status">Active: {presetLabel(mbDecoded.mode)}</span>}
         </div>
-        <div className="card-body preset-split">
+        <div className="card-body">
           <EffectTiles label="Backlight preset" value={preset} disabled={!mb} onChange={mode => setPresetPick({ page: mb, value: mode })}
             tiles={presetModes.map(mode => ({ value: mode, label: presetLabel(mode), active: mbDecoded?.mode === mode,
               note: mode === J2W68_MB_MODE.EQ ? 'No readback' : undefined }))} />
-          {mb && <div className="preset-detail">
-            <h4>{presetLabel(preset)}{mbDecoded?.mode === preset ? ' (active)' : ''}</h4>
+        </div>
+      </section>
+      {mb && <section className="card" aria-label="Backlight preset settings">
+        <div className="card-head"><h3>{presetLabel(preset)}</h3>{mbDecoded?.mode === preset && <span className="tab-marker">Active</span>}</div>
+        <div className="card-body preset-settings">
             {!isEq && <>
               <div className="field-grid">
                 {stored.includes('rgb') && <ColourInput label="Colour" r={presetValue('r')} g={presetValue('g')} b={presetValue('b')} disabled={!mb}
@@ -153,9 +156,8 @@ function Backlight({ busy, debug, scene, onWrite }: WriteProps) {
                 <Info align="end">The keyboard cannot report the gains back: only the preset and the four EQ settings are verified.</Info>
               </div>
             </>}
-          </div>}
         </div>
-      </section>
+      </section>}
     </>
   );
 }
@@ -194,12 +196,15 @@ function Underglow({ busy, debug, scene, onWrite }: WriteProps) {
           <h3>Mode</h3>
           {mcDecoded && <span className="pill" role="status">Active: {mixCircleLabel(mcDecoded.mode)}</span>}
         </div>
-        <div className="card-body preset-split">
+        <div className="card-body">
           <EffectTiles label="Underglow mode" value={mcMode} disabled={!mc} onChange={mode => setMcPick({ page: mc, value: mode })}
             tiles={offeredMixCircleModes.filter(mode => debug || !mixCircleModeOnlyModes.includes(mode) || mode === mcDecoded?.mode)
               .map(mode => ({ value: mode, label: mixCircleLabel(mode), active: mcDecoded?.mode === mode }))} />
-          {mc && <div className="preset-detail">
-            <h4>{mixCircleLabel(mcMode)}{mcDecoded?.mode === mcMode ? ' (active)' : ''}</h4>
+        </div>
+      </section>
+      {mc && <section className="card" aria-label="Underglow mode settings">
+        <div className="card-head"><h3>{mixCircleLabel(mcMode)}</h3>{mcDecoded?.mode === mcMode && <span className="tab-marker">Active</span>}</div>
+        <div className="card-body preset-settings">
             <div className="field-grid">
               {mcStored.includes('rgb') && <ColourInput label="Colour" r={mcValue('r')} g={mcValue('g')} b={mcValue('b')} disabled={!mc} onChange={setMcValues} />}
               {mcStored.includes('isCustomRgb') && <label className="check"><input type="checkbox" checked={mcValue('isCustomRgb') === 1} disabled={!mc}
@@ -212,9 +217,8 @@ function Underglow({ busy, debug, scene, onWrite }: WriteProps) {
                 onClick={() => onWrite({ kind: 'mc', mode: mcMode, patch: Object.fromEntries(mcInputs.map(([name]) => [name, mcValue(name)])) },
                   `Underglow ${mixCircleLabel(mcMode)}`)}>Apply mode</button>
             </div>
-          </div>}
         </div>
-      </section>
+      </section>}
     </>
   );
 }
