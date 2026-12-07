@@ -36,7 +36,8 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 // autoStuck:    the same, but the keyboard does not leave after the end frame
 //               (it may still be calibrating): "not confirmed", and nothing is
 //               read afterwards, not even for the events during the run or a
-//               return to the window while Finish waits or more than 3 s later.
+//               return to the window while Finish waits or more than 3 s later; an
+//               explicit read that fails keeps it so, one that succeeds ends it.
 export async function verifyCalibration(page, url) {
   const out = {};
   for (const scenario of ['applied', 'unconfirmed', 'otherUnit', 'partial', 'none', 'unplug', 'disconnect', 'finishing', 'auto', 'autoStuck']) out[scenario] = await run(page, url, scenario);
@@ -166,9 +167,33 @@ async function run(page, url, scenario) {
         window.dispatchEvent(new Event('focus'));
         document.dispatchEvent(new Event('visibilitychange'));
         await new Promise(resolve => setTimeout(resolve, 800));
-        return { scenario, notes, before, confirmation, lost, exportOffered, readButtons, finishBefore, zeroHint, count, quiet, missingHint,
-          storedBefore, runLow, unpressedInRun, readAfterEnd: fake.log.requests.length - requestsAfterEnd, versionReads: fake.log.versionReads,
-          readOffered: buttons('Read keyboard').some(el => !el.disabled),
+        const readAfterEnd = fake.log.requests.length - requestsAfterEnd;
+        const versionReadsAtEnd = fake.log.versionReads;
+        const readOffered = buttons('Read keyboard').some(el => !el.disabled);
+        // An explicit read that fails (as one to a keyboard still calibrating would) keeps automatic
+        // reads off; one that succeeds turns them on again.
+        const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+        const fullReads = () => fake.log.requests.join(',').split('2,4,19,').length - 1;
+        const send = fake.device.sendReport;
+        let failOnce = true;
+        fake.device.sendReport = async (...args) => { if (failOnce) { failOnce = false; throw Error('simulated send failure'); } return send.apply(fake.device, args); };
+        await click('Read keyboard');
+        await idle();
+        await sleep(3100);
+        let reads = fullReads();
+        window.dispatchEvent(new Event('focus'));
+        await sleep(800);
+        const afterFailedRead = fullReads() - reads;
+        await click('Read keyboard');
+        await poll('the explicit read', () => fullReads() === reads + 1);
+        await idle();
+        await sleep(3100);
+        reads = fullReads();
+        window.dispatchEvent(new Event('focus'));
+        await poll('the automatic read after the hold', () => fullReads() === reads + 1);
+        const hold = [afterFailedRead, fullReads() - reads];
+        return { scenario, notes, before, hold, confirmation, lost, exportOffered, readButtons, finishBefore, zeroHint, count, quiet, missingHint,
+          storedBefore, runLow, unpressedInRun, readAfterEnd, versionReads: versionReadsAtEnd, readOffered,
           writes: fake.log.writes.slice(writesBefore), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
       if (scenario === 'finishing') {
@@ -248,6 +273,7 @@ async function run(page, url, scenario) {
       assert.deepEqual(result.writes, [START, END], 'each frame once');
       assert.match(result.notes.at(-1), /may still be running on the keyboard/);
       assert.equal(result.readAfterEnd, 0, 'nothing is read while the keyboard may still be calibrating');
+      assert.deepEqual(result.hold, [0, 1], 'a failed explicit read keeps automatic reads off; a successful one turns them on');
       assert.equal(result.readOffered, true, 'Read keyboard is offered outside debug mode while part of the keyboard is not shown');
       assert.equal(result.versionReads, 2, 'the read on open and the start\'s firmware gate only');
     }

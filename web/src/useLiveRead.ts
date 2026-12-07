@@ -228,7 +228,9 @@ export function useLiveRead() {
     // An automatic read keeps the alert of a write or save it follows (it holds auto-save, and the
     // read does not answer it); a read's own failure is answered by the next read.
     if (!automatic || readFailedRef.current) setError(null);
-    if (!automatic && flight === null) autoHeld.current = false;
+    // An explicit read that succeeds ends the hold after an unsure calibration (one that fails, as a
+    // keyboard still calibrating would, keeps it).
+    const endsHold = !automatic && flight === null;
     setReadFailed(false);
     if (automatic) setAutoWaiting(false);
     const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
@@ -237,7 +239,7 @@ export function useLiveRead() {
       if (!hid) throw new Error('Use desktop Chromium on HTTPS or localhost.');
       const value = await work(hid, controller.signal);
       controller.signal.throwIfAborted();
-      if (current()) done(value);
+      if (current()) { done(value); if (endsHold) autoHeld.current = false; }
     } catch (failure) {
       if (current()) {
         // `false`: a failure with nothing to report (an automatic read whose keyboard left).
@@ -257,8 +259,8 @@ export function useLiveRead() {
   // Never while calibrating or waiting for a reboot, after the UI Disconnect, or
   // with ?autoread=0. A failed read is not repeated by itself.
   // A read is never sent during another task: one asked for then (a keyboard returning during an FPS
-  // Enhance, performance-mode or calibration restart) follows the task. While keys are being
-  // calibrated nothing is read or queued.
+  // Enhance or performance-mode reboot) follows the task. While keys are being calibrated, while the
+  // end frame waits for the restart and after an unsure calibration, nothing is read or queued.
   // Also nothing while the calibration end frame waits for the restart: if the keyboard does not
   // restart it may still be calibrating; if it does, its return is read on the connect event.
   const autoReadBlocked = () => !autoReadEnabled() || userDisconnectedRef.current || calibratingRef.current || finishingRef.current
@@ -288,25 +290,33 @@ export function useLiveRead() {
   // changed on it meanwhile (Fn chords, another program). Only when idle, not while a value is
   // being typed or dragged, and at most once per focusReadMinMs after the last full read.
   const lastFullRead = useRef(0);
+  const fullReadActive = useRef(false);
   // Each return ends in one read at the first quiet moment: it waits focusReadDelayMs, input in that
   // time (the click that brought the window back) and a value being edited postpone it, and a task
-  // that is running queues it. Only the interval drops it.
+  // that is running queues it. Leaving again (blur, hidden) cancels it; a full read running or
+  // started within the interval counts as its read.
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
     const arm = () => { if (timer !== null) clearTimeout(timer); timer = setTimeout(fire, focusReadDelayMs); };
+    const cancel = () => { if (timer !== null) { clearTimeout(timer); timer = null; } };
     const fire = () => {
       timer = null;
+      // Left again before the read (tabbed past, or on to MMPanel): the next return reads.
+      if (document.visibilityState !== 'visible') return;
       if (document.querySelector('[data-editing]')) { arm(); return; }
-      if (performance.now() - lastFullRead.current < focusReadMinMs) return;
+      // A full read running now (or started within the interval) is this return's read.
+      if (fullReadActive.current || performance.now() - lastFullRead.current < focusReadMinMs) return;
       requestReadRef.current();
     };
-    const onReturn = () => { if (document.visibilityState === 'visible') arm(); };
+    const onReturn = () => { if (document.visibilityState === 'visible') arm(); else cancel(); };
     const onInput = () => { if (timer !== null) arm(); };
     window.addEventListener('focus', onReturn);
+    window.addEventListener('blur', cancel);
     document.addEventListener('visibilitychange', onReturn);
     for (const type of ['pointerdown', 'keydown', 'click']) window.addEventListener(type, onInput, true);
     return () => {
-      if (timer !== null) clearTimeout(timer);
+      cancel();
+      window.removeEventListener('blur', cancel);
       window.removeEventListener('focus', onReturn);
       document.removeEventListener('visibilitychange', onReturn);
       for (const type of ['pointerdown', 'keydown', 'click']) window.removeEventListener(type, onInput, true);
@@ -377,6 +387,7 @@ export function useLiveRead() {
   }
   function readKeyboard(automatic: boolean) {
     lastFullRead.current = performance.now();
+    fullReadActive.current = true;
     return task((hid, signal) => readOwnedSu68Scene(automatic ? grantedOnly(hid) : hid, signal, [...deviceBackupKeys, 'cal'], bound(), { trace: record, firmware: true }),
       scene => {
         // Every section's images, plus the Key travel snapshot of the viewed bank
@@ -393,7 +404,7 @@ export function useLiveRead() {
         if (failure instanceof NoGrantedSu68) { setAutoWaiting(false); return false; }
         setReadFailed(true);
       },
-      null, automatic);
+      null, automatic).finally(() => { fullReadActive.current = false; });
   }
 
   // The full-device backup of the shown images, or why there is none.
