@@ -16,6 +16,8 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 // applied:      Back Light off (an unsaved edit), Calibrate…: the confirmation
 //               lists it and names the restart and Fn + O; 68 keys: "Calibration
 //               verified (68 of 68 keys match this run)", the unsaved list empty.
+//               Another tab's stored hold and the earlier build's plain key stay
+//               through the confirmed restart and end with the explicit read.
 // unconfirmed:  page 0x18 is not stored, 68 keys: "Does not match the last
 //               calibration run" (unchanged).
 // otherUnit:    a different SU68 comes back with a complete calibration of its
@@ -86,7 +88,7 @@ async function run(page, url, scenario) {
       source: `(${installMock.toString()})(${JSON.stringify(origin)}, ${createFakeSu68.toString()}, ${JSON.stringify(pages)}, ${JSON.stringify(scenario)});`,
     });
     // Each scenario starts without the hold an earlier one left (it is kept across reloads on purpose).
-    await page.evaluate(() => { try { localStorage.removeItem('su68.calibrationHold'); } catch { /* about:blank */ } });
+    await page.evaluate(() => { try { for (const key of Object.keys(localStorage)) if (key.startsWith('su68.calibrationHold')) localStorage.removeItem(key); } catch { /* about:blank */ } });
     const target = new URL(url);
     target.searchParams.set('debug', '0');
     if (scenario.startsWith('auto')) target.searchParams.set('autoread', '1');
@@ -123,6 +125,10 @@ async function run(page, url, scenario) {
       }
       await idle();
       if (scenario === 'applied') {
+        // Another tab's calibration holds, and so does an unresolved one from the earlier build
+        // (its plain key): this calibration neither overwrites nor ends either hold.
+        localStorage.setItem('su68.calibrationHold:other-tab', '1');
+        localStorage.setItem('su68.calibrationHold', '1');
         await nav('Lighting');
         (await poll('Back Light', () => document.querySelector('[role="switch"][aria-label="Back Light"]:not([disabled])'))).click();
         notes.push(await note('Back Light off'));
@@ -143,7 +149,7 @@ async function run(page, url, scenario) {
         const send = fake.device.sendReport;
         fake.device.sendReport = async (...args) => {
           fake.device.sendReport = send;
-          if (scenario === 'preReadOtherTab') localStorage.setItem('su68.calibrationHold', 'other-tab');
+          if (scenario === 'preReadOtherTab') localStorage.setItem('su68.calibrationHold:other-tab', '1');
           fake.unplug();
           return send.apply(fake.device, args);
         };
@@ -154,7 +160,7 @@ async function run(page, url, scenario) {
         await idle();
         await new Promise(resolve => setTimeout(resolve, 500));
         return { scenario, notes, writes: fake.log.writes.slice(writesBefore), calibrating: fake.calibrating,
-          held: localStorage.getItem('su68.calibrationHold'), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
+          held: Object.keys(localStorage).filter(key => key.startsWith('su68.calibrationHold')).sort(), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
       if (scenario === 'noStorage') {
         notes.push(await note('Calibration not started'));
@@ -206,7 +212,7 @@ async function run(page, url, scenario) {
         await idle();
         await new Promise(resolve => setTimeout(resolve, 800));
         return { scenario, notes: [...document.querySelectorAll('[role="status"], [role="alert"]')].map(el => el.textContent),
-          writes: fake.log.writes.slice(writesBefore), held: localStorage.getItem('su68.calibrationHold'),
+          writes: fake.log.writes.slice(writesBefore), held: Object.keys(localStorage).filter(key => key.startsWith('su68.calibrationHold')).sort(),
           viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
       if (scenario === 'autoStuck') {
@@ -245,7 +251,7 @@ async function run(page, url, scenario) {
         window.dispatchEvent(new Event('focus'));
         await new Promise(resolve => setTimeout(resolve, 1000));
         const ownReplug = fake.log.requests.length - requestsBeforeReplug;
-        return { scenario, notes, before, otherDevice, ownReplug, held: localStorage.getItem('su68.calibrationHold'), confirmation, lost, exportOffered, readButtons, finishBefore, zeroHint, count, quiet, missingHint,
+        return { scenario, notes, before, otherDevice, ownReplug, held: Object.keys(localStorage).filter(key => key.startsWith('su68.calibrationHold')).sort(), confirmation, lost, exportOffered, readButtons, finishBefore, zeroHint, count, quiet, missingHint,
           storedBefore, runLow, unpressedInRun, readAfterEnd, versionReads: versionReadsAtEnd, readOffered,
           writes: fake.log.writes.slice(writesBefore), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
@@ -269,6 +275,7 @@ async function run(page, url, scenario) {
           writes: fake.log.writes.slice(writesBefore), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
       await idle();
+      const holdsAfterRestart = Object.keys(localStorage).filter(key => key.startsWith('su68.calibrationHold')).sort();
       // Studio leaves the returning keyboard alone until the user reads it.
       const requestsAfterEnd = fake.log.requests.length;
       await new Promise(resolve => setTimeout(resolve, 600));
@@ -298,21 +305,21 @@ async function run(page, url, scenario) {
           .filter(text => /Calibration verified|Does not match|not verifiable|Last run/.test(text));
       }
       return { scenario, notes, before, after, confirmation, lost, exportOffered, readButtons, finishBefore, zeroHint, count, quiet, missingHint, storedBefore, runLow, unpressedInRun,
-        untouched, top, pending, sectionCheck, checkAfterReread, storedAfter, unsaved: unsavedAfter, writes: fake.log.writes.slice(writesBefore),
+        untouched, top, pending, sectionCheck, checkAfterReread, holdsAfterRestart, holdsAfterRead: Object.keys(localStorage).filter(key => key.startsWith('su68.calibrationHold')).sort(), storedAfter, unsaved: unsavedAfter, writes: fake.log.writes.slice(writesBefore),
         viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
     }, { scenario, interrupted, endUnknown, sentNote });
 
     if (scenario === 'preReadUnplug' || scenario === 'preReadOtherTab') {
       assert.deepEqual(result.writes, [], 'no calibration frame');
       assert.equal(result.calibrating, false);
-      assert.equal(result.held, scenario === 'preReadUnplug' ? null : 'other-tab',
+      assert.deepEqual(result.held, scenario === 'preReadUnplug' ? [] : ['su68.calibrationHold:other-tab'],
         'a start that failed before its start frame leaves no hold of its own, and keeps another tab\'s');
       return result;
     }
     if (scenario === 'endRejected') {
       assert.deepEqual(result.writes, [START, END], 'each frame once');
       assert.ok(result.notes.some(text => /not confirmed/i.test(text)), `not confirmed (${result.notes.join(' | ')})`);
-      assert.notEqual(result.held, null, 'an unconfirmed end keeps the hold, even though the keyboard left the bus');
+      assert.equal(result.held.length, 1, 'an unconfirmed end keeps the hold, even though the keyboard left the bus');
       return result;
     }
     if (scenario === 'noStorage') {
@@ -353,7 +360,7 @@ async function run(page, url, scenario) {
         window.dispatchEvent(new Event('focus'));
         await sleep(800);
         const afterFailedRead = fullReads() - reads;
-        const heldAfterFailure = localStorage.getItem('su68.calibrationHold') !== null;
+        const heldAfterFailure = Object.keys(localStorage).filter(key => key.startsWith('su68.calibrationHold')).sort().length > 0;
         (await poll('Read keyboard again', () => readButton() ?? [...document.querySelectorAll('button')].find(el => el.textContent.trim() === 'Read again' && !el.disabled))).click();
         await poll('the explicit read', () => fullReads() === reads + 1);
         await idle();
@@ -361,7 +368,7 @@ async function run(page, url, scenario) {
         reads = fullReads();
         window.dispatchEvent(new Event('focus'));
         await poll('the automatic read after the hold', () => fullReads() === reads + 1);
-        return { onReload, reloadNote, afterFailedRead, heldAfterFailure, afterSuccess: fullReads() - reads, held: localStorage.getItem('su68.calibrationHold') };
+        return { onReload, reloadNote, afterFailedRead, heldAfterFailure, afterSuccess: fullReads() - reads, held: Object.keys(localStorage).filter(key => key.startsWith('su68.calibrationHold')).sort() };
       });
     }
 
@@ -391,8 +398,8 @@ async function run(page, url, scenario) {
       assert.equal(result.readAfterEnd, 0, 'nothing is read while the keyboard may still be calibrating');
       assert.equal(result.otherDevice, 0, 'another HID device or another SU68 leaving does not end the hold');
       assert.equal(result.ownReplug, 0, 'the keyboard itself leaving and returning does not end the hold');
-      assert.notEqual(result.held, null, 'the hold is kept for a reload');
-      assert.deepEqual(result.hold, { onReload: 0, reloadNote: true, afterFailedRead: 0, heldAfterFailure: true, afterSuccess: 1, held: null },
+      assert.equal(result.held.length, 1, 'the hold is kept for a reload');
+      assert.deepEqual(result.hold, { onReload: 0, reloadNote: true, afterFailedRead: 0, heldAfterFailure: true, afterSuccess: 1, held: [] },
         'after a reload nothing is read by itself; a failed explicit read keeps the hold, a successful one ends it');
       assert.equal(result.readOffered, true, 'Read keyboard is offered outside debug mode while part of the keyboard is not shown');
       assert.equal(result.versionReads, 2, 'the read on open and the start\'s firmware gate only');
@@ -406,6 +413,8 @@ async function run(page, url, scenario) {
       assert.deepEqual(result.storedAfter, ['2600', '1400'], 'the automatic read shows the saved readings');
     }
     if (scenario === 'applied') {
+      assert.deepEqual(result.holdsAfterRestart, ['su68.calibrationHold', 'su68.calibrationHold:other-tab'], 'a confirmed restart ends only this calibration\'s hold');
+      assert.deepEqual(result.holdsAfterRead, [], 'an explicit read that succeeds ends every hold');
       assert.match(result.lost, /Back Light off/);
       assert.equal(result.missingHint, '');
       assert.match(result.pending, /Last run: 68 of 68 keys\. The next read of the keyboard checks it\./);

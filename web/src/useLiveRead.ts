@@ -63,21 +63,27 @@ function message(failure: unknown) {
 export const focusReadMinMs = 3000;
 // The calibration hold outlives a reload: a reloaded page cannot know the keyboard stopped calibrating.
 const calibrationHoldKey = 'su68.calibrationHold';
-// The stored value is the token of the calibration that set it (any value holds), so a calibration
-// releases only its own hold: another tab may be calibrating another keyboard.
+// Each calibration stores its own key, `su68.calibrationHold:<token>`, so it releases only its own
+// hold and never overwrites another's (another tab may be calibrating another keyboard). Any such
+// key holds, and so does the plain key an earlier build stored.
+const holdKeys = () => Object.keys(localStorage).filter(key => key === calibrationHoldKey || key.startsWith(`${calibrationHoldKey}:`));
 function storedCalibrationHold() {
-  try { return localStorage.getItem(calibrationHoldKey) !== null; } catch { return false; }
+  try { return holdKeys().length > 0; } catch { return false; }
 }
 // False when the browser refuses its storage: the hold would not outlive a reload.
 function storeCalibrationHold(token: string) {
+  const key = `${calibrationHoldKey}:${token}`;
   try {
-    localStorage.setItem(calibrationHoldKey, token);
-    return localStorage.getItem(calibrationHoldKey) === token;
+    localStorage.setItem(key, '1');
+    return localStorage.getItem(key) === '1';
   } catch { return false; }
 }
-// Removes the stored hold; with a token, only if it is still that calibration's.
+// Removes that calibration's hold; without a token, every stored hold.
 function removeCalibrationHold(token?: string) {
-  try { if (token === undefined || localStorage.getItem(calibrationHoldKey) === token) localStorage.removeItem(calibrationHoldKey); } catch { /* storage unavailable */ }
+  try {
+    if (token !== undefined) localStorage.removeItem(`${calibrationHoldKey}:${token}`);
+    else for (const key of holdKeys()) localStorage.removeItem(key);
+  } catch { /* storage unavailable */ }
 }
 export const calibrationHoldRefused = 'Calibration not started: this browser refuses site storage, so Studio could not keep automatic reads off after a reload while the keyboard may be calibrating. No frame was sent.';
 // How long a read on returning to the window waits for the input that brought it back.
