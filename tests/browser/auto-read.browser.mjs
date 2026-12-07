@@ -39,10 +39,10 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 // focus:      returning to the window reads the keyboard again: a Backlight tile
 //             picked but not applied survives a re-read that changed nothing; a
 //             change made on the keyboard meanwhile (active bank M2) shows after
-//             the tab is shown again; a second return within 3 s, or one while a
-//             value is being edited, reads nothing; focus and visibilitychange
-//             together read once; a click right after focus is written and
-//             cancels that read.
+//             the tab is shown again; a second return within 3 s reads nothing;
+//             one while a value is being edited reads when the edit ends; focus
+//             and visibilitychange together read once; a press right after focus
+//             postpones the read; a click that writes goes first, then one full read.
 // focusSave:  auto-save on: an edit, then a return to the window inside the quiet
 //             period: the read runs and the save goes out once afterwards.
 // off:        with `?autoread=0` the connect screen is shown and nothing is read.
@@ -86,8 +86,7 @@ export async function verifyAutoRead(page, url) {
   assert.ok(saveUnconfirmed.hold.includes('Auto-save waits after a problem.'), `the hold stays (${saveUnconfirmed.hold})`);
   assert.ok(saveUnconfirmed.versionReads >= 3, 'an automatic read followed the unconfirmed save');
   const focus = await run(page, url, 'focus');
-  // click: the write's firmware gate reads DEV_INFO once (4); no full read follows.
-  assert.deepEqual(focus, { picked: true, afterFocus: [2, true], afterVisible: [3, 'M2'], soon: 3, editing: 3, click: [1, '0811', 4] },
+  assert.deepEqual(focus, { picked: true, afterFocus: [2, true], afterVisible: [3, 'M2'], soon: 3, editing: [3, 4], press: 1, click: [1, '0811', true, 1] },
     'a return to the window reads again, keeps an unapplied pick, shows outside changes, and is rate-limited');
   const focusSave = await run(page, url, 'focusSave');
   assert.deepEqual(focusSave, { reads: 1, saves: 1, count: 'All saved ▾' }, 'a return to the window during the quiet period reads, then the save goes out once');
@@ -225,18 +224,33 @@ async function run(page, url, scenario) {
         marker.setAttribute('data-editing', '');
         document.body.append(marker);
         back('focus');
-        await wait(500);
+        await wait(800);
+        const editing = [fake.log.versionReads];
+        // The edit ends: the postponed read follows.
         marker.remove();
-        const editing = fake.log.versionReads;
-        // The click that brings the window back lands first: the Back Light switch writes, and the
-        // read that click cancelled does not follow.
+        await poll('the read after the edit', () => fake.log.versionReads === 4 && idle());
+        editing.push(fake.log.versionReads);
+        const fullReads = () => fake.log.requests.join(',').split('2,4,19,').length - 1;
+        // A press right after the return (the click that brought the window back) postpones the read.
         await wait(3100);
+        let reads = fullReads();
+        back('focus');
+        await wait(50);
+        document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+        await wait(2000);
+        const press = fullReads() - reads;
+        // A click that writes: the write goes first, then one full read.
+        await wait(1200);
+        reads = fullReads();
         back('focus');
         await wait(50);
         (await poll('Back Light', () => document.querySelector('[role="switch"][aria-label="Back Light"]:not([disabled])'))).click();
-        await poll('the Back Light write', () => fake.log.writes.length === 1 && idle());
+        await poll('the Back Light write', () => fake.log.writes.length === 1);
+        const writeFirst = fullReads() === reads;
+        await poll('the read after the write', () => fullReads() === reads + 1 && idle());
         await wait(800);
-        return { picked, afterFocus, afterVisible, soon, editing, click: [fake.log.writes.length, fake.log.writes[0]?.slice(0, 4), fake.log.versionReads] };
+        return { picked, afterFocus, afterVisible, soon, editing, press,
+          click: [fake.log.writes.length, fake.log.writes[0]?.slice(0, 4), writeFirst, fullReads() - reads] };
       }
       if (scenario === 'focusSave') {
         await wait(3100);

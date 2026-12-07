@@ -139,6 +139,7 @@ export function useLiveRead() {
   const autoHeld = useRef(false);
   // A presence check of requestRead in flight: another request then waits for it.
   const presenceCheck = useRef(false);
+  const recheck = useRef(false);
   const mounted = useRef(true);
   // Every transition goes through the pure module; the ref lets a task read the
   // state it started from without waiting for a render.
@@ -267,12 +268,15 @@ export function useLiveRead() {
     setAutoWaiting(true);
     if (active.current || expectingReboot.current !== null) { readPending.current = true; return; }
     // Only a granted SU68 that is present: a read never opens Chrome's chooser by itself.
-    if (presenceCheck.current) return;
+    // A request during a presence check runs one more check after it (the keyboard may have arrived).
+    if (presenceCheck.current) { recheck.current = true; return; }
     presenceCheck.current = true;
+    recheck.current = false;
     const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
     void (async () => {
       const present = (await hid?.getDevices?.().catch(() => []) ?? []).filter(isSu68SettingsDevice).length === 1;
       presenceCheck.current = false;
+      if (!present && recheck.current && mounted.current) { recheck.current = false; requestReadRef.current(); return; }
       if (!present || !mounted.current || autoReadBlocked()) { setAutoWaiting(false); return; }
       if (active.current) readPending.current = true; else void readKeyboard(true);
     })();
@@ -284,27 +288,28 @@ export function useLiveRead() {
   // changed on it meanwhile (Fn chords, another program). Only when idle, not while a value is
   // being typed or dragged, and at most once per focusReadMinMs after the last full read.
   const lastFullRead = useRef(0);
-  // The read waits focusReadDelayMs, so the click that brought the window back lands first; any
-  // pointer, key or click input in that time cancels it.
+  // Each return ends in one read at the first quiet moment: it waits focusReadDelayMs, input in that
+  // time (the click that brought the window back) and a value being edited postpone it, and a task
+  // that is running queues it. Only the interval drops it.
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
-    const cancel = () => { if (timer !== null) { clearTimeout(timer); timer = null; } };
-    const onReturn = () => {
-      if (document.visibilityState !== 'visible' || timer !== null) return;
-      timer = setTimeout(() => {
-        timer = null;
-        if (active.current || performance.now() - lastFullRead.current < focusReadMinMs || document.querySelector('[data-editing]')) return;
-        requestReadRef.current();
-      }, focusReadDelayMs);
+    const arm = () => { if (timer !== null) clearTimeout(timer); timer = setTimeout(fire, focusReadDelayMs); };
+    const fire = () => {
+      timer = null;
+      if (document.querySelector('[data-editing]')) { arm(); return; }
+      if (performance.now() - lastFullRead.current < focusReadMinMs) return;
+      requestReadRef.current();
     };
+    const onReturn = () => { if (document.visibilityState === 'visible') arm(); };
+    const onInput = () => { if (timer !== null) arm(); };
     window.addEventListener('focus', onReturn);
     document.addEventListener('visibilitychange', onReturn);
-    for (const type of ['pointerdown', 'keydown', 'click']) window.addEventListener(type, cancel, true);
+    for (const type of ['pointerdown', 'keydown', 'click']) window.addEventListener(type, onInput, true);
     return () => {
-      cancel();
+      if (timer !== null) clearTimeout(timer);
       window.removeEventListener('focus', onReturn);
       document.removeEventListener('visibilitychange', onReturn);
-      for (const type of ['pointerdown', 'keydown', 'click']) window.removeEventListener(type, cancel, true);
+      for (const type of ['pointerdown', 'keydown', 'click']) window.removeEventListener(type, onInput, true);
     };
   }, []);
 
