@@ -513,3 +513,26 @@ progress { width: 100%; }
 .number-step:active:not(:disabled) { background: var(--accent-soft); }
 .number-step:disabled { opacity: .35; cursor: default; }
 .number-step svg { width: .62rem; height: .62rem; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+/* Fn layer (Keymap): MMPanel's Fn legend, its colours and its three-column list. */
+.fn-layer { display: grid; gap: var(--space-3); }
+.fn-head { padding: 0; }
+.fn-board .key-cell { cursor: default; }
+.fn-board .key-cell.fn-none .key-label { opacity: .5; }
+.fn-board .key-cell.fn-held { border-color: var(--accent); }
+.fn-board .key-value { font-weight: 600; }
+.fn-key .key-value, .fn-list .fn-key .fn-name { color: #7fe0a0; }
+.fn-switch .key-value, .fn-list .fn-switch .fn-name { color: #6fc3ff; }
+.fn-mode .key-value, .fn-list .fn-mode .fn-name { color: #e98bf2; }
+.fn-travel .key-value, .fn-list .fn-travel .fn-name { color: #f2d36b; }
+.fn-reset .key-value, .fn-list .fn-reset .fn-name { color: var(--danger); }
+.fn-board .key-cell.fn-on { border-color: var(--ok); box-shadow: inset 0 0 0 1px var(--ok); }
+.fn-list { padding: var(--space-3); display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-4);
+  background: var(--panel); border: 1px solid var(--line); border-radius: .6rem; }
+.fn-list ul { list-style: none; margin: 0; padding: 0; display: grid; align-content: start; gap: .35rem; }
+.fn-list li { display: flex; align-items: center; gap: .45rem; min-width: 0; font-size: .82rem; }
+.fn-list kbd { flex: none; min-width: 3.4rem; text-align: center; font: inherit; font-size: .76rem; font-weight: 600; padding: .12rem .4rem; border-radius: .3rem; background: var(--raised); border: 1px solid var(--line); }
+.fn-list .fn-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fn-list .fn-state { margin-left: auto; flex: none; font-size: .72rem; color: var(--muted); }
+.fn-list .fn-state.on { color: var(--ok); }
+.fn-tested { flex: none; }
