@@ -148,13 +148,27 @@ legend { font-size: .78rem; color: var(--muted); padding: 0 .3rem; }
 .key-picks .field > span:not(.number-box) { font-size: .7rem; color: var(--muted); }
 
 /* Presets */
-.preset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(6.6rem, 1fr)); gap: .35rem; align-content: start; }
+.preset-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(6.4rem, 1fr)); gap: .35rem; align-content: start; }
 .preset-card { display: flex; flex-direction: column; align-items: flex-start; gap: .2rem; min-height: 2.5rem; padding: .35rem .55rem; text-align: left;
   background: var(--raised); color: inherit; border: 1px solid var(--line); border-radius: .5rem; font-size: .82rem; font-weight: 600; }
 .preset-card:hover:not(:disabled) { border-color: #56628f; }
 .preset-card[aria-pressed='true'] { border-color: var(--accent); background: var(--accent-soft); }
 .preset-card small { font-weight: 400; }
-.preset-detail { display: grid; gap: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--line); }
+/* An effect tile, like a launchpad: its icon on top, the name under it, and the
+   Active marker or a note at the bottom. */
+.preset-card:has(> .effect-icon) { display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: .3rem;
+  min-height: 4.6rem; padding: .5rem .35rem .45rem; text-align: center; }
+.preset-card > .effect-icon { flex: none; width: 1.9rem; height: 1.9rem; color: #8f98b3; }
+.preset-card[aria-pressed='true'] > .effect-icon, .preset-card:hover:not(:disabled) > .effect-icon { color: var(--accent); }
+.preset-name { min-width: 0; max-width: 100%; overflow-wrap: anywhere; line-height: 1.2; }
+.preset-extra { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: .3rem; min-width: 0; }
+.field-grid > .tile-field { grid-column: 1 / -1; }
+.form-line .field-grid > .tile-field { flex-basis: 100%; width: 100%; }
+/* A few effects (press effects): tiles as wide as their names, wrapping when the row is full. */
+.tile-field .preset-grid { display: flex; flex-wrap: wrap; }
+.tile-field .preset-card { min-width: 6.4rem; }
+.preset-settings { display: grid; gap: var(--space-3); justify-items: start; }
+.preset-settings > .field-grid { width: 100%; }
 .preset-list { display: grid; gap: .2rem; margin: 0; padding: 0; list-style: none; }
 .preset-list li, .preset-form { display: flex; justify-content: space-between; align-items: end; gap: var(--space-2); }
 .preset-list li { align-items: center; padding: .4rem 0; border-bottom: 1px solid var(--line); font-size: .85rem; }
@@ -314,8 +328,6 @@ progress { width: 100%; }
 .step-remove { padding: 0; border: 0; background: transparent; color: var(--muted); font-size: 1rem; }
 .step-remove:hover { color: var(--danger); }
 
-.preset-split { grid-template-columns: minmax(0, 1fr) 19rem; align-items: start; }
-.preset-split > .preset-detail { padding: 0 0 0 var(--space-4); border-top: 0; border-left: 1px solid var(--line); }
 .zone-row { align-items: center; gap: var(--space-2) var(--space-4); }
 .zone-row .field-apply .field { width: 9rem; }
 

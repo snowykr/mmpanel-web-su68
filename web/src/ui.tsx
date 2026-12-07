@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { dropdownKey, edgeIndex, typeaheadIndex, typeaheadMs, type DropdownOption } from './dropdownKeys';
+import { EffectIcon } from './effectIcons';
 import { su68Labels } from './su68Matrix';
 import { focusableTab, tabForKey } from './tabsKeys';
 
@@ -87,6 +88,31 @@ export function SelectField({ label, value, options, disabled, onChange }: {
   return (
     <div className="field"><span id={id}>{label}</span>
       <Dropdown labelledBy={id} value={value} options={items} disabled={disabled} onChange={onChange} />
+    </div>
+  );
+}
+
+// A choice among many effects, laid out as tiles (a launchpad): each tile shows
+// its effect's icon and name, and the one chosen is pressed. Choosing only
+// picks; the section's own button writes it. `active` marks what the keyboard
+// holds, `note` adds a line (e.g. "No readback").
+export type EffectTile<T> = { value: T; label: string; active?: boolean; note?: ReactNode };
+export function EffectTiles<T extends string | number>({ label, labelledBy, value, tiles, disabled, onChange }: {
+  label?: string; labelledBy?: string; value: T | null; tiles: readonly EffectTile<T>[]; disabled?: boolean; onChange: (value: T) => void;
+}) {
+  return (
+    <div className="preset-grid" role="group" aria-label={label} aria-labelledby={labelledBy}>
+      {tiles.map(tile => (
+        <button key={String(tile.value)} type="button" className="preset-card" aria-label={tile.label} aria-pressed={tile.value === value}
+          disabled={disabled} onClick={() => onChange(tile.value)}>
+          <EffectIcon name={tile.label} />
+          <span className="preset-name">{tile.label}</span>
+          {(tile.active || tile.note) && <span className="preset-extra">
+            {tile.active && <span className="tab-marker">Active</span>}
+            {tile.note && <small>{tile.note}</small>}
+          </span>}
+        </button>
+      ))}
     </div>
   );
 }

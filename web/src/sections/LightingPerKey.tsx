@@ -5,7 +5,7 @@ import type { J2w68WriteRequest } from '../liveReadSession';
 import {
   J2W68_ME_MODE, J2W68_MT_MODE, decodeJ2w68MixEnterHeader, decodeJ2w68MixEnterRecord, decodeJ2w68MixTopRecord,
 } from '../../../protocol/j2w68_protocol';
-import { ColourInput, Info, NumberField, SelectField, TabPanel, Tabs, Workbench, hex, rgbHex, valid } from '../ui';
+import { ColourInput, EffectTiles, Info, NumberField, SelectField, TabPanel, Tabs, Workbench, hex, rgbHex, valid } from '../ui';
 import type { WriteProps } from './types';
 import { LightNumber, LightSwitch, lightLabels } from './lightingShared';
 
@@ -202,6 +202,8 @@ export function PressEffects(props: WriteProps & { state: PerKeyState }) {
   const { effect, setEffect, unify, setUnify, checked, several, setSeveral } = state;
   const k = usePerKey(props, state);
   const selectionTabs = useId();
+  const pressId = useId();
+  const unifyId = useId();
   const { row, col, me, enter, enterMeasured, effectValid, target, single } = k;
   const light = scene?.images.light;
   const header = me ? decodeJ2w68MixEnterHeader(me) : null;
@@ -240,7 +242,10 @@ export function PressEffects(props: WriteProps & { state: PerKeyState }) {
               ? `; record ${enter.index} (page 0x08 bytes ${enter.offset}–${enter.offset + 7}); mode ${enter.mode}, custom ${enter.custom}, R,G,B ${bytesText(enter.r, enter.g, enter.b)}, locked ${enter.locked}, bytes 2–3 ${bytesText(enter.follow, enter.reserved)}` : ''}.${enterMeasured ? '' : ' This key holds a value Studio cannot change.'}`}</p>}
           <div className="form-line">
           <div className="field-grid">
-            <SelectField label="Press effect" value={effect.mode} options={meModes} onChange={mode => setEffect({ ...effect, mode })} />
+            <div className="field tile-field"><span id={`${pressId}-label`}>Press effect</span>
+              <EffectTiles labelledBy={`${pressId}-label`} value={effect.mode} onChange={mode => setEffect({ ...effect, mode })}
+                tiles={meModes.map(([mode, text]) => ({ value: mode, label: text, active: !several && enter?.mode === mode }))} />
+            </div>
             <label className="check"><input type="checkbox" checked={effect.custom === 1} onChange={event => setEffect({ ...effect, custom: event.currentTarget.checked ? 1 : 0 })} /> Use this colour (off: rainbow)</label>
             <ColourInput label="Press colour" r={effect.r} g={effect.g} b={effect.b} onChange={value => setEffect({ ...effect, ...value })} />
           </div>
@@ -268,7 +273,10 @@ export function PressEffects(props: WriteProps & { state: PerKeyState }) {
           {(!me || debug) && <p className="hint" role="status">{!me ? 'Read the per-key lighting to show the all-keys effect.'
             : `Used for every key when "${'Same press effect on all keys'}" is on. Header (page 0x08 bytes 6–10): mode ${header!.unifyMode}, custom ${header!.unifyCustomRgb}, R,G,B ${bytesText(header!.unifyR, header!.unifyG, header!.unifyB)}.`}</p>}
           <div className="field-grid">
-            <SelectField label="All keys effect" value={unify.mode} options={meModes.filter(([mode]) => mode <= J2W68_ME_MODE.RIPPLE)} onChange={mode => setUnify({ ...unify, mode })} />
+            <div className="field tile-field"><span id={`${unifyId}-label`}>All keys effect</span>
+              <EffectTiles labelledBy={`${unifyId}-label`} value={unify.mode} onChange={mode => setUnify({ ...unify, mode })}
+                tiles={meModes.filter(([mode]) => mode <= J2W68_ME_MODE.RIPPLE).map(([mode, text]) => ({ value: mode, label: text, active: header?.unifyMode === mode }))} />
+            </div>
             <label className="check"><input type="checkbox" checked={unify.custom === 1} onChange={event => setUnify({ ...unify, custom: event.currentTarget.checked ? 1 : 0 })} /> Use this colour (off: rainbow)</label>
             <ColourInput label="All keys colour" r={unify.r} g={unify.g} b={unify.b} onChange={value => setUnify({ ...unify, ...value })} />
           </div>
