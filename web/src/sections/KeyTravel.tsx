@@ -6,7 +6,7 @@ import { su68BatchValueMax, type LiveBatchSummary } from '../useLiveRead';
 import type { BankSnapshot } from '../snapshotProfile';
 import { magneticFieldNames, magneticValueText, rtPairGivesWay, rtPairOther, RT_HEAD_RAW_FLOOR, RT_HEAD_RAW_MAX, RT_TRAVEL_RAW, travelMm, travelRaw, TRAVEL_RAW_MAX, TRAVEL_RAW_PER_MM,
   type RtPairField } from '../travelUnits';
-import { Dropdown, Hint, Info, RefreshButton, TabPanel, Tabs, Workbench, type DropdownOption } from '../ui';
+import { Dropdown, Hint, Info, ReadButton, RefreshButton, TabPanel, Tabs, Workbench, type DropdownOption } from '../ui';
 
 // Key travel (AP/RT): the magnetic records of one bank (M1, M2 or M3).
 
@@ -109,7 +109,7 @@ export function KeyTravel(props: KeyTravelProps) {
       <TabPanel tabs={bankTabs} value={bank}>
       {!shown && <div className="empty-state" role="status">
         <span>M{bank} is not loaded.{snapshot ? ` Last read: M${snapshot.bank}.` : ''}</span>
-        <button className="primary" type="button" disabled={status === 'reading'} onClick={onRead}>Read M{bank}</button>
+        <ReadButton disabled={status === 'reading'} onClick={onRead}>Read M{bank}</ReadButton>
       </div>}
       <TabPanel tabs={selectionTabs} value={mode}>{mode === 'single'
         ? <SingleKey {...props} snapshot={shown} selected={selected} setSelected={setSelected} />

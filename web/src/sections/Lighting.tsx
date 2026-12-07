@@ -8,7 +8,7 @@ import {
 } from '../../../protocol/j2w68_protocol';
 import { J2W68_MB_STORED_FIELDS, J2W68_MC_STORED_FIELDS } from '../../../protocol/j2w68_expect';
 import { J2W68_LIGHT_SWITCH_FIELDS } from '../../../protocol/j2w68_transaction';
-import { ColourInput, EffectTiles, Info, NumberField, RefreshButton, SelectField, TabPanel, Tabs, valid } from '../ui';
+import { ColourInput, EffectTiles, Info, NumberField, ReadButton, RefreshButton, SelectField, TabPanel, Tabs, valid } from '../ui';
 import type { WriteProps } from './types';
 import { PerKeyColours, PressEffects, usePerKeyState } from './LightingPerKey';
 import { LightNumber, LightSwitch, lightLabels } from './lightingShared';
@@ -56,10 +56,10 @@ export function Lighting(props: WriteProps) {
         {perKeyTab
           ? scene?.images.mt && scene?.images.me
             ? <RefreshButton label="Read per-key lighting" disabled={busy} onClick={() => onReadScene(['mt', 'me', 'light'])} />
-            : <button className="primary" type="button" disabled={busy} onClick={() => onReadScene(['mt', 'me', 'light'])}>Read per-key lighting</button>
+            : <ReadButton disabled={busy} onClick={() => onReadScene(['mt', 'me', 'light'])}>Read per-key lighting</ReadButton>
           : scene?.images.light && scene?.images.mb && scene?.images.mc
             ? <RefreshButton label="Read lighting" disabled={busy} onClick={() => onReadScene(['light', 'mb', 'mc'])} />
-            : <button className="primary" type="button" disabled={busy} onClick={() => onReadScene(['light', 'mb', 'mc'])}>Read lighting</button>}
+            : <ReadButton disabled={busy} onClick={() => onReadScene(['light', 'mb', 'mc'])}>Read lighting</ReadButton>}
       </div>
       <TabPanel tabs={tabs} value={shownTab}>
       {shownTab === 'backlight' && <Backlight {...props} />}

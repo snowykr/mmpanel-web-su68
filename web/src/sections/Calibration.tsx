@@ -4,7 +4,7 @@ import type { J2w68CalibrationRun } from '../../../protocol/j2w68_transaction';
 import { Su68Board } from '../Su68Board';
 import { missingBackupImages, type DeviceBackupFile } from '../deviceBackup';
 import type { LiveScene } from '../liveReadSession';
-import { Hint, Info, RefreshButton } from '../ui';
+import { Hint, Info, ReadButton, RefreshButton } from '../ui';
 import { downloadBackup } from './Backup';
 
 const indexOf = new Map(J2W68_CAL_KEYS.map(({ row, col }, i) => [`${row},${col}`, i]));
@@ -41,7 +41,7 @@ export function Calibration({ busy, debug, scene, firmware, calibration, run, ch
         {running && <span className="pill">{done.size} of {J2W68_CAL_KEYS.length} keys</span>}
         <span className="toolbar-spacer" />
         {!running && (cal ? <RefreshButton label="Read calibration" disabled={busy} onClick={() => onReadScene(['dev', 'cal'])} />
-          : <button className="primary" type="button" disabled={busy} onClick={() => onReadScene(['dev', 'cal'])}>Read calibration</button>)}
+          : <ReadButton disabled={busy} onClick={() => onReadScene(['dev', 'cal'])}>Read calibration</ReadButton>)}
       </div>
       <div className="workbench">
         <div className="workbench-board">

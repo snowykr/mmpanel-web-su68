@@ -15,7 +15,7 @@ import { j2w68ComboPageSelector, readJ2w68ComboBaseline, readJ2w68DeviceConfig, 
 import { j2w68BankKey, j2w68WriteTarget, type J2w68CalibrationRun } from '../../protocol/j2w68_transaction';
 import { j2w68CalibrationCheckText, verifyJ2w68CalibrationRun, type J2w68CalibrationCheck } from '../../protocol/j2w68_calibration';
 import { magneticFieldNames, magneticValueText } from './travelUnits';
-import { isSameLiveDevice } from './liveReadSession';
+import { isSameLiveDevice, snapshotFromScene } from './liveReadSession';
 import { afterCounterStrafe, planCounterStrafe, runCounterStrafe, type CounterStrafeOutcome } from './liveCounterStrafe';
 import { buildDeviceBackup, deviceBackupKeys, missingBackupImages } from './deviceBackup';
 import type { RestorePlan } from './restorePlan';
@@ -72,11 +72,16 @@ function grantedOnly(hid: LiveHid): LiveHid {
   };
 }
 
+const shownImageKeys = (state: LiveState) =>
+  Object.entries(state.scene?.images ?? {}).filter(([, image]) => image !== undefined).map(([key]) => key as J2w68ImageKey);
+
 export function useLiveRead() {
   const [status, setStatus] = useState<'idle' | 'reading' | 'ready' | 'error'>('idle');
   const [error, setError] = useState<string | null>(null);
   const [live, setLiveState] = useState<LiveState>(emptyLiveState);
   const [bank, setBank] = useState<J2w68Bank>(1);
+  // The last task was a read that failed: the alert offers Read again while read buttons are hidden.
+  const [readFailed, setReadFailed] = useState(false);
   // Manual calibration in progress: 'running' between the start and end frames
   // (the keys seen so far), 'finishing' after the end frame until the outcome.
   const [calibration, setCalibration] = useState<{ phase: 'running' | 'finishing'; done: readonly number[]; lows: ReadonlyMap<number, number> } | null>(null);
@@ -195,8 +200,11 @@ export function useLiveRead() {
     inFlight.current = flight;
     const generation = liveRef.current.generation;
     const current = () => mounted.current && liveRef.current.generation === generation;
+    // A write that drops shown images (not confirmed, interrupted) is followed by an automatic read.
+    const shownBefore = flight && !flight.noReread ? shownImageKeys(liveRef.current) : [];
     setStatus('reading');
     setError(null);
+    setReadFailed(false);
     const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
     let failedNow = false;
     try {
@@ -213,6 +221,7 @@ export function useLiveRead() {
     } finally {
       if (active.current === controller) { active.current = null; inFlight.current = null; }
       if (mounted.current) setStatus(liveRef.current.snapshot ? 'ready' : failedNow ? 'error' : 'idle');
+      if (shownBefore.some(key => !liveRef.current.scene?.images[key])) readPending.current = true;
       if (readPending.current && mounted.current) { readPending.current = false; setTimeout(() => requestReadRef.current(), 0); }
     }
   }
@@ -281,13 +290,25 @@ export function useLiveRead() {
 
   function readScene(keys: readonly J2w68ImageKey[]) {
     return task((hid, signal) => readOwnedSu68Scene(hid, signal, keys, bound(), { trace: record }),
-      scene => { setLive(state => adoptScene(state, scene)); clearDisconnectedNote(); });
+      scene => { setLive(state => adoptScene(state, scene)); clearDisconnectedNote(); },
+      () => { setReadFailed(true); });
   }
 
   // Every image a backup or a restore needs, with DEV_INFO first.
   // `automatic`: the read sees only granted devices, so it can never open Chrome's chooser; a
   // keyboard that left after requestRead's presence check ends it quietly.
   function readAll() { return readKeyboard(false); }
+  // Viewing another bank shows it from the last full read (no frame); with ?autoread=0 the tab
+  // keeps "not loaded" and Read Mx, as before. Restore previous belongs to the bank it came from.
+  function viewBank(next: J2w68Bank) {
+    setBank(next);
+    if (!autoReadEnabled()) return;
+    setLive(state => {
+      if (state.snapshot?.bank === next || !state.scene) return state;
+      const snapshot = snapshotFromScene(state.scene, next);
+      return snapshot ? adoptSnapshot(state, snapshot) : state;
+    });
+  }
   function readKeyboard(automatic: boolean) {
     return task((hid, signal) => readOwnedSu68Scene(automatic ? grantedOnly(hid) : hid, signal, [...deviceBackupKeys, 'cal'], bound(), { trace: record, firmware: true }),
       scene => {
@@ -298,7 +319,7 @@ export function useLiveRead() {
         clearDisconnectedNote();
         if (scene.firmware) { setFirmware(scene.firmware); setFullRead({ firmware: scene.firmware, scene }); }
       },
-      failure => failure instanceof NoGrantedSu68 ? false : undefined);
+      failure => { if (failure instanceof NoGrantedSu68) return false; setReadFailed(true); });
   }
 
   // The full-device backup of the shown images, or why there is none.
@@ -436,7 +457,7 @@ export function useLiveRead() {
         setLive(state => { const next = afterFailure(state, failure, label, ['dev']); error = next.error; return next.state; });
         return error;
       },
-      { families: ['driver'], label, owner },
+      { families: ['driver'], label, owner, noReread: true },
     );
   }
 
@@ -506,7 +527,7 @@ export function useLiveRead() {
         setWriteNote(note ?? null);
       },
       failure => started ? `${message(failure)} ${calibrationInterruptedNote}` : undefined,
-      { families: [], label: 'Calibration', owner },
+      { families: [], label: 'Calibration', owner, noReread: true },
     );
   }
   function finishCalibration() { calibrationFinish.current?.(); }
@@ -713,7 +734,7 @@ export function useLiveRead() {
   const sessionMacroSteps = useMemo(() => [0, 1, 2].map(layer => knownMacroSteps(live, layer, live.snapshot ?? live.scene ?? undefined)),
     [live.macroSteps, live.macroDevice, live.snapshot, live.scene]);
   const fullFirmware = fullRead && scene && isSameLiveDevice(fullRead.scene, scene) ? fullRead.firmware : null;
-  return { status, error, snapshot, scene, unsaved, macroSteps, selfSavedUnknown, writeNote, batch: batchSummary, bank, setBank, firmware, pageCrcs, page, trace,
+  return { status, error, snapshot, scene, unsaved, macroSteps, selfSavedUnknown, writeNote, batch: batchSummary, bank, setBank: viewBank, readFailed, firmware, pageCrcs, page, trace,
     progress, fullFirmware, onReadAll: readAll, backupFile, onRunPlan: runPlan,
     sessionMacroSteps,
     restorePosition: canRestore && previous ? { row: previous.record.row, column: previous.record.column } : null,

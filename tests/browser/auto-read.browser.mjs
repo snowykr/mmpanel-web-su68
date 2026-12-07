@@ -16,12 +16,17 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 //             between the presence check and the read (no chooser); plugged back in, Studio reads the
 //             returning keyboard once by itself, again without a settings frame.
 // disconnect: after the UI Disconnect, a replug and a focus read nothing;
-//             Connect reads the keyboard; after another Disconnect, Read keyboard
-//             reads it too and brings Disconnect back.
+//             Connect reads the keyboard; after another Disconnect no read button
+//             shows until Debug is on, and its Read keyboard brings Disconnect back.
 // fps:        FPS Enhance off (the keyboard disconnects after 30 ms and returns
 //             300 ms later, while the reboot is still being verified): the read
 //             it asks for follows the reboot, one full read of the keyboard, and
 //             the only settings frame is the FPS frame.
+// bank:       the M3 tab shows M3 from the full read on open, with no Read M3
+//             button and no frame.
+// afterFail:  a magnetic write on M3 that also changes M1 is not confirmed: the
+//             keyboard is read again by itself (once), without another settings
+//             frame. A read that then fails offers "Read again", which reads.
 // off:        with `?autoread=0` the connect screen is shown and nothing is read.
 export async function verifyAutoRead(page, url) {
   const open = await run(page, url, 'open');
@@ -31,7 +36,7 @@ export async function verifyAutoRead(page, url) {
   assert.deepEqual(replug, { stale: [0, 1, true], race: [0, 0, true], versionReads: 2, writes: [], firmware: '1.5.7' },
     'a stale connect event reads nothing; the returning keyboard is read once by itself');
   const disconnect = await run(page, url, 'disconnect');
-  assert.deepEqual(disconnect, { afterDisconnect: [1, true], afterConnect: [2, '1.5.7'], afterRead: [3, true, false], writes: [] },
+  assert.deepEqual(disconnect, { afterDisconnect: [1, true], afterConnect: [2, '1.5.7'], afterRead: [true, 3, true, false], writes: [] },
     'after the UI Disconnect nothing is read until Connect or Read keyboard');
   const fps = await run(page, url, 'fps');
   assert.equal(fps.writes.length, 1, 'only the FPS Enhance frame');
@@ -41,20 +46,34 @@ export async function verifyAutoRead(page, url) {
   for (const selector of [0x19, 0x1a, 0x1b, 0x18, 0x07, 0x08]) {
     assert.equal(fps.readAfter.filter(page => page === selector).length, 1, `page ${selector} read once after the reboot (${fps.readAfter})`);
   }
+  const bank = await run(page, url, 'bank');
+  assert.deepEqual(bank, { readButton: false, editor: true, requests: 0, writes: [] }, 'another bank is shown from the full read');
+  const afterFail = await run(page, url, 'afterFail');
+  assert.equal(afterFail.writes.length, 1, 'one magnetic frame, never resent');
+  assert.match(afterFail.writes[0], /^0831/);
+  assert.match(afterFail.note, /was not confirmed/);
+  // DEV_INFO: the read on open, the write's firmware gate, then one automatic read after it.
+  assert.equal(afterFail.versionReads, 3, 'one automatic read after the unconfirmed write');
+  assert.equal(afterFail.editorBack, true, 'M3 is shown again after the automatic read');
+  assert.deepEqual(afterFail.retry, { offered: true, versionReads: 4, cleared: true }, 'Read again reads after a failed read');
   const off = await run(page, url, 'off');
   assert.deepEqual(off, { onboarding: true, pagesRead: 0, versionReads: 0 }, '?autoread=0 shows the connect screen and reads nothing');
-  return { open, replug, disconnect, fps, off };
+  return { open, replug, disconnect, fps, bank, afterFail, off };
 }
 
 async function run(page, url, scenario) {
   const origin = new URL(url).origin;
   assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
-  function installMock(origin, createFake, images, aux) {
+  function installMock(origin, createFake, images, aux, scenario) {
     if (location.origin !== origin) return;
     const fake = createFake({
       pages: { 0x01: images.devInit, 0x19: images.magBank, 0x1a: images.magBank, 0x1b: images.magBank,
         0x06: images.mb, 0x11: images.lightCfg, 0x0f: images.g24, 0x0d: images.combo, 0x07: aux.mixTop, 0x08: aux.mixEnter },
-    }, { rebootDisconnectMs: 30, rebootReconnectMs: 300 });
+    }, { rebootDisconnectMs: 30, rebootReconnectMs: 300, onWrite(logical, f) {
+      // afterFail: the magnetic write also changes an M1 byte, so it cannot be confirmed.
+      if (scenario === 'afterFail' && logical[1] === 0x31) f.pages[0x19][0] ^= 1;
+      return undefined;
+    } });
     Object.defineProperty(navigator, 'hid', { value: fake.hid });
     window.su68Fake = fake;
   }
@@ -63,7 +82,7 @@ async function run(page, url, scenario) {
   let script;
   try {
     script = await page.cdp('Page.addScriptToEvaluateOnNewDocument', {
-      source: `(${installMock.toString()})(${JSON.stringify(origin)}, ${createFakeSu68.toString()}, ${JSON.stringify(bases)}, ${JSON.stringify(auxLighting)});`,
+      source: `(${installMock.toString()})(${JSON.stringify(origin)}, ${createFakeSu68.toString()}, ${JSON.stringify(bases)}, ${JSON.stringify(auxLighting)}, ${JSON.stringify(scenario)});`,
     });
     const target = new URL(url);
     target.searchParams.set('debug', '0');
@@ -95,6 +114,42 @@ async function run(page, url, scenario) {
       const onboarding = button('Request HID permission') !== undefined;
       if (scenario === 'open') {
         return { onboarding, firmware: status('firmware'), bank: status('bank'), versionReads: fake.log.versionReads, writes: [...fake.log.writes] };
+      }
+      const editorBank = () => document.querySelector('section[aria-label="Key editor"] h3')?.textContent ?? '';
+      const bankTab = name => [...document.querySelectorAll('[role="tab"]')].find(el => !el.disabled && el.childNodes[0]?.textContent.trim() === name);
+      if (scenario === 'bank') {
+        const from = fake.log.requests.length;
+        (await poll('M3 tab', () => bankTab('M3'))).click();
+        const editor = await poll('M3 editor', () => editorBank().includes('M3')).then(() => true);
+        await wait(300);
+        return { readButton: button('Read M3') !== undefined, editor, requests: fake.log.requests.length - from, writes: [...fake.log.writes] };
+      }
+      if (scenario === 'afterFail') {
+        (await poll('M3 tab', () => bankTab('M3'))).click();
+        await poll('M3 editor', () => editorBank().includes('M3'));
+        const cell = await poll('Space key', () => document.querySelector('button[aria-label="SPACE, row 4, column 5"]'));
+        cell.click();
+        await poll('Space key selected', () => cell.getAttribute('aria-pressed') === 'true');
+        const field = await poll('Actuation point field', () => document.querySelector('input[type="number"][aria-label="Actuation point (mm)"]:not([disabled])'));
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, '0.950');
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+        field.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+        const note = await poll('the unconfirmed note', () => [...document.querySelectorAll('[role="alert"]')].find(el => el.textContent.includes('was not confirmed'))?.textContent);
+        await poll('the automatic read', () => fake.log.versionReads === 3 && idle());
+        const editorBack = await poll('M3 shown again', () => editorBank().includes('M3')).then(() => true);
+        await wait(500);
+        const result = { note, writes: [...fake.log.writes], versionReads: fake.log.versionReads, editorBack };
+        // An automatic read whose first frame fails to send (so DEV_INFO is not counted) offers Read again.
+        const emit = fake.device.sendReport;
+        let failOnce = true;
+        fake.device.sendReport = async (...args) => { if (failOnce) { failOnce = false; throw Error('simulated send failure'); } return emit.apply(fake.device, args); };
+        fake.hid.dispatchEvent(Object.assign(new Event('connect'), { device: fake.device }));
+        const again = await poll('Read again', () => button('Read again'));
+        again.click();
+        await poll('the read after Read again', () => fake.log.versionReads === 4 && idle());
+        await wait(300);
+        result.retry = { offered: true, versionReads: fake.log.versionReads, cleared: !button('Read again') };
+        return result;
       }
       if (scenario === 'fps') {
         const nav = async name => (await poll(`section ${name}`, () => [...document.querySelectorAll('nav[aria-label="Sections"] button')]
@@ -154,9 +209,12 @@ async function run(page, url, scenario) {
       const afterConnect = [fake.log.versionReads, status('firmware')];
       button('Disconnect').click();
       await poll('Connect again', () => button('Connect'));
-      button('Read keyboard').click();
+      // Read buttons show only in debug mode: none until Debug is on.
+      const hidden = !button('Read keyboard') && document.querySelectorAll('.icon-button.refresh').length === 0;
+      button('Debug off').click();
+      (await poll('Read keyboard in debug mode', () => button('Read keyboard'))).click();
       await poll('the read after Read keyboard', () => fake.log.versionReads === 3 && status('firmware') === '1.5.7' && idle());
-      const afterRead = [fake.log.versionReads, button('Disconnect') !== undefined, button('Connect') !== undefined];
+      const afterRead = [hidden, fake.log.versionReads, button('Disconnect') !== undefined, button('Connect') !== undefined];
       return { afterDisconnect, afterConnect, afterRead, writes: [...fake.log.writes] };
     }, scenario);
   } finally {

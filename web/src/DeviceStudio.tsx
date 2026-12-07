@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useLiveRead } from './useLiveRead';
 import { useDebugMode } from './debugMode';
+import { autoReadEnabled } from './autoRead';
 import { decodeJ2w68DevConfig } from '../../protocol/j2w68_protocol';
 import { su68Matrix } from './su68Matrix';
 import { ProgressLine } from './plan';
@@ -17,7 +18,7 @@ import { Device } from './sections/Device';
 import { LiveProfiles } from './sections/Profiles';
 import { Backup, type ImportedBackup } from './sections/Backup';
 import { Debug } from './sections/Debug';
-import { TabPanel, Tabs, useFocusAcrossBusy } from './ui';
+import { ReadButton, ReadButtonsContext, TabPanel, Tabs, useFocusAcrossBusy } from './ui';
 
 // Device mode: the live keyboard. useLiveRead() lives here, above the section
 // switch, so a section change never aborts a running task. Each section keeps
@@ -86,7 +87,10 @@ export function DeviceStudio() {
   const note = writeNote && writeNote.tone !== 'alert' && writeNote !== dismissed ? writeNote : null;
   const title = sectionList.find(item => item.id === shownSection)?.label ?? '';
 
+  // Read buttons only in debug mode or with ?autoread=0: otherwise every read is automatic.
+  const readButtons = debug || !autoReadEnabled();
   return (
+    <ReadButtonsContext.Provider value={readButtons}>
     <Shell title={title} section={shownSection} onSection={setSection}
       sections={['travel', 'keymap', 'lighting', 'device', 'profiles', 'calibration', ...(debug ? ['debug' as const] : [])]}
       status={<>
@@ -96,7 +100,7 @@ export function DeviceStudio() {
         <StatusItem label="Layer" value={layerName(layerByte(live.scene))} tone={refused ? 'busy' : undefined} />
       </>}
       actions={<>
-        <button className="primary" type="button" disabled={busy} onClick={live.onReadAll}>Read keyboard</button>
+        <ReadButton disabled={busy} onClick={live.onReadAll}>Read keyboard</ReadButton>
         {live.userDisconnected
           ? <button className="quiet" type="button" disabled={busy} onClick={live.onConnect}>Connect</button>
           : <button className="quiet" type="button" onClick={live.onDisconnect}>Disconnect</button>}
@@ -114,6 +118,7 @@ export function DeviceStudio() {
         </>} alerts={(alerts.length > 0 || shownError) && <div className="alerts">
         {shownError && <div className="alert-strip">
           <div role="alert" className="toast-text"><span className="toast-main">{shownError}</span></div>
+          {!readButtons && live.readFailed && <button className="quiet small" type="button" disabled={busy} onClick={live.onReadAll}>Read again</button>}
           <button type="button" className="notice-close" aria-label="Dismiss" onClick={() => setDismissedError(errorText)}>×</button>
         </div>}
         {alerts.map(entry => <div className="alert-strip" key={alerts.indexOf(entry)}>
@@ -146,5 +151,6 @@ export function DeviceStudio() {
         pageCrcs={live.pageCrcs} page={live.page} trace={live.trace} onReadInfo={live.onReadInfo} onReadPageCrcs={live.onReadPageCrcs}
         onReadPage={live.onReadPage} onReadLayer1Macro={live.onReadLayer1Macro} onReadScene={live.onReadScene} />}
     </Shell>
+    </ReadButtonsContext.Provider>
   );
 }

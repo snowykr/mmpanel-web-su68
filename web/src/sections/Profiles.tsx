@@ -3,7 +3,7 @@ import { compareBankSnapshots, exportSnapshot, readStoredProfile, type BankSnaps
 import { planProfileApply, type RestorePlan } from '../restorePlan';
 import type { LiveScene, J2w68ImageKey } from '../liveReadSession';
 import { PlanView, type RunProgress } from '../plan';
-import { Dropdown, Info, downloadJson, type DropdownOption } from '../ui';
+import { Dropdown, Info, ReadButton, downloadJson, type DropdownOption } from '../ui';
 import { positionId } from './KeyTravel';
 
 // Profiles: named single-bank snapshots kept in this browser.
@@ -56,7 +56,7 @@ function ProfileApply({ profile, reading, scene, onReadScene, onRunPlan }: { pro
           </div>
           <label className="check"><input type="checkbox" checked={save} disabled={reading} onChange={() => { setSave(value => !value); setConfirming(false); }} />{' '}
             Save M{target + 1} after the writes</label>
-          <button className="quiet" type="button" disabled={reading} onClick={() => onReadScene(['dev', 'm1', 'm2', 'm3'])}>Read banks for apply</button>
+          <ReadButton className="quiet" disabled={reading} onClick={() => onReadScene(['dev', 'm1', 'm2', 'm3'])}>Read banks for apply</ReadButton>
         </div>
         {shownBank && plan && <PlanView plan={plan} title={label} />}
         <div className="button-row">

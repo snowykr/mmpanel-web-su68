@@ -220,7 +220,9 @@ export function adoptFullRead(current: LiveState, scene: LiveScene, viewed?: J2w
   const state = adoptScene(current, scene);
   const dev = scene.images.dev;
   const active = dev ? dev[11] : undefined;
-  const bank = current.snapshot && viewed !== undefined ? viewed
+  // The first read shows the active bank; a later one (any image of the keyboard still shown, as
+  // after an unconfirmed write dropped the viewed bank) keeps the bank being viewed.
+  const bank = (current.snapshot || current.scene) && viewed !== undefined ? viewed
     : active !== undefined && active <= 2 ? (active + 1) as J2w68Bank : undefined;
   if (bank === undefined) return state;
   if (state.snapshot?.bank === bank && isSameLiveDevice(state.snapshot, scene)) return state;
@@ -270,6 +272,9 @@ export type InFlightTask = {
   // A run (profile apply, restore) may write several macro records.
   macros?: readonly { layer: number; row: number; col: number }[];
   selfSaving?: J2w68ImageKey;
+  // Calibration and the reboot actions: the keyboard restarts, and its return is read by itself
+  // (a WebHID connect), so an image they drop does not call for a read right away.
+  noReread?: true;
 };
 
 // The UI's own Disconnect: images go, but the keyboard still holds its RAM edits.
