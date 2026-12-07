@@ -66,9 +66,14 @@ const calibrationHoldKey = 'su68.calibrationHold';
 function storedCalibrationHold() {
   try { return localStorage.getItem(calibrationHoldKey) === '1'; } catch { return false; }
 }
+// False when the browser refuses its storage: the hold would not outlive a reload.
 function storeCalibrationHold(on: boolean) {
-  try { if (on) localStorage.setItem(calibrationHoldKey, '1'); else localStorage.removeItem(calibrationHoldKey); } catch { /* storage unavailable */ }
+  try {
+    if (on) localStorage.setItem(calibrationHoldKey, '1'); else localStorage.removeItem(calibrationHoldKey);
+    return !on || localStorage.getItem(calibrationHoldKey) === '1';
+  } catch { return false; }
 }
+export const calibrationHoldRefused = 'Calibration not started: this browser refuses site storage, so Studio could not keep automatic reads off after a reload while the keyboard may be calibrating. No frame was sent.';
 // How long a read on returning to the window waits for the input that brought it back.
 export const focusReadDelayMs = 300;
 
@@ -156,10 +161,11 @@ export function useLiveRead() {
   // leaving the bus ends it.
   const autoHeld = useRef(storedCalibrationHold());
   const heldDevice = useRef<object | undefined>(undefined);
+  // False when a hold could not be stored (it still holds in this page).
   function setHold(on: boolean, device?: object) {
     autoHeld.current = on;
     heldDevice.current = on ? device : undefined;
-    storeCalibrationHold(on);
+    return storeCalibrationHold(on);
   }
   // A presence check of requestRead in flight: another request then waits for it.
   const presenceCheck = useRef(false);
@@ -627,7 +633,8 @@ export function useLiveRead() {
       (hid, signal) => {
         // From here (the task owns the keyboard, no frame sent yet) until it is seen restarting, it
         // may be calibrating: no automatic read, also after a reload of this page.
-        setHold(true, boundDeviceOf(owner));
+        // Fail closed: without a stored hold, a reload could read a keyboard that is calibrating.
+        if (!setHold(true, boundDeviceOf(owner))) throw new Error(calibrationHoldRefused);
         return calibrateOwnedSu68(hid, signal, { dev, cal }, owner, {
         trace: record, finish,
         onStarted: () => { started = true; calibratingRef.current = true; setCalibration({ phase: 'running', done: [], lows: new Map() }); },

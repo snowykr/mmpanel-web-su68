@@ -40,9 +40,11 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 //               explicit read that fails keeps it so, one that succeeds ends it. Another
 //               HID device or another SU68 leaving does not end it, and it survives a reload (the
 //               reloaded page reads nothing by itself).
+// noStorage:    the browser refuses site storage: Start sends no frame and says
+//               why (the hold could not outlive a reload).
 export async function verifyCalibration(page, url) {
   const out = {};
-  for (const scenario of ['applied', 'unconfirmed', 'otherUnit', 'partial', 'none', 'unplug', 'disconnect', 'finishing', 'auto', 'autoStuck']) out[scenario] = await run(page, url, scenario);
+  for (const scenario of ['applied', 'unconfirmed', 'otherUnit', 'partial', 'none', 'unplug', 'disconnect', 'finishing', 'auto', 'autoStuck', 'noStorage']) out[scenario] = await run(page, url, scenario);
   return out;
 }
 
@@ -62,6 +64,8 @@ async function run(page, url, scenario) {
     const fake = createFake({ pages }, { rebootDisconnectMs: scenario === 'finishing' ? 2000 : 30, rebootReconnectMs: 300, rebootNoDisconnect: scenario === 'autoStuck', calibrationNoStore: scenario === 'unconfirmed',  calibrationOtherUnit: scenario === 'otherUnit' });
     Object.defineProperty(navigator, 'hid', { value: fake.hid });
     window.su68Fake = fake;
+    // noStorage: the browser refuses site storage (writes throw).
+    if (scenario === 'noStorage') Storage.prototype.setItem = () => { throw new DOMException('Storage blocked', 'SecurityError'); };
   }
   const pages = {
     0x01: bases.devInit, 0x19: bases.magBank, 0x1a: bases.magBank, 0x1b: bases.magBank,
@@ -128,6 +132,13 @@ async function run(page, url, scenario) {
       const exportOffered = buttons('Export backup first').some(el => !el.disabled);
       const writesBefore = fake.log.writes.length;
       await click('Start calibration');
+      if (scenario === 'noStorage') {
+        notes.push(await note('Calibration not started'));
+        await idle();
+        await new Promise(resolve => setTimeout(resolve, 300));
+        return { scenario, notes, writes: fake.log.writes.slice(writesBefore), calibrating: fake.calibrating,
+          startOffered: buttons('Calibrate…').some(el => !el.disabled), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
+      }
       await poll('calibrating', () => fake.calibrating);
       await note('Calibrating');
       const readButtons = buttons('Read keyboard').every(el => el.disabled);
@@ -241,6 +252,14 @@ async function run(page, url, scenario) {
         untouched, top, pending, sectionCheck, checkAfterReread, storedAfter, unsaved: unsavedAfter, writes: fake.log.writes.slice(writesBefore),
         viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
     }, { scenario, interrupted, endUnknown, sentNote });
+
+    if (scenario === 'noStorage') {
+      assert.deepEqual(result.writes, [], 'no frame without a stored hold');
+      assert.equal(result.calibrating, false);
+      assert.match(result.notes.at(-1), /Calibration not started: this browser refuses site storage.*No frame was sent\./);
+      assert.equal(result.startOffered, true, 'Calibrate is offered again');
+      return result;
+    }
 
     if (scenario === 'autoStuck') {
       // A reload does not end the hold: the reloaded page reads nothing by itself. An explicit read
