@@ -184,9 +184,11 @@ export function useLiveRead() {
     return token;
   }
   // Ends the hold of that calibration only (a later calibration, or another tab's, keeps its own).
+  // The page stays held while any stored hold remains, as its own reload would be.
   function releaseHold(token: string) {
-    if (holdToken.current === token) { autoHeld.current = false; holdToken.current = null; }
     removeCalibrationHold(token);
+    if (holdToken.current === token) holdToken.current = null;
+    autoHeld.current = holdToken.current !== null || storedCalibrationHold();
   }
   // An explicit read that succeeds ends any hold: the user chose to read the keyboard.
   function clearHold() {

@@ -48,11 +48,13 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 // preReadUnplug: the keyboard leaves during the start's pre-read: no frame, and
 //               no hold is left behind.
 // preReadOtherTab: the same while another tab stored its own hold: that hold stays.
+// autoInherited: the auto flow with an unresolved hold already stored: after the
+//               confirmed restart that hold remains and nothing is read by itself.
 // endRejected:  the end frame lands and the keyboard restarts, but its send
 //               rejects: not confirmed, and the hold stays.
 export async function verifyCalibration(page, url) {
   const out = {};
-  for (const scenario of ['applied', 'unconfirmed', 'otherUnit', 'partial', 'none', 'unplug', 'disconnect', 'finishing', 'auto', 'autoStuck', 'noStorage', 'preReadUnplug', 'preReadOtherTab', 'endRejected']) out[scenario] = await run(page, url, scenario);
+  for (const scenario of ['applied', 'unconfirmed', 'otherUnit', 'partial', 'none', 'unplug', 'disconnect', 'finishing', 'auto', 'autoStuck', 'noStorage', 'preReadUnplug', 'preReadOtherTab', 'endRejected', 'autoInherited']) out[scenario] = await run(page, url, scenario);
   return out;
 }
 
@@ -119,6 +121,8 @@ async function run(page, url, scenario) {
       const notes = [];
       if (scenario.startsWith('auto')) {
         await poll('the read on open', () => fake.log.versionReads === 1 && document.body.textContent.includes('1.5.7'));
+        // autoInherited: an unresolved hold from the earlier build is stored (as after a reload with it).
+        if (scenario === 'autoInherited') localStorage.setItem('su68.calibrationHold', '1');
       } else {
         await click('Request HID permission');
         await click('Read keyboard');
@@ -181,7 +185,7 @@ async function run(page, url, scenario) {
         fake.hid.dispatchEvent(Object.assign(new Event('connect'), { device: fake.device }));
         await new Promise(resolve => setTimeout(resolve, 300));
       }
-      const pressed = ['applied', 'otherUnit', 'unconfirmed', 'auto', 'autoStuck'].includes(scenario) ? 68 : scenario === 'partial' || scenario === 'finishing' ? 3 : scenario === 'none' ? 0 : 2;
+      const pressed = ['applied', 'otherUnit', 'unconfirmed', 'auto', 'autoStuck', 'autoInherited'].includes(scenario) ? 68 : scenario === 'partial' || scenario === 'finishing' ? 3 : scenario === 'none' ? 0 : 2;
       for (let i = 0; i < pressed; i++) fake.pressCalibrationKey(i);
       const count = await note(`${pressed} of 68 done`);
       await poll('done keys', () => doneKeys() === pressed);
@@ -265,6 +269,14 @@ async function run(page, url, scenario) {
           writes: fake.log.writes.slice(writesBefore), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
       notes.push(await note(sentNote));
+      if (scenario === 'autoInherited') {
+        // This calibration's confirmed restart ends only its own hold: the inherited one keeps the
+        // returning keyboard unread.
+        await poll('the restart', () => !fake.device.opened);
+        await new Promise(resolve => setTimeout(resolve, 1500));
+        return { scenario, notes, versionReads: fake.log.versionReads, held: Object.keys(localStorage).filter(key => key.startsWith('su68.calibrationHold')).sort(),
+          writes: fake.log.writes.slice(writesBefore), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
+      }
       if (scenario === 'auto') {
         const check = await poll('the check of the returning keyboard', () => [...document.querySelectorAll('[role="status"], [role="alert"]')]
           .find(el => !el.closest('.inspector') && el.textContent.includes('Calibration verified'))?.textContent);
@@ -314,6 +326,12 @@ async function run(page, url, scenario) {
       assert.equal(result.calibrating, false);
       assert.deepEqual(result.held, scenario === 'preReadUnplug' ? [] : ['su68.calibrationHold:other-tab'],
         'a start that failed before its start frame leaves no hold of its own, and keeps another tab\'s');
+      return result;
+    }
+    if (scenario === 'autoInherited') {
+      assert.deepEqual(result.writes, [START, END], 'each frame once');
+      assert.equal(result.versionReads, 2, 'the returning keyboard is not read while an inherited hold remains');
+      assert.deepEqual(result.held, ['su68.calibrationHold'], 'only this calibration\'s own hold ended');
       return result;
     }
     if (scenario === 'endRejected') {
