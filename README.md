@@ -50,7 +50,7 @@ npm ci
 npm run dev        # Studio at http://127.0.0.1:5173/
 ```
 
-Close MMPanel, open the page, choose **Request HID permission**, pick the SU68 if the browser shows its HID chooser (a keyboard already granted to the page is used directly), then **Read keyboard**. **Continue in test mode** looks around without a keyboard.
+Close MMPanel, open the page, choose **Request HID permission**, and pick the SU68 if the browser shows its HID chooser (a keyboard already granted to the page is used directly). Studio then reads the whole keyboard by itself. After a disconnect, a replug or a calibration, use **Read keyboard**. **Continue in test mode** looks around without a keyboard.
 
 | Command | What it does |
 | --- | --- |

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useLiveRead } from './useLiveRead';
 import { useDebugMode } from './debugMode';
 import { decodeJ2w68DevConfig } from '../../protocol/j2w68_protocol';
@@ -44,6 +44,17 @@ export function DeviceStudio() {
     setAlerts(list => list.some(entry => entry.key === key) ? list : [...list, { key, text, detail }].slice(-4)), []);
   const busy = live.status === 'reading';
   useFocusAcrossBusy(busy);
+  // Studio mounts once the user has chosen the keyboard in Chrome's chooser: read
+  // it then, as Read keyboard does, once. A disconnect, a replug or a calibration
+  // restart leaves Studio mounted, so the keyboard is read again only through
+  // Read keyboard (the user's choice of device).
+  // `?autoread=0` (URL only) keeps the unread state, for tests of it.
+  const readOnConnect = useRef(new URLSearchParams(location.search).get('autoread') === '0');
+  useEffect(() => {
+    if (readOnConnect.current) return;
+    readOnConnect.current = true;
+    void live.onReadAll();
+  }, []);
   const shownSection = section === 'debug' && !debug ? 'travel' : section;
   const refused = keyEditsRefused(live.scene);
   // While the Mac layer (or any layer byte outside 0–2) is active, every KEY
