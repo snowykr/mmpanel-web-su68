@@ -135,6 +135,9 @@ export function SaveBar({ busy, scene, unsaved, selfSavedUnknown, onSave, onRead
   useEffect(() => {
     if (!due) return;
     const fire = () => {
+      // Input the restart below did not see (one that arrived while the queue ran) still counts.
+      const quiet = Date.now() - lastActivity.current;
+      if (quiet < autoSaveIdleMs) { timer = setTimeout(fire, autoSaveIdleMs - quiet); return; }
       const reason = autoSaveHold();
       setHeldBy(reason);
       // While held, look again soon; the input that ends the hold restarts the full wait anyway.
@@ -154,6 +157,10 @@ export function SaveBar({ busy, scene, unsaved, selfSavedUnknown, onSave, onRead
   }
 
   async function saveAll(auto = false) {
+    // An automatic queue saves each table as it was when the queue started: a table whose changes
+    // appeared or changed since (an edit made between two of its saves, however it was made) stops
+    // it, and the idle timer starts it again.
+    const atStart = new Map(latest.current.unsaved.map(entry => [entry.family, signatureOf(entry)]));
     setRunning(true);
     setQueueNote('');
     try {
@@ -164,6 +171,7 @@ export function SaveBar({ busy, scene, unsaved, selfSavedUnknown, onSave, onRead
         const action = saveActionOf(family, now.busy, now.scene);
         if (auto) {
           if (!now.autoSave || now.hold || now.failed || autoSaveHold() || Date.now() - lastActivity.current < autoSaveIdleMs) return;
+          if (atStart.get(family) !== signatureOf(entry)) return;
           if (!autoDue(entry, action)) continue;
         } else if (action.blocked) { setQueueNote(`Stopped before ${familyLabels[family]}: ${action.reason || 'not ready.'}`); return; }
         await saveOne(family, action);

@@ -51,7 +51,9 @@ export async function verifySaveAll(page, url) {
 //              after Read keyboard and a later edit of that bank auto-save sends no save, and the
 //              Save button does.
 // autoGap:     an edit made right after one automatic save, while the queue moves on, is not saved
-//              by that queue: it waits for its own quiet period.
+//              by that queue, even one made without pointer or key input: it waits for its own
+//              quiet period. (It passes trivially if the click lands after the queue ended.)
+// autoActive:  input while an automatic queue runs holds the queue's next table for a quiet period.
 // autoEq:      an EQ send that changes nothing readable ("sent, but not confirmed") is listed as
 //              "outcome unknown" too: a later confirmed write of that table is not auto-saved, and
 //              the Save button saves. (An EQ send that changes the preset is verified and saved.)
@@ -59,7 +61,8 @@ export async function verifySaveAll(page, url) {
 //              reason: no save frame for it and no layer selection.
 export async function verifyAutoSave(page, url) {
   return { auto: await run(page, url, 'auto'), autoFail: await run(page, url, 'autoFail'), autoBlocked: await run(page, url, 'autoBlocked'),
-    autoUnknown: await run(page, url, 'autoUnknown'), autoEq: await run(page, url, 'autoEq'), autoGap: await run(page, url, 'autoGap') };
+    autoUnknown: await run(page, url, 'autoUnknown'), autoEq: await run(page, url, 'autoEq'), autoGap: await run(page, url, 'autoGap'),
+    autoActive: await run(page, url, 'autoActive') };
 }
 
 const mcPage = '030000ff00ff70170000000000001027000000000000b80b000000000000c409000000000000d4300000000000008813000000ff00ff0000000000ff00ffe803000000ff00ff8813000000ff00ff8813000000ff00ffc409000000ff00ff9411000000ff00ffb0040000';
@@ -76,6 +79,10 @@ async function run(page, url, scenario) {
     const fake = createFake({ pages }, {
       onWrite(logical, f) {
         if ((scenario === 'saveStop' || scenario === 'autoFail') && logical[1] === 0xc9) f.pages[0x19][14 * 16 + 9] ^= 1;
+        if (scenario === 'autoActive' && logical[1] === 0xc9) {
+          setTimeout(() => { document.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); window.su68ActiveAt = performance.now(); }, 0);
+        }
+        if (scenario === 'autoActive' && logical[1] === 0xf2) window.su68F2At = performance.now();
         // autoUnknown: the first M1 edit reaches the keyboard and another record changes with it.
         if (scenario === 'autoUnknown' && logical[1] === 0x31 && ++magWrites === 1) f.pages[0x19][14 * 20 + 8] ^= 1;
         return undefined;
@@ -467,13 +474,25 @@ async function run(page, url, scenario) {
           let clicked = 0;
           for (let i = 0; i < 400 && !clicked; i++) {
             const button = backLight();
-            // As a pointer clicks: pointerdown, then click.
-            if (button) { button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); button.click(); clicked = performance.now(); } else await wait(5);
+            // A bare click, with no pointerdown or keydown (as assistive technology may send).
+            if (button) { button.click(); clicked = performance.now(); } else await wait(5);
           }
           await poll('settings saved', () => frames('08f2') === 1, 8000);
           const gap = Math.round(performance.now() - clicked);
           await idle();
           return { ...shared(), gap, saves: [frames('08c9'), frames('08f2')], final: count() };
+        }
+        if (scenario === 'autoActive') {
+          // Two tables due: M1 and the settings table. While the M1 save is on its way, the user
+          // presses something (the fake sends a pointerdown when the 08 c9 frame arrives).
+          await key('Q');
+          await setTravel('Actuation point', '0.850');
+          await nav('Lighting');
+          (await poll('Back Light', () => document.querySelector('[role="switch"][aria-label="Back Light"]:not([disabled])'))).click();
+          await poll('two unsaved', () => count().startsWith('2 unsaved'));
+          await poll('settings saved', () => frames('08f2') === 1);
+          await idle();
+          return { ...shared(), after: Math.round(window.su68F2At - window.su68ActiveAt), saves: [frames('08c9'), frames('08f2')], final: count() };
         }
         if (scenario === 'autoEq') {
           await nav('Lighting');
@@ -674,6 +693,10 @@ async function run(page, url, scenario) {
         'after the re-read and a later edit of the bank, auto-save still sends no save');
     } else if (scenario === 'autoGap') {
       assert.ok(result.gap >= 1900, `an edit made between two automatic saves waits for its own quiet period (saved after ${result.gap} ms)`);
+      assert.deepEqual(result.saves, [1, 1]);
+      assert.equal(result.final, 'All saved ▾');
+    } else if (scenario === 'autoActive') {
+      assert.ok(result.after >= 1900, `input during an automatic queue holds its next table for a quiet period (saved ${result.after} ms after it)`);
       assert.deepEqual(result.saves, [1, 1]);
       assert.equal(result.final, 'All saved ▾');
     } else if (scenario === 'autoEq') {
