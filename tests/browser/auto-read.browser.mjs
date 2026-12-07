@@ -43,7 +43,7 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 //             one while a value is being edited reads when the edit ends; focus
 //             and visibilitychange together read once; a press right after focus
 //             postpones the read; a click that writes goes first, then one full read;
-//             leaving again before the read cancels it.
+//             leaving again before the read (hidden, or blur) cancels it.
 // focusSave:  auto-save on: an edit, then a return to the window inside the quiet
 //             period: the read runs and the save goes out once afterwards.
 // focusSlow:  a read on open that outlasts the 3 s interval (one report held
@@ -89,7 +89,7 @@ export async function verifyAutoRead(page, url) {
   assert.ok(saveUnconfirmed.hold.includes('Auto-save waits after a problem.'), `the hold stays (${saveUnconfirmed.hold})`);
   assert.ok(saveUnconfirmed.versionReads >= 3, 'an automatic read followed the unconfirmed save');
   const focus = await run(page, url, 'focus');
-  assert.deepEqual(focus, { picked: true, afterFocus: [2, true], afterVisible: [3, 'M2'], soon: 3, editing: [3, 4], press: 1, click: [1, '0811', true, 1], leftAgain: 0 },
+  assert.deepEqual(focus, { picked: true, afterFocus: [2, true], afterVisible: [3, 'M2'], soon: 3, editing: [3, 4], press: 1, click: [1, '0811', true, 1], leftAgain: [0, 0] },
     'a return to the window reads again, keeps an unapplied pick, shows outside changes, and is rate-limited');
   const focusSave = await run(page, url, 'focusSave');
   assert.deepEqual(focusSave, { reads: 1, saves: 1, count: 'All saved ▾' }, 'a return to the window during the quiet period reads, then the save goes out once');
@@ -126,8 +126,10 @@ async function run(page, url, scenario) {
       // A slow keyboard: the third report of the read on open is held 4 s.
       const send = fake.device.sendReport;
       let sends = 0;
-      fake.device.sendReport = (...args) => (++sends === 3 ? new Promise(resolve => setTimeout(resolve, 4000)) : Promise.resolve())
-        .then(() => send.apply(fake.device, args));
+      fake.device.sendReport = (...args) => {
+        if (++sends === 1) window.su68FirstSend = performance.now();
+        return (sends === 3 ? new Promise(resolve => setTimeout(resolve, 4000)) : Promise.resolve()).then(() => send.apply(fake.device, args));
+      };
     }
     // Whether Read keyboard ever rendered (the fallback must not flash before the read on open).
     new MutationObserver(() => {
@@ -169,7 +171,9 @@ async function run(page, url, scenario) {
         return { onboarding: true, pagesRead: fake.log.requests.length, versionReads: fake.log.versionReads };
       }
       if (scenario === 'focusSlow') {
-        await wait(3300);
+        // 3.2 s after the read's first report: past the interval, the read still running.
+        await poll('the first report', () => window.su68FirstSend !== undefined);
+        await wait(window.su68FirstSend + 3200 - performance.now());
         const stillReading = !idle();
         window.dispatchEvent(new Event('focus'));
         await poll('the slow read on open', () => status('firmware') === '1.5.7' && idle());
@@ -278,8 +282,14 @@ async function run(page, url, scenario) {
         Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
         document.dispatchEvent(new Event('visibilitychange'));
         await wait(1000);
-        const leftAgain = fullReads() - reads;
+        const leftAgain = [fullReads() - reads];
         delete document.visibilityState;
+        // On to another window (alt-tab to MMPanel, the tab still visible): focus, then blur.
+        back('focus');
+        await wait(50);
+        window.dispatchEvent(new Event('blur'));
+        await wait(1000);
+        leftAgain.push(fullReads() - reads);
         return { picked, afterFocus, afterVisible, soon, editing, press, click, leftAgain };
       }
       if (scenario === 'focusSave') {

@@ -260,9 +260,8 @@ export function useLiveRead() {
   // with ?autoread=0. A failed read is not repeated by itself.
   // A read is never sent during another task: one asked for then (a keyboard returning during an FPS
   // Enhance or performance-mode reboot) follows the task. While keys are being calibrated, while the
-  // end frame waits for the restart and after an unsure calibration, nothing is read or queued.
-  // Also nothing while the calibration end frame waits for the restart: if the keyboard does not
-  // restart it may still be calibrating; if it does, its return is read on the connect event.
+  // end frame waits for the restart and after an unsure calibration, nothing is read or queued: a
+  // keyboard that did not restart may still be calibrating; one that did is read on its connect event.
   const autoReadBlocked = () => !autoReadEnabled() || userDisconnectedRef.current || calibratingRef.current || finishingRef.current
     || autoHeld.current;
   function requestRead() {
