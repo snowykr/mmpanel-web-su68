@@ -203,6 +203,14 @@ export async function verifyLiveKeyEditor(page) {
       await act(() => stepButton('Actuation point', 'more').click());
       await act(() => { stepButton('Actuation point', 'more').dispatchEvent(new FocusEvent('focusout', { bubbles: true })); });
       const leftColumn = [applied.length - beforeLeave, applied.at(-1)?.slice(0, 3)];
+      // The same for another bank shown inside the pause (M2's snapshot under the M2 tab).
+      await render(matrix(180), { debug: false });
+      const beforeBank = applied.length;
+      await act(() => stepButton('Actuation point', 'more').click());
+      await render({ ...matrix(180), bank: 2 }, { bank: 2, debug: false });
+      await pause();
+      const bankInPause = [applied.length - beforeBank, field().value];
+      await render(matrix(180), { bank: 1, debug: false });
       const before = applied.length;
       for (const text of ['180', '5', '2.005', '2.001', '0.049', '0.01']) { await type(text); await leave(); }
       const refusedOutside = applied.length - before;
@@ -388,7 +396,7 @@ export async function verifyLiveKeyEditor(page) {
       const reconciliation = [...readbackRows()].map(row => [...row.cells].slice(1).map(cell => cell.textContent));
       const collateral = host.textContent.includes('2 changed byte(s) outside the selected records.');
       return { initial, typing, escaped, committed, refusedTexts, writing, written, dragging, released, grid, offGrid, lastApplied, boardValue,
-        droppedOnDisable, debugBeyond, storedBeyond, headInGap, beyondStep, beyondDrag, sliderSteps, pressing, pressed, headFromOff, headPressed, outsidePresses, switchedInPause, leftColumn, refusedOutside, insideRange, ranges, pressPreview, rtAuto, pressToTop, releaseToTop, headFits, headLow, headSteps, headOff,
+        droppedOnDisable, debugBeyond, storedBeyond, headInGap, beyondStep, beyondDrag, sliderSteps, pressing, pressed, headFromOff, headPressed, outsidePresses, switchedInPause, leftColumn, bankInPause, refusedOutside, insideRange, ranges, pressPreview, rtAuto, pressToTop, releaseToTop, headFits, headLow, headSteps, headOff,
         headPreview, headSmall, headToTop, debugPair, storedOver, highPreview, highWritten, batchMany, batchRefused, batchAllowed, batchSent, pressedBatchText, batchPressed, batchFlagOnly, batchFlagSent, batchFlagOver, batchDebug, batchDebugSent, batchHeadOff, applied: applied.slice(0, 4), unresolved, reconciliation, collateral, width: innerWidth, height: innerHeight };
     } finally {
       await act(() => root.unmount());
@@ -407,7 +415,7 @@ export async function verifyLiveKeyEditor(page) {
     beyondStep: ['6.000', '6.000', 'text', '6.000', 0, [[true, '6.000 mm'], [true, '6.000 mm'], [true, '6.000 mm'], [true, '6.000 mm']]],
     beyondDrag: [2, 380, 360],
     sliderSteps: [190, 400, 10, 3], pressing: ['0.925', 0], pressed: [1, 185], headFromOff: '0.050', headPressed: [1, 10],
-    outsidePresses: ['6.000', 0], switchedInPause: [0, '1.200'], leftColumn: [1, [2, 1, 181]],
+    outsidePresses: ['6.000', 0], switchedInPause: [0, '1.200'], leftColumn: [1, [2, 1, 181]], bankInPause: [0, '0.900'],
     storedBeyond: ['6.000', 'text', '400'], headInGap: ['text', 'text'], refusedOutside: 0, insideRange: [2, 1, 400, 0, 50],
     // Off, still off for the stored value, previewed on, written on (press, release); actuation 1.000 keeps off; debug keeps off.
     rtAuto: ['false', 'false', 'true', 1, 1, 200, 0, 0],
