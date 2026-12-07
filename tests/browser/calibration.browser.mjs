@@ -38,7 +38,7 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 //               read afterwards, not even for the events during the run or a
 //               return to the window while Finish waits or more than 3 s later; an
 //               explicit read that fails keeps it so, one that succeeds ends it. Another
-//               HID device leaving does not end it, and it survives a reload (the
+//               HID device or another SU68 leaving does not end it, and it survives a reload (the
 //               reloaded page reads nothing by itself).
 export async function verifyCalibration(page, url) {
   const out = {};
@@ -179,6 +179,11 @@ async function run(page, url, scenario) {
         fake.hid.dispatchEvent(Object.assign(new Event('disconnect'), { device: { vendorId: 0x1234, productId: 1, productName: 'Other', collections: [] } }));
         window.dispatchEvent(new Event('focus'));
         await new Promise(resolve => setTimeout(resolve, 800));
+        // Nor does another SU68 (the same IDs, a different device) leaving: the hold is that keyboard's.
+        const { vendorId, productId, productName, collections } = fake.device;
+        fake.hid.dispatchEvent(Object.assign(new Event('disconnect'), { device: { vendorId, productId, productName, collections } }));
+        window.dispatchEvent(new Event('focus'));
+        await new Promise(resolve => setTimeout(resolve, 800));
         const otherDevice = fake.log.requests.length - requestsBeforeOther;
         return { scenario, notes, before, otherDevice, held: localStorage.getItem('su68.calibrationHold'), confirmation, lost, exportOffered, readButtons, finishBefore, zeroHint, count, quiet, missingHint,
           storedBefore, runLow, unpressedInRun, readAfterEnd, versionReads: versionReadsAtEnd, readOffered,
@@ -302,7 +307,7 @@ async function run(page, url, scenario) {
       assert.deepEqual(result.writes, [START, END], 'each frame once');
       assert.match(result.notes.at(-1), /may still be running on the keyboard/);
       assert.equal(result.readAfterEnd, 0, 'nothing is read while the keyboard may still be calibrating');
-      assert.equal(result.otherDevice, 0, 'another HID device leaving does not end the hold');
+      assert.equal(result.otherDevice, 0, 'another HID device or another SU68 leaving does not end the hold');
       assert.equal(result.held, '1', 'the hold is kept for a reload');
       assert.deepEqual(result.hold, { onReload: 0, afterFailedRead: 0, heldAfterFailure: '1', afterSuccess: 1, held: null },
         'after a reload nothing is read by itself; a failed explicit read keeps the hold, a successful one ends it');

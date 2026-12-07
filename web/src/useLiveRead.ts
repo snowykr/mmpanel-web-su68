@@ -164,7 +164,9 @@ export function useLiveRead() {
   // A presence check of requestRead in flight: another request then waits for it.
   const presenceCheck = useRef(false);
   const recheck = useRef(false);
-  const recheckFromFocus = useRef(true);
+  // The requests a presence check stands for: only returns to the window (`focusOnly`), and the
+  // count of leaves at the latest of them.
+  const check = useRef({ focusOnly: false, leftAt: 0 });
   const mounted = useRef(true);
   // Every transition goes through the pure module; the ref lets a task read the
   // state it started from without waiting for a render.
@@ -297,27 +299,32 @@ export function useLiveRead() {
   const autoReadBlocked = () => !autoReadEnabled() || userDisconnectedRef.current || calibratingRef.current || finishingRef.current
     || autoHeld.current;
   // `fromFocus`: asked for by a return to the window. Such a request is dropped if the window has
-  // been left since (blur or hidden) or is not shown when it would be sent.
+  // been left since (blur or hidden) or is not shown when it would be sent. Any other request (a
+  // connect, a task's re-read) merged with it keeps the read.
   function requestRead(fromFocus = false) {
     if (autoReadBlocked()) { setAutoWaiting(false); return; }
-    const leftAt = leftCount.current;
-    const stale = () => fromFocus && (leftCount.current !== leftAt || document.visibilityState !== 'visible');
-    if (stale()) return;
+    if (fromFocus && document.visibilityState !== 'visible') return;
     setAutoWaiting(true);
     if (active.current || expectingReboot.current !== null) { queueRead(fromFocus); return; }
     // Only a granted SU68 that is present: a read never opens Chrome's chooser by itself.
-    // A request during a presence check runs one more check after it (the keyboard may have arrived).
-    if (presenceCheck.current) { recheck.current = true; recheckFromFocus.current = recheckFromFocus.current && fromFocus; return; }
+    // A request during a presence check joins it (and runs one more check if this one finds no keyboard).
+    if (presenceCheck.current) {
+      recheck.current = true;
+      check.current.focusOnly &&= fromFocus;
+      if (fromFocus) check.current.leftAt = leftCount.current;
+      return;
+    }
     presenceCheck.current = true;
     recheck.current = false;
-    recheckFromFocus.current = true;
+    check.current = { focusOnly: fromFocus, leftAt: leftCount.current };
+    const stale = () => check.current.focusOnly && (leftCount.current !== check.current.leftAt || document.visibilityState !== 'visible');
     const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
     void (async () => {
       const present = (await hid?.getDevices?.().catch(() => []) ?? []).filter(isSu68SettingsDevice).length === 1;
       presenceCheck.current = false;
-      if (!present && recheck.current && mounted.current) { recheck.current = false; requestReadRef.current(recheckFromFocus.current); return; }
+      if (!present && recheck.current && mounted.current && !stale()) { recheck.current = false; requestReadRef.current(check.current.focusOnly); return; }
       if (!present || !mounted.current || autoReadBlocked() || stale()) { setAutoWaiting(false); return; }
-      if (active.current) queueRead(fromFocus); else void readKeyboard(true);
+      if (active.current) queueRead(check.current.focusOnly); else void readKeyboard(true);
     })();
   }
   const requestReadRef = useRef(requestRead);
@@ -614,11 +621,12 @@ export function useLiveRead() {
     };
     let started = false;
     const finish = new Promise<void>(resolve => { calibrationFinish.current = resolve; });
-    // From here until the keyboard is seen restarting, it may be calibrating: no automatic read,
-    // also after a reload of this page.
-    setHold(true, boundDeviceOf(owner));
     return task(
-      (hid, signal) => calibrateOwnedSu68(hid, signal, { dev, cal }, owner, {
+      (hid, signal) => {
+        // From here (the task owns the keyboard, no frame sent yet) until it is seen restarting, it
+        // may be calibrating: no automatic read, also after a reload of this page.
+        setHold(true, boundDeviceOf(owner));
+        return calibrateOwnedSu68(hid, signal, { dev, cal }, owner, {
         trace: record, finish,
         onStarted: () => { started = true; calibratingRef.current = true; setCalibration({ phase: 'running', done: [], lows: new Map() }); },
         // A new key shows at once; a lower reading of a known key at most every 150 ms (a run streams about 2,000 frames).
@@ -644,7 +652,8 @@ export function useLiveRead() {
         finishingRef.current = false;
         calibrationFinish.current = null;
         if (mounted.current) setCalibration(null);
-      }),
+      });
+      },
       result => {
         let note: LiveNote | undefined;
         setLive(state => { const next = afterCalibration(state, result); note = next.note; return next.state; });

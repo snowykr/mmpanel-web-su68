@@ -92,7 +92,7 @@ export async function verifyAutoRead(page, url) {
   assert.ok(saveUnconfirmed.hold.includes('Auto-save waits after a problem.'), `the hold stays (${saveUnconfirmed.hold})`);
   assert.ok(saveUnconfirmed.versionReads >= 3, 'an automatic read followed the unconfirmed save');
   const focus = await run(page, url, 'focus');
-  assert.deepEqual(focus, { picked: true, afterFocus: [1, 2], afterVisible: [3, 'M2'], soon: 3, editing: [3, 4], press: 1, click: [1, '0811', true, 1], leftAgain: [0, 0, 0] },
+  assert.deepEqual(focus, { picked: true, afterFocus: [1, 2], afterVisible: [3, 'M2'], soon: 3, editing: [3, 4], press: 1, click: [1, '0811', true, 1], leftAgain: [0, 0, 0], joined: 1, typedDraft: [0, true, 1] },
     'a return to the window reads again, keeps an unapplied pick, shows outside changes, and is rate-limited');
   const focusSave = await run(page, url, 'focusSave');
   assert.deepEqual(focusSave, { reads: 1, saves: 1, count: 'All saved ▾' }, 'a return to the window during the quiet period reads, then the save goes out once');
@@ -344,7 +344,41 @@ async function run(page, url, scenario) {
         await wait(1000);
         leftAgain.push(fullReads() - reads);
         window.su68SlowLight = false;
-        return { picked, afterFocus, afterVisible, soon, editing, press, click, leftAgain };
+        // A connect during a return's presence check joins it: leaving the window then keeps the read.
+        await wait(3100);
+        reads = fullReads();
+        const getDevices = fake.hid.getDevices;
+        let slow = true;
+        fake.hid.getDevices = async () => { if (slow) { slow = false; await wait(700); } return getDevices.call(fake.hid); };
+        back('focus');
+        await wait(450);
+        fake.hid.dispatchEvent(Object.assign(new Event('connect'), { device: fake.device }));
+        await wait(50);
+        window.dispatchEvent(new Event('blur'));
+        await poll('the joined read', () => fullReads() === reads + 1 && idle());
+        await wait(800);
+        fake.hid.getDevices = getDevices;
+        const joined = fullReads() - reads;
+        // A brightness typed and not applied: a return waits, and the typed value stays; putting the
+        // shown value back lets the read follow.
+        await wait(3100);
+        reads = fullReads();
+        const input = await poll('the brightness field', () => [...document.querySelectorAll('label.field')]
+          .find(el => el.textContent.startsWith('Backlight brightness'))?.querySelector('input'));
+        const type = text => {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, text);
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        };
+        const original = input.value;
+        type(String((Number(original) + 7) % 256));
+        const typed = input.value;
+        back('focus');
+        await wait(1000);
+        const typedDraft = [fullReads() - reads, input.value === typed];
+        type(original);
+        await poll('the read after the draft', () => fullReads() === reads + 1 && idle());
+        typedDraft.push(fullReads() - reads);
+        return { picked, afterFocus, afterVisible, soon, editing, press, click, leftAgain, joined, typedDraft };
       }
       if (scenario === 'focusSave') {
         await wait(3100);

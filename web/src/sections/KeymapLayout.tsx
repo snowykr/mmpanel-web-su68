@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { DraftMark } from '../ui';
 import { detectLayout, planLayout } from '../winMacLayout';
 import { keyEditsRefused, macLayerReason, programmingKeys, type WriteProps } from './types';
 
@@ -27,6 +28,7 @@ export function KeymapLayout({ busy, debug, scene, onWriteBatch, layer }: WriteP
   const shown = state?.layout ?? null;
   return (
     <div className="layout-toggle" role="group" aria-label={`Layout of layer ${layer + 1}`}>
+      <DraftMark active={choice !== null && choice.page === page && choice.value !== shownRightAlt} />
       <span className="layout-label">Layout</span>
       <div className="segmented">
         {(['windows', 'mac'] as const).map(target => (
