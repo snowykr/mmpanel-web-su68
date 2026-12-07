@@ -105,12 +105,19 @@ export async function verifyDropdown(page) {
     await new Promise(resolve => requestAnimationFrame(resolve));
     const down = Math.round(list().getBoundingClientRect().top) >= Math.round(button().getBoundingClientRect().bottom);
     await act(() => button().click());
+    // A click on the caption named by labelledBy focuses the dropdown and opens nothing.
+    const caption = document.body.appendChild(Object.assign(document.createElement('span'), { id: 'dropdown-caption', textContent: 'Mode' }));
+    await act(() => root.render(React.createElement(Dropdown, { labelledBy: 'dropdown-caption', value: 2, options, onChange: next => changes.push(next) })));
+    button().blur();
+    await act(() => caption.click());
+    const captionClick = [document.activeElement === button(), button().getAttribute('aria-expanded'), list() !== null];
+    caption.remove();
 
     await act(() => root.unmount());
     host.remove();
     globalThis.IS_REACT_ACT_ENVIRONMENT = previousActEnvironment;
     return { closedCost, openState, sameChoice, disabledChoice, otherChoice, unknown, disabledWhileOpen, openedByKey, movedUp, atEnd, enterChose,
-      escaped, typed, typedMore, tabChose, outside, widths, up, down };
+      escaped, typed, typedMore, tabChose, outside, widths, up, down, captionClick };
   });
   assert.deepEqual(result, {
     closedCost: ['Media', '2', null, null],
@@ -132,6 +139,7 @@ export async function verifyDropdown(page) {
     widths: [true, true],
     up: [true, true],
     down: true,
+    captionClick: [true, 'false', false],
   });
   return result;
 }

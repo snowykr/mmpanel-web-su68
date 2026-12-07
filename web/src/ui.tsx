@@ -130,6 +130,14 @@ export function Dropdown<T extends string | number>({ value, options, onChange, 
     if (option.value !== value) onChange(option.value);
   };
   useEffect(() => { if (disabled && open) close(); }, [disabled, open]);
+  // A click on the caption focuses the dropdown, as a label does for a native select.
+  useEffect(() => {
+    const caption = labelledBy ? document.getElementById(labelledBy) : null;
+    if (!caption) return;
+    const focus = () => button.current?.focus();
+    caption.addEventListener('click', focus);
+    return () => caption.removeEventListener('click', focus);
+  }, [labelledBy]);
   // Below the button, or above it when there is not enough room below and more above.
   useLayoutEffect(() => {
     if (!open || !button.current || !list.current) return;
