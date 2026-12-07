@@ -657,6 +657,11 @@ export function useLiveRead() {
         finishingRef.current = false;
         calibrationFinish.current = null;
         if (mounted.current) setCalibration(null);
+      }).catch(failure => {
+        // Failed before the start frame was attempted (`started` is called just before it): the
+        // keyboard is not calibrating, also when a disconnect already ended this task's session.
+        if (!started) setHold(false);
+        throw failure;
       });
       },
       result => {

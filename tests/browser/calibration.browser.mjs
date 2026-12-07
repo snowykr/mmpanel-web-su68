@@ -43,9 +43,11 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 //               reloaded page reads nothing by itself).
 // noStorage:    the browser refuses site storage: Start sends no frame and says
 //               why (the hold could not outlive a reload).
+// preReadUnplug: the keyboard leaves during the start's pre-read: no frame, and
+//               no hold is left behind.
 export async function verifyCalibration(page, url) {
   const out = {};
-  for (const scenario of ['applied', 'unconfirmed', 'otherUnit', 'partial', 'none', 'unplug', 'disconnect', 'finishing', 'auto', 'autoStuck', 'noStorage']) out[scenario] = await run(page, url, scenario);
+  for (const scenario of ['applied', 'unconfirmed', 'otherUnit', 'partial', 'none', 'unplug', 'disconnect', 'finishing', 'auto', 'autoStuck', 'noStorage', 'preReadUnplug']) out[scenario] = await run(page, url, scenario);
   return out;
 }
 
@@ -132,7 +134,19 @@ async function run(page, url, scenario) {
       const lost = document.querySelector('ul[aria-label="Unsaved edits the restart discards"]')?.textContent ?? '';
       const exportOffered = buttons('Export backup first').some(el => !el.disabled);
       const writesBefore = fake.log.writes.length;
+      if (scenario === 'preReadUnplug') {
+        // The keyboard leaves during the start's pre-read, before any calibration frame.
+        const send = fake.device.sendReport;
+        fake.device.sendReport = async (...args) => { fake.device.sendReport = send; fake.unplug(); return send.apply(fake.device, args); };
+      }
       await click('Start calibration');
+      if (scenario === 'preReadUnplug') {
+        await poll('the disconnect', () => !fake.device.opened);
+        await idle();
+        await new Promise(resolve => setTimeout(resolve, 500));
+        return { scenario, notes, writes: fake.log.writes.slice(writesBefore), calibrating: fake.calibrating,
+          held: localStorage.getItem('su68.calibrationHold'), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
+      }
       if (scenario === 'noStorage') {
         notes.push(await note('Calibration not started'));
         await idle();
@@ -262,6 +276,12 @@ async function run(page, url, scenario) {
         viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
     }, { scenario, interrupted, endUnknown, sentNote });
 
+    if (scenario === 'preReadUnplug') {
+      assert.deepEqual(result.writes, [], 'no calibration frame');
+      assert.equal(result.calibrating, false);
+      assert.equal(result.held, null, 'a start that failed before its start frame leaves no hold');
+      return result;
+    }
     if (scenario === 'noStorage') {
       assert.deepEqual(result.writes, [], 'no frame without a stored hold');
       assert.equal(result.calibrating, false);
