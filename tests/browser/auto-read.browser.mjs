@@ -37,7 +37,7 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 // saveUnconfirmed: the same with a save that is sent but not confirmed: one
 //             save frame, the alert and the hold stay after the automatic read.
 // focus:      returning to the window reads the keyboard again: a Backlight tile
-//             picked but not applied survives a re-read that changed nothing; a
+//             picked but not applied holds the read until the pick is gone; a
 //             change made on the keyboard meanwhile (active bank M2) shows after
 //             the tab is shown again; a second return within 3 s reads nothing;
 //             one while a value is being edited reads when the edit ends; focus
@@ -48,6 +48,9 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 //             period: the read runs and the save goes out once afterwards.
 // focusSlow:  a read on open that outlasts the 3 s interval (one report held
 //             4 s): a return to the window during it adds no second read.
+// early:      Studio opens, but the keyboard leaves before its first read; it returns
+//             while the tab is hidden (not read);
+//             a return within 3 s of opening reads it (no full read yet, so no interval).
 // off:        with `?autoread=0` the connect screen is shown and nothing is read.
 export async function verifyAutoRead(page, url) {
   const open = await run(page, url, 'open');
@@ -89,15 +92,17 @@ export async function verifyAutoRead(page, url) {
   assert.ok(saveUnconfirmed.hold.includes('Auto-save waits after a problem.'), `the hold stays (${saveUnconfirmed.hold})`);
   assert.ok(saveUnconfirmed.versionReads >= 3, 'an automatic read followed the unconfirmed save');
   const focus = await run(page, url, 'focus');
-  assert.deepEqual(focus, { picked: true, afterFocus: [2, true], afterVisible: [3, 'M2'], soon: 3, editing: [3, 4], press: 1, click: [1, '0811', true, 1], leftAgain: [0, 0] },
+  assert.deepEqual(focus, { picked: true, afterFocus: [1, 2], afterVisible: [3, 'M2'], soon: 3, editing: [3, 4], press: 1, click: [1, '0811', true, 1], leftAgain: [0, 0, 0] },
     'a return to the window reads again, keeps an unapplied pick, shows outside changes, and is rate-limited');
   const focusSave = await run(page, url, 'focusSave');
   assert.deepEqual(focusSave, { reads: 1, saves: 1, count: 'All saved ▾' }, 'a return to the window during the quiet period reads, then the save goes out once');
   const focusSlow = await run(page, url, 'focusSlow');
   assert.deepEqual(focusSlow, { stillReading: true, fullReads: 1 }, 'a full read running when the window returns is that return\'s read');
+  const early = await run(page, url, 'early');
+  assert.deepEqual(early, { readsAtOpen: 0, whileHidden: 0, early: true, versionReads: 1 }, 'a return before any full read is not held back by the interval');
   const off = await run(page, url, 'off');
   assert.deepEqual(off, { onboarding: true, pagesRead: 0, versionReads: 0 }, '?autoread=0 shows the connect screen and reads nothing');
-  return { open, replug, disconnect, fps, bank, afterFail, saveThrows, saveUnconfirmed, focus, focusSave, focusSlow, off };
+  return { open, replug, disconnect, fps, bank, afterFail, saveThrows, saveUnconfirmed, focus, focusSave, focusSlow, early, off };
 }
 
 async function run(page, url, scenario) {
@@ -108,7 +113,9 @@ async function run(page, url, scenario) {
     const fake = createFake({
       pages: { 0x01: images.devInit, 0x19: images.magBank, 0x1a: images.magBank, 0x1b: images.magBank,
         0x06: images.mb, 0x11: images.lightCfg, 0x0f: images.g24, 0x0d: images.combo, 0x07: aux.mixTop, 0x08: aux.mixEnter },
-    }, { rebootDisconnectMs: 30, rebootReconnectMs: 300, sendRejects(logical) {
+    }, { rebootDisconnectMs: 30, rebootReconnectMs: 300,
+      // focus: a slow Back Light write when the check asks for one (window.su68SlowLight).
+      sendDelayMs: logical => logical[0] === 0x08 && logical[1] === 0x11 && window.su68SlowLight ? 1500 : 0, sendRejects(logical) {
       // saveThrows: Save M1 (08 c9) fails to send.
       if (scenario !== 'saveThrows' || logical[0] !== 0x08 || logical[1] !== 0xc9) return false;
       window.su68SaveAttempts = (window.su68SaveAttempts ?? 0) + 1;
@@ -122,6 +129,17 @@ async function run(page, url, scenario) {
     } });
     Object.defineProperty(navigator, 'hid', { value: fake.hid });
     window.su68Fake = fake;
+    // early: the keyboard is there when the page checks for it (Studio opens), and gone before
+    // Studio's own presence check, so Studio starts without a full read.
+    if (scenario === 'early') {
+      const getDevices = fake.hid.getDevices.bind(fake.hid);
+      let first = true;
+      fake.hid.getDevices = async () => {
+        const found = await getDevices();
+        if (first) { first = false; fake.unplug(); }
+        return found;
+      };
+    }
     if (scenario === 'focusSlow') {
       // A slow keyboard: the third report of the read on open is held 4 s.
       const send = fake.device.sendReport;
@@ -180,6 +198,23 @@ async function run(page, url, scenario) {
         await wait(1000);
         return { stillReading, fullReads: fake.log.requests.join(',').split('2,4,19,').length - 1 };
       }
+      if (scenario === 'early') {
+        // Opened without the keyboard; it arrives while the tab is hidden (not read), and the window
+        // returns within 3 s of opening: no full read has happened, so the interval does not apply.
+        await poll('Studio', () => document.querySelector('nav[aria-label="Sections"]'));
+        await wait(300);
+        const readsAtOpen = fake.log.requests.length;
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+        fake.replug();
+        await wait(200);
+        const whileHidden = fake.log.requests.length - readsAtOpen;
+        delete document.visibilityState;
+        const returnedAt = performance.now();
+        document.dispatchEvent(new Event('visibilitychange'));
+        window.dispatchEvent(new Event('focus'));
+        await poll('the read on return', () => status('firmware') === '1.5.7' && idle());
+        return { readsAtOpen, whileHidden, early: returnedAt < 3000, versionReads: fake.log.versionReads };
+      }
       await poll('the read on open', () => status('firmware') === '1.5.7' && idle());
       const onboarding = button('Request HID permission') !== undefined;
       if (scenario === 'open') {
@@ -222,18 +257,24 @@ async function run(page, url, scenario) {
       if (scenario === 'focus') {
         const back = type => type === 'focus' ? window.dispatchEvent(new Event('focus')) : document.dispatchEvent(new Event('visibilitychange'));
         (await poll('Lighting', () => [...document.querySelectorAll('nav[aria-label="Sections"] button')].find(el => el.textContent.trim().endsWith('Lighting')))).click();
+        const activeLabel = (await poll('the active Backlight tile', () => document.querySelector('[role="group"][aria-label="Backlight preset"] button.preset-card[aria-pressed="true"]'))).getAttribute('aria-label');
         const tile = await poll('an unpicked Backlight tile', () => document.querySelector('[role="group"][aria-label="Backlight preset"] button.preset-card[aria-pressed="false"]:not([disabled])'));
         const label = tile.getAttribute('aria-label');
         tile.click();
         const pressed = () => document.querySelector(`[role="group"][aria-label="Backlight preset"] button.preset-card[aria-label="${label}"]`)?.getAttribute('aria-pressed') === 'true';
         const picked = await poll('the pick', pressed);
         await wait(3100);
-        // Focus and visibilitychange together (as returning to a tab fires both): one read.
+        // A preset picked and not applied: a return to the window waits (the pick holds only on its image).
         back('visibilitychange');
         back('focus');
+        await wait(800);
+        const draftWaits = fake.log.versionReads;
+        // The active preset picked again (no draft): the waiting read follows. Focus and
+        // visibilitychange together (as returning to a tab fires both) gave one read.
+        (await poll('the active tile', () => document.querySelector(`[role="group"][aria-label="Backlight preset"] button.preset-card[aria-label="${activeLabel}"]`))).click();
         await poll('the read on focus', () => fake.log.versionReads === 2 && idle());
         await wait(200);
-        const afterFocus = [fake.log.versionReads, pressed()];
+        const afterFocus = [draftWaits, fake.log.versionReads];
         // Changed on the keyboard meanwhile (as Fn + a bank key would): the active bank is M2.
         fake.pages[0x01][11] = 1;
         await wait(3100);
@@ -290,6 +331,19 @@ async function run(page, url, scenario) {
         window.dispatchEvent(new Event('blur'));
         await wait(1000);
         leftAgain.push(fullReads() - reads);
+        // A return during a slow write queues its read behind the write; leaving the window drops it.
+        window.su68SlowLight = true;
+        await wait(3100);
+        reads = fullReads();
+        (await poll('Back Light', () => document.querySelector('[role="switch"][aria-label="Back Light"]:not([disabled])'))).click();
+        await poll('the slow write', () => fake.log.writes.length === 2);
+        back('focus');
+        await wait(600);
+        window.dispatchEvent(new Event('blur'));
+        await poll('the end of the slow write', () => idle() && document.querySelector('[role="switch"][aria-label="Back Light"]:not([disabled])'));
+        await wait(1000);
+        leftAgain.push(fullReads() - reads);
+        window.su68SlowLight = false;
         return { picked, afterFocus, afterVisible, soon, editing, press, click, leftAgain };
       }
       if (scenario === 'focusSave') {

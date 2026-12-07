@@ -325,6 +325,13 @@ export function Toggle({ label, on, disabled, onClick, hint, info }: {
   );
 }
 
+// Marks a value chosen or typed on the shown image and not yet applied. Such a choice holds only on
+// the image it was made on, so the read on returning to the window waits while one is shown
+// (useLiveRead); an explicit read or a verified write still replaces the image.
+export function DraftMark({ active }: { active: boolean }) {
+  return active ? <span hidden data-draft="" /> : null;
+}
+
 export function Hint({ children }: { children: ReactNode }) {
   return <span className="hint">{children}</span>;
 }

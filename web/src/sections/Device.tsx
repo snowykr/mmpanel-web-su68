@@ -3,7 +3,7 @@ import { pfmModeNames, pickedOrDevice, type DevicePick } from '../liveState';
 import { decodeJ2w68DevConfig, decodeJ2w68G24Config } from '../../../protocol/j2w68_protocol';
 import type { J2w68DevWritableField } from '../../../protocol/j2w68_transaction';
 import type { J2w68RebootDevField } from '../../../protocol/j2w68_frames';
-import { Hint, Info, NumberField, ReadButton, RefreshButton, SelectField, Toggle, valid } from '../ui';
+import { DraftMark, Hint, Info, NumberField, ReadButton, RefreshButton, SelectField, Toggle, valid } from '../ui';
 import { layerByte, type WriteProps } from './types';
 
 // Device settings: one DEV_INIT field per write; FPS Enhance and the performance
@@ -53,8 +53,11 @@ export function Device({ busy, debug, scene, onReadScene, onWrite, onSetRebootSe
   const pendingInfo = pendingDraft ? <Info>Apply or clear the changed sleep delay{debug ? ' or raw device setting' : ''} first.</Info> : null;
   const rebootName = rebootConfirm === null ? '' : rebootConfirm.field === 'pfmMode'
     ? `switch the performance mode to ${pfmModeNames[rebootConfirm.value]}` : `turn FPS Enhance ${rebootConfirm.value ? 'on' : 'off'}`;
+  const drafting = Object.entries(picks).some(([field, pick]) => pick && pick.page === dev && pick.value !== current(field as DevField))
+    || (debugPick !== null && debugPick.page === dev && debugPick.value !== current(debugField));
   return (
     <div className="section-body">
+      <DraftMark active={drafting} />
       <div className="section-toolbar">
         <h2 className="section-subtitle">Keyboard settings</h2>
         <span className="toolbar-spacer" />

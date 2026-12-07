@@ -15,7 +15,7 @@ import { j2w68ComboPageSelector, readJ2w68ComboBaseline, readJ2w68DeviceConfig, 
 import { j2w68BankKey, j2w68WriteTarget, type J2w68CalibrationRun } from '../../protocol/j2w68_transaction';
 import { j2w68CalibrationCheckText, verifyJ2w68CalibrationRun, type J2w68CalibrationCheck } from '../../protocol/j2w68_calibration';
 import { magneticFieldNames, magneticValueText } from './travelUnits';
-import { isSameLiveDevice, snapshotFromScene } from './liveReadSession';
+import { boundDeviceOf, isSameLiveDevice, snapshotFromScene } from './liveReadSession';
 import { afterCounterStrafe, planCounterStrafe, runCounterStrafe, type CounterStrafeOutcome } from './liveCounterStrafe';
 import { buildDeviceBackup, deviceBackupKeys, missingBackupImages } from './deviceBackup';
 import type { RestorePlan } from './restorePlan';
@@ -61,6 +61,14 @@ function message(failure: unknown) {
 
 // The shortest time between a full read and a read on returning to the window.
 export const focusReadMinMs = 3000;
+// The calibration hold outlives a reload: a reloaded page cannot know the keyboard stopped calibrating.
+const calibrationHoldKey = 'su68.calibrationHold';
+function storedCalibrationHold() {
+  try { return localStorage.getItem(calibrationHoldKey) === '1'; } catch { return false; }
+}
+function storeCalibrationHold(on: boolean) {
+  try { if (on) localStorage.setItem(calibrationHoldKey, '1'); else localStorage.removeItem(calibrationHoldKey); } catch { /* storage unavailable */ }
+}
 // How long a read on returning to the window waits for the input that brought it back.
 export const focusReadDelayMs = 300;
 
@@ -132,14 +140,31 @@ export function useLiveRead() {
   // After the UI Disconnect nothing is read by itself until Connect.
   const [userDisconnected, setUserDisconnected] = useState(false);
   const userDisconnectedRef = useRef(false);
-  // A read asked for while another task ran: done when that task ends.
+  // A read asked for while another task ran: done when that task ends. `pendingFromFocus`: only a
+  // return to the window asked for it, so leaving the window again drops it.
   const readPending = useRef(false);
+  const pendingFromFocus = useRef(false);
+  function queueRead(fromFocus: boolean) {
+    pendingFromFocus.current = readPending.current ? pendingFromFocus.current && fromFocus : fromFocus;
+    readPending.current = true;
+  }
+  // Counts the times the window was left; a read asked for by a return is dropped once it changes.
+  const leftCount = useRef(0);
   // After a calibration that may still be running on the keyboard (not confirmed, or a failed start):
-  // no automatic read until an explicit read, or until the keyboard leaves the bus.
-  const autoHeld = useRef(false);
+  // no automatic read until an explicit read succeeds, or until that keyboard leaves the bus. It is
+  // kept across a reload (localStorage), where the keyboard is no longer known: then any SU68
+  // leaving the bus ends it.
+  const autoHeld = useRef(storedCalibrationHold());
+  const heldDevice = useRef<object | undefined>(undefined);
+  function setHold(on: boolean, device?: object) {
+    autoHeld.current = on;
+    heldDevice.current = on ? device : undefined;
+    storeCalibrationHold(on);
+  }
   // A presence check of requestRead in flight: another request then waits for it.
   const presenceCheck = useRef(false);
   const recheck = useRef(false);
+  const recheckFromFocus = useRef(true);
   const mounted = useRef(true);
   // Every transition goes through the pure module; the ref lets a task read the
   // state it started from without waiting for a render.
@@ -172,7 +197,9 @@ export function useLiveRead() {
     const onDisconnect = (event: Event) => {
       // A read queued for a keyboard that has now left is dropped; a keyboard that left is no longer calibrating.
       readPending.current = false;
-      autoHeld.current = false;
+      pendingFromFocus.current = false;
+      const left = (event as Event & { device?: HidDeviceMetadata }).device;
+      if (autoHeld.current && (heldDevice.current !== undefined ? left === heldDevice.current : left !== undefined && isSu68SettingsDevice(left))) setHold(false);
       setAutoWaiting(false);
       const rebooting = expectingReboot.current;
       if (rebooting && hidDisconnected(liveRef.current, event) !== liveRef.current) {
@@ -239,7 +266,7 @@ export function useLiveRead() {
       if (!hid) throw new Error('Use desktop Chromium on HTTPS or localhost.');
       const value = await work(hid, controller.signal);
       controller.signal.throwIfAborted();
-      if (current()) { done(value); if (endsHold) autoHeld.current = false; }
+      if (current()) { done(value); if (endsHold) setHold(false); }
     } catch (failure) {
       if (current()) {
         // `false`: a failure with nothing to report (an automatic read whose keyboard left).
@@ -249,8 +276,13 @@ export function useLiveRead() {
     } finally {
       if (active.current === controller) { active.current = null; inFlight.current = null; }
       if (mounted.current) setStatus(liveRef.current.snapshot ? 'ready' : failedNow ? 'error' : 'idle');
-      if (shownBefore.some(key => !liveRef.current.scene?.images[key])) { readPending.current = true; setAutoWaiting(true); }
-      if (readPending.current && mounted.current) { readPending.current = false; setTimeout(() => requestReadRef.current(), 0); }
+      if (shownBefore.some(key => !liveRef.current.scene?.images[key])) { queueRead(false); setAutoWaiting(true); }
+      if (readPending.current && mounted.current) {
+        const fromFocus = pendingFromFocus.current;
+        readPending.current = false;
+        pendingFromFocus.current = false;
+        setTimeout(() => requestReadRef.current(fromFocus), 0);
+      }
     }
   }
 
@@ -264,22 +296,28 @@ export function useLiveRead() {
   // keyboard that did not restart may still be calibrating; one that did is read on its connect event.
   const autoReadBlocked = () => !autoReadEnabled() || userDisconnectedRef.current || calibratingRef.current || finishingRef.current
     || autoHeld.current;
-  function requestRead() {
+  // `fromFocus`: asked for by a return to the window. Such a request is dropped if the window has
+  // been left since (blur or hidden) or is not shown when it would be sent.
+  function requestRead(fromFocus = false) {
     if (autoReadBlocked()) { setAutoWaiting(false); return; }
+    const leftAt = leftCount.current;
+    const stale = () => fromFocus && (leftCount.current !== leftAt || document.visibilityState !== 'visible');
+    if (stale()) return;
     setAutoWaiting(true);
-    if (active.current || expectingReboot.current !== null) { readPending.current = true; return; }
+    if (active.current || expectingReboot.current !== null) { queueRead(fromFocus); return; }
     // Only a granted SU68 that is present: a read never opens Chrome's chooser by itself.
     // A request during a presence check runs one more check after it (the keyboard may have arrived).
-    if (presenceCheck.current) { recheck.current = true; return; }
+    if (presenceCheck.current) { recheck.current = true; recheckFromFocus.current = recheckFromFocus.current && fromFocus; return; }
     presenceCheck.current = true;
     recheck.current = false;
+    recheckFromFocus.current = true;
     const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
     void (async () => {
       const present = (await hid?.getDevices?.().catch(() => []) ?? []).filter(isSu68SettingsDevice).length === 1;
       presenceCheck.current = false;
-      if (!present && recheck.current && mounted.current) { recheck.current = false; requestReadRef.current(); return; }
-      if (!present || !mounted.current || autoReadBlocked()) { setAutoWaiting(false); return; }
-      if (active.current) readPending.current = true; else void readKeyboard(true);
+      if (!present && recheck.current && mounted.current) { recheck.current = false; requestReadRef.current(recheckFromFocus.current); return; }
+      if (!present || !mounted.current || autoReadBlocked() || stale()) { setAutoWaiting(false); return; }
+      if (active.current) queueRead(fromFocus); else void readKeyboard(true);
     })();
   }
   const requestReadRef = useRef(requestRead);
@@ -288,7 +326,8 @@ export function useLiveRead() {
   // Back to the window (focus, or the tab shown again): read the keyboard again, to show what was
   // changed on it meanwhile (Fn chords, another program). Only when idle, not while a value is
   // being typed or dragged, and at most once per focusReadMinMs after the last full read.
-  const lastFullRead = useRef(0);
+  // -Infinity until the first full read: the interval applies only after one.
+  const lastFullRead = useRef(-Infinity);
   const fullReadActive = useRef(false);
   // Each return ends in one read at the first quiet moment: it waits focusReadDelayMs, input in that
   // time (the click that brought the window back) and a value being edited postpone it, and a task
@@ -297,17 +336,24 @@ export function useLiveRead() {
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | null = null;
     const arm = () => { if (timer !== null) clearTimeout(timer); timer = setTimeout(fire, focusReadDelayMs); };
-    const cancel = () => { if (timer !== null) { clearTimeout(timer); timer = null; } };
     const fire = () => {
       timer = null;
       // Left again before the read (tabbed past, or on to MMPanel): the next return reads.
       if (document.visibilityState !== 'visible') return;
-      if (document.querySelector('[data-editing]')) { arm(); return; }
+      // A value being typed or dragged, or chosen and not applied (a choice holds only on its image).
+      if (document.querySelector('[data-editing], [data-draft]')) { arm(); return; }
       // A full read running now (or started within the interval) is this return's read.
       if (fullReadActive.current || performance.now() - lastFullRead.current < focusReadMinMs) return;
-      requestReadRef.current();
+      requestReadRef.current(true);
     };
-    const onReturn = () => { if (document.visibilityState === 'visible') arm(); else cancel(); };
+    // Leaving the window drops a return's read that is waiting, queued behind a task or in its presence check.
+    const leave = () => {
+      if (timer !== null) { clearTimeout(timer); timer = null; }
+      leftCount.current += 1;
+      if (readPending.current && pendingFromFocus.current) { readPending.current = false; pendingFromFocus.current = false; }
+    };
+    const cancel = leave;
+    const onReturn = () => { if (document.visibilityState === 'visible') arm(); else leave(); };
     const onInput = () => { if (timer !== null) arm(); };
     window.addEventListener('focus', onReturn);
     window.addEventListener('blur', cancel);
@@ -568,6 +614,9 @@ export function useLiveRead() {
     };
     let started = false;
     const finish = new Promise<void>(resolve => { calibrationFinish.current = resolve; });
+    // From here until the keyboard is seen restarting, it may be calibrating: no automatic read,
+    // also after a reload of this page.
+    setHold(true, boundDeviceOf(owner));
     return task(
       (hid, signal) => calibrateOwnedSu68(hid, signal, { dev, cal }, owner, {
         trace: record, finish,
@@ -600,7 +649,8 @@ export function useLiveRead() {
         let note: LiveNote | undefined;
         setLive(state => { const next = afterCalibration(state, result); note = next.note; return next.state; });
         // The keyboard did not restart, or the start frame may have landed: it may still be calibrating.
-        if (result.startFailed || !result.disconnected) autoHeld.current = true;
+        // The keyboard did not restart, or the start frame may have landed: the hold stays.
+        if (!result.startFailed && result.disconnected) setHold(false);
         if (result.disconnected || result.startFailed) {
           // Studio has no keyboard after the restart, or cannot trust what it showed after a failed
           // start frame: clear the rest as the UI Disconnect does.
@@ -612,7 +662,7 @@ export function useLiveRead() {
         }
         setWriteNote(note ?? null);
       },
-      failure => { if (!started) return undefined; autoHeld.current = true; return `${message(failure)} ${calibrationInterruptedNote}`; },
+      failure => { if (!started) { setHold(false); return undefined; } return `${message(failure)} ${calibrationInterruptedNote}`; },
       { families: [], label: 'Calibration', owner, noReread: true },
     );
   }

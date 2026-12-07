@@ -37,7 +37,9 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 //               (it may still be calibrating): "not confirmed", and nothing is
 //               read afterwards, not even for the events during the run or a
 //               return to the window while Finish waits or more than 3 s later; an
-//               explicit read that fails keeps it so, one that succeeds ends it.
+//               explicit read that fails keeps it so, one that succeeds ends it. Another
+//               HID device leaving does not end it, and it survives a reload (the
+//               reloaded page reads nothing by itself).
 export async function verifyCalibration(page, url) {
   const out = {};
   for (const scenario of ['applied', 'unconfirmed', 'otherUnit', 'partial', 'none', 'unplug', 'disconnect', 'finishing', 'auto', 'autoStuck']) out[scenario] = await run(page, url, scenario);
@@ -73,6 +75,8 @@ async function run(page, url, scenario) {
     script = await page.cdp('Page.addScriptToEvaluateOnNewDocument', {
       source: `(${installMock.toString()})(${JSON.stringify(origin)}, ${createFakeSu68.toString()}, ${JSON.stringify(pages)}, ${JSON.stringify(scenario)});`,
     });
+    // Each scenario starts without the hold an earlier one left (it is kept across reloads on purpose).
+    await page.evaluate(() => { try { localStorage.removeItem('su68.calibrationHold'); } catch { /* about:blank */ } });
     const target = new URL(url);
     target.searchParams.set('debug', '0');
     if (scenario.startsWith('auto')) target.searchParams.set('autoread', '1');
@@ -170,29 +174,13 @@ async function run(page, url, scenario) {
         const readAfterEnd = fake.log.requests.length - requestsAfterEnd;
         const versionReadsAtEnd = fake.log.versionReads;
         const readOffered = buttons('Read keyboard').some(el => !el.disabled);
-        // An explicit read that fails (as one to a keyboard still calibrating would) keeps automatic
-        // reads off; one that succeeds turns them on again.
-        const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-        const fullReads = () => fake.log.requests.join(',').split('2,4,19,').length - 1;
-        const send = fake.device.sendReport;
-        let failOnce = true;
-        fake.device.sendReport = async (...args) => { if (failOnce) { failOnce = false; throw Error('simulated send failure'); } return send.apply(fake.device, args); };
-        await click('Read keyboard');
-        await idle();
-        await sleep(3100);
-        let reads = fullReads();
+        // Another HID device (not an SU68) leaving the bus does not end the hold.
+        const requestsBeforeOther = fake.log.requests.length;
+        fake.hid.dispatchEvent(Object.assign(new Event('disconnect'), { device: { vendorId: 0x1234, productId: 1, productName: 'Other', collections: [] } }));
         window.dispatchEvent(new Event('focus'));
-        await sleep(800);
-        const afterFailedRead = fullReads() - reads;
-        await click('Read keyboard');
-        await poll('the explicit read', () => fullReads() === reads + 1);
-        await idle();
-        await sleep(3100);
-        reads = fullReads();
-        window.dispatchEvent(new Event('focus'));
-        await poll('the automatic read after the hold', () => fullReads() === reads + 1);
-        const hold = [afterFailedRead, fullReads() - reads];
-        return { scenario, notes, before, hold, confirmation, lost, exportOffered, readButtons, finishBefore, zeroHint, count, quiet, missingHint,
+        await new Promise(resolve => setTimeout(resolve, 800));
+        const otherDevice = fake.log.requests.length - requestsBeforeOther;
+        return { scenario, notes, before, otherDevice, held: localStorage.getItem('su68.calibrationHold'), confirmation, lost, exportOffered, readButtons, finishBefore, zeroHint, count, quiet, missingHint,
           storedBefore, runLow, unpressedInRun, readAfterEnd, versionReads: versionReadsAtEnd, readOffered,
           writes: fake.log.writes.slice(writesBefore), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
@@ -249,6 +237,47 @@ async function run(page, url, scenario) {
         viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
     }, { scenario, interrupted, endUnknown, sentNote });
 
+    if (scenario === 'autoStuck') {
+      // A reload does not end the hold: the reloaded page reads nothing by itself. An explicit read
+      // that fails (as one to a keyboard still calibrating would) keeps it; one that succeeds ends it.
+      await page.goto(target.href);
+      result.hold = await page.evaluate(async () => {
+        const fake = window.su68Fake;
+        const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+        const poll = async (label, read) => {
+          for (let i = 0; i < 600; i++) { const found = read(); if (found) return found; await sleep(50); }
+          throw Error(`Missing ${label}`);
+        };
+        const readButton = () => [...document.querySelectorAll('button')].find(el => el.textContent.trim() === 'Read keyboard' && !el.disabled);
+        const idle = () => poll('idle', () => ![...document.querySelectorAll('.status-value')].some(el => el.textContent.includes('Working')));
+        const fullReads = () => fake.log.requests.join(',').split('2,4,19,').length - 1;
+        await poll('Read keyboard after the reload', readButton);
+        await sleep(1500);
+        window.dispatchEvent(new Event('focus'));
+        await sleep(800);
+        const onReload = fake.log.requests.length;
+        const send = fake.device.sendReport;
+        let failOnce = true;
+        fake.device.sendReport = async (...args) => { if (failOnce) { failOnce = false; throw Error('simulated send failure'); } return send.apply(fake.device, args); };
+        (await poll('Read keyboard', readButton)).click();
+        await idle();
+        await sleep(3100);
+        let reads = fullReads();
+        window.dispatchEvent(new Event('focus'));
+        await sleep(800);
+        const afterFailedRead = fullReads() - reads;
+        const heldAfterFailure = localStorage.getItem('su68.calibrationHold');
+        (await poll('Read keyboard again', () => readButton() ?? [...document.querySelectorAll('button')].find(el => el.textContent.trim() === 'Read again' && !el.disabled))).click();
+        await poll('the explicit read', () => fullReads() === reads + 1);
+        await idle();
+        await sleep(3100);
+        reads = fullReads();
+        window.dispatchEvent(new Event('focus'));
+        await poll('the automatic read after the hold', () => fullReads() === reads + 1);
+        return { onReload, afterFailedRead, heldAfterFailure, afterSuccess: fullReads() - reads, held: localStorage.getItem('su68.calibrationHold') };
+      });
+    }
+
     assert.deepEqual(result.viewport, [1280, 720]);
     assert.ok(result.width <= 1280, `no horizontal scroll (${result.width})`);
     assert.match(result.confirmation, /restarts: unsaved changes on the keyboard are lost \(pressing Fn during calibration may save device settings and lighting first; not measured\)/);
@@ -273,7 +302,10 @@ async function run(page, url, scenario) {
       assert.deepEqual(result.writes, [START, END], 'each frame once');
       assert.match(result.notes.at(-1), /may still be running on the keyboard/);
       assert.equal(result.readAfterEnd, 0, 'nothing is read while the keyboard may still be calibrating');
-      assert.deepEqual(result.hold, [0, 1], 'a failed explicit read keeps automatic reads off; a successful one turns them on');
+      assert.equal(result.otherDevice, 0, 'another HID device leaving does not end the hold');
+      assert.equal(result.held, '1', 'the hold is kept for a reload');
+      assert.deepEqual(result.hold, { onReload: 0, afterFailedRead: 0, heldAfterFailure: '1', afterSuccess: 1, held: null },
+        'after a reload nothing is read by itself; a failed explicit read keeps the hold, a successful one ends it');
       assert.equal(result.readOffered, true, 'Read keyboard is offered outside debug mode while part of the keyboard is not shown');
       assert.equal(result.versionReads, 2, 'the read on open and the start\'s firmware gate only');
     }
