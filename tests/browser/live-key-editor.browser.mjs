@@ -145,11 +145,17 @@ export async function verifyLiveKeyEditor(page) {
       await render(matrix(1200), { debug: true });
       await keysOnSlider();
       const beyondStep = [...beyondAfter, field().value, applied.length - beforeBeyond, sliderKeys];
-      // A deliberate drag still replaces the value: one write.
+      // A deliberate drag still replaces the value: one write. So does one with Shift held, which
+      // commits when Shift is released (a modifier is not a key that moves the slider).
       await render(matrix(1200), { debug: false });
       await drag(380);
       await release();
-      const beyondDrag = [applied.length - beforeBeyond, applied.at(-1)?.[2]];
+      await render(matrix(1200), { debug: false });
+      await act(() => { slider().dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', bubbles: true, cancelable: true })); });
+      await drag(360);
+      await release();
+      await act(() => { slider().dispatchEvent(new KeyboardEvent('keyup', { key: 'Shift', bubbles: true })); });
+      const beyondDrag = [applied.length - beforeBeyond, applied.at(-2)?.[2], applied.at(-1)?.[2]];
       const before = applied.length;
       for (const text of ['180', '5', '2.005', '2.001', '0.049', '0.01']) { await type(text); await leave(); }
       const refusedOutside = applied.length - before;
@@ -343,7 +349,7 @@ export async function verifyLiveKeyEditor(page) {
     lastApplied: [2, 1, 185, 1, 50], boardValue: '0.925',
     droppedOnDisable: ['0.925', 4], debugBeyond: [2, 1, 1000, 0, 50],
     beyondStep: ['6.000', '6.000', '5.995', '6.000', 0, [[true, '6.000 mm'], [true, '6.000 mm'], [true, '6.000 mm'], [true, '6.000 mm']]],
-    beyondDrag: [1, 380],
+    beyondDrag: [2, 380, 360],
     storedBeyond: ['6.000', '', '400'], refusedOutside: 0, insideRange: [2, 1, 400, 0, 50],
     // Off, still off for the stored value, previewed on, written on (press, release); actuation 1.000 keeps off; debug keeps off.
     rtAuto: ['false', 'false', 'true', 1, 1, 200, 0, 0],

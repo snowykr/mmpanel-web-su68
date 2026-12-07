@@ -178,6 +178,8 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit, onPreview,
   // with the key release, so holding one moves several steps and commits once.
   const range = useRef<HTMLInputElement>(null);
   const keyboard = useRef(false);
+  // A key that moves the slider is held (not a modifier, which a drag may come with).
+  const stepping = useRef(false);
   const latestEnd = useRef(endDrag);
   latestEnd.current = endDrag;
   useEffect(() => {
@@ -196,15 +198,16 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit, onPreview,
         onChange={event => {
           // The slider shows a stored value outside the range at its end. A key there would step
           // from that end and write a value never chosen; only a drag (or typing) replaces it.
-          if (keyboard.current && beyondSlider && drag === null) return;
+          if (stepping.current && beyondSlider && drag === null) return;
           setDrag(event.currentTarget.valueAsNumber);
         }}
-        onBlur={() => { keyboard.current = false; endDrag(); }}
+        onBlur={() => { keyboard.current = false; stepping.current = false; endDrag(); }}
         onKeyDown={event => {
           keyboard.current = true;
+          stepping.current = sliderKeys.includes(event.key);
           if (beyondSlider && drag === null && sliderKeys.includes(event.key)) event.preventDefault();
         }}
-        onKeyUp={() => { keyboard.current = false; endDrag(); }} />
+        onKeyUp={() => { keyboard.current = false; stepping.current = false; endDrag(); }} />
       <span className="travel-number">
         <input type="number" inputMode="decimal" aria-label={`${label} (mm)`} min={outside ? undefined : limit.min / TRAVEL_RAW_PER_MM} max={outside ? undefined : limit.max / TRAVEL_RAW_PER_MM} step={1 / TRAVEL_RAW_PER_MM}
           disabled={disabled} aria-invalid={text !== null && typed === null ? true : undefined}
