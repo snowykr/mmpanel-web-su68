@@ -689,8 +689,8 @@ type CalibrationSessionOptions = {
 
 // Manual calibration on the bound keyboard (`08 30 01`, the key stream, `08 30 02`):
 // one open handle from the pre-read to the end frame, then only the wait for the
-// expected disconnect. Studio never reconnects to, opens or reads the keyboard that
-// returns: the next Read keyboard is the user's choice of device. A disconnect
+// expected disconnect. This session never reconnects to, opens or reads the keyboard
+// that returns; Studio reads it afterwards like any granted SU68 that appears. A disconnect
 // before the end frame aborts the session (the keyboard may still be calibrating).
 // There is no deadline while keys are pressed: only `finish`, `signal` or a
 // disconnect end it. The ownership fence on the device is held until its open,

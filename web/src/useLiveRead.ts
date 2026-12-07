@@ -109,6 +109,8 @@ export function useLiveRead() {
   const [progress, setProgress] = useState<{ label: string; done: number; total: number } | null>(null);
   // DEV_INFO of the last full read, bound to the scene object it came with.
   const [fullRead, setFullRead] = useState<{ firmware: string; scene: object } | null>(null);
+  const fullReadRef = useRef(fullRead);
+  fullReadRef.current = fullRead;
   const liveRef = useRef<LiveState>(emptyLiveState);
   const active = useRef<AbortController | null>(null);
   // The write or save in progress, so the UI Disconnect can list it as "outcome unknown".
@@ -191,7 +193,7 @@ export function useLiveRead() {
   // whose device has not disconnected (and no UI Disconnect happened) since it
   // started; otherwise the outcome is dropped and the disconnect notice stays.
   async function task<T>(work: (hid: LiveHid, signal: AbortSignal) => Promise<T>, done: (value: T) => void,
-    failed?: (failure: unknown) => string | void | false, flight: InFlightTask | null = null) {
+    failed?: (failure: unknown) => string | void | false, flight: InFlightTask | null = null, automatic = false) {
     if (active.current) return;
     // Any device task after the UI Disconnect (Read keyboard, a section read) connects again.
     if (userDisconnectedRef.current) { userDisconnectedRef.current = false; setUserDisconnected(false); }
@@ -203,7 +205,9 @@ export function useLiveRead() {
     // A write that drops shown images (not confirmed, interrupted) is followed by an automatic read.
     const shownBefore = flight && !flight.noReread ? shownImageKeys(liveRef.current) : [];
     setStatus('reading');
-    setError(null);
+    // An automatic read keeps the alert it follows (a write or save that did not complete): it is
+    // what holds auto-save, and the read does not answer it.
+    if (!automatic) setError(null);
     setReadFailed(false);
     const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
     let failedNow = false;
@@ -314,12 +318,14 @@ export function useLiveRead() {
       scene => {
         // Every section's images, plus the Key travel snapshot of the viewed bank
         // (the active bank on the first read; the tab only moves then).
-        setLive(state => adoptFullRead(state, scene, bankRef.current));
+        setLive(state => adoptFullRead(state, scene, bankRef.current,
+          fullReadRef.current !== null && state.scene !== null && isSameLiveDevice(fullReadRef.current.scene, state.scene)));
         if (liveRef.current.snapshot) setBank(liveRef.current.snapshot.bank);
         clearDisconnectedNote();
         if (scene.firmware) { setFirmware(scene.firmware); setFullRead({ firmware: scene.firmware, scene }); }
       },
-      failure => { if (failure instanceof NoGrantedSu68) return false; setReadFailed(true); });
+      failure => { if (failure instanceof NoGrantedSu68) return false; setReadFailed(true); },
+      null, automatic);
   }
 
   // The full-device backup of the shown images, or why there is none.

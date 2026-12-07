@@ -216,13 +216,13 @@ export function adoptScene(current: LiveState, next: LiveScene): LiveState {
 // bank's snapshot is built from the scene. On the first read (no snapshot) the
 // active bank's is adopted. A new snapshot is built from the scene the read
 // returned so its device binding holds. No snapshot when the bank is unknown.
-export function adoptFullRead(current: LiveState, scene: LiveScene, viewed?: J2w68Bank): LiveState {
+// `keepViewed`: an earlier full read of this keyboard is still in effect (an automatic read after an
+// unconfirmed write dropped the viewed bank's snapshot): keep the bank being viewed.
+export function adoptFullRead(current: LiveState, scene: LiveScene, viewed?: J2w68Bank, keepViewed = false): LiveState {
   const state = adoptScene(current, scene);
   const dev = scene.images.dev;
   const active = dev ? dev[11] : undefined;
-  // The first read shows the active bank; a later one (any image of the keyboard still shown, as
-  // after an unconfirmed write dropped the viewed bank) keeps the bank being viewed.
-  const bank = (current.snapshot || current.scene) && viewed !== undefined ? viewed
+  const bank = (current.snapshot || keepViewed) && viewed !== undefined ? viewed
     : active !== undefined && active <= 2 ? (active + 1) as J2w68Bank : undefined;
   if (bank === undefined) return state;
   if (state.snapshot?.bank === bank && isSameLiveDevice(state.snapshot, scene)) return state;
