@@ -53,23 +53,34 @@ test('Lighting selects: a read shows the active backlight preset and MixCircle m
   assert.equal(shownMixCircleMode(null, unmeasured.state.scene.images.mc), 3);
 });
 
-test('Lighting selects: a choice holds on its image and a re-read or verified write returns to the device value', async () => {
+test('Lighting selects: a choice holds on its image; a re-read or verified write that changes the page returns to the device value', async () => {
   const { fake, state } = await readLighting({ 0x09: mcPage(MC_NORMALLY) });
   const { mb, light } = state.scene.images;
   const pick = { page: mb, value: J2W68_MB_MODE.FPS };
   assert.equal(shownBacklightPreset(pick, mb), J2W68_MB_MODE.FPS, 'the choice holds while the same image is shown');
 
-  // A fresh read of the same keyboard replaces the image: the select shows the active preset again.
+  // A re-read that finds the same bytes keeps the image (a return to the window re-reads), so the
+  // choice holds.
   const hid = Object.assign(new EventTarget(), { getDevices: async () => [fake.device], requestDevice: async () => { throw new Error('none'); } });
   fake.device.opened = false;
-  const reread = adoptScene(state, await readOwnedSu68Scene(hid, signal(), ['light', 'mb', 'mc']));
+  const same = adoptScene(state, await readOwnedSu68Scene(hid, signal(), ['light', 'mb', 'mc']));
+  assert.equal(same.scene.images.mb, mb, 'unchanged bytes keep the image');
+  assert.equal(shownBacklightPreset(pick, same.scene.images.mb), J2W68_MB_MODE.FPS);
+
+  // A re-read that finds the page changed (on the keyboard, meanwhile) replaces the image: the select
+  // shows the device's preset, not the earlier choice.
+  fake.pages[0x06][0] = J2W68_MB_MODE.FPS === 3 ? 4 : 3;
+  fake.pages[0x11][3] ^= 1;
+  fake.device.opened = false;
+  const reread = adoptScene(same, await readOwnedSu68Scene(hid, signal(), ['light', 'mb', 'mc']));
   assert.notEqual(reread.scene.images.mb, mb);
-  assert.equal(shownBacklightPreset(pick, reread.scene.images.mb), NORMAL);
+  assert.equal(shownBacklightPreset(pick, reread.scene.images.mb), fake.pages[0x06][0]);
 
   // A raw field draft follows the same rule.
   const brightness = 3; // LIGHT_CFG sw_bright
   assert.equal(pickedOrDevice({ page: light, value: 10 }, light, light[brightness]), 10);
-  assert.equal(pickedOrDevice({ page: light, value: 10 }, reread.scene.images.light, reread.scene.images.light[brightness]), light[brightness]);
+  assert.equal(pickedOrDevice({ page: light, value: 10 }, reread.scene.images.light, reread.scene.images.light[brightness]),
+    reread.scene.images.light[brightness], 'a changed page shows its own value');
   assert.equal(pickedOrDevice({ page: light, value: NaN }, light, light[brightness]), light[brightness], 'a cleared field shows the device value');
 
   // After a verified lighting write the shown page is the after-image and the select shows its active preset.
@@ -78,6 +89,7 @@ test('Lighting selects: a choice holds on its image and a re-read or verified wr
   const result = await runJ2w68WriteOnOpenHidDevice(fake.device, request, reread.scene.images.light, { signal: signal(), receiptTimeoutMs: 20, settleMs: 5 });
   assert.equal(result.outcome, 'applied');
   const written = afterWrite(reread, request, result, 'Back Light brightness', ['light', 'mb']);
+  // A verified write adopts the images it read back as they are (only reads keep unchanged images).
   assert.notEqual(written.state.scene.images.mb, reread.scene.images.mb, 'the verified write re-read page 0x06');
-  assert.equal(shownBacklightPreset({ page: reread.scene.images.mb, value: J2W68_MB_MODE.FPS }, written.state.scene.images.mb), NORMAL);
+  assert.equal(shownBacklightPreset({ page: reread.scene.images.mb, value: J2W68_MB_MODE.FPS }, written.state.scene.images.mb), fake.pages[0x06][0]);
 });

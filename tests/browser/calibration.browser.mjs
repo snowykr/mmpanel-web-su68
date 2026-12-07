@@ -35,7 +35,8 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 //               "Calibration verified", still only the two frames.
 // autoStuck:    the same, but the keyboard does not leave after the end frame
 //               (it may still be calibrating): "not confirmed", and nothing is
-//               read afterwards, not even for the events during the run.
+//               read afterwards, not even for the events during the run or a
+//               return to the window while Finish waits.
 export async function verifyCalibration(page, url) {
   const out = {};
   for (const scenario of ['applied', 'unconfirmed', 'otherUnit', 'partial', 'none', 'unplug', 'disconnect', 'finishing', 'auto', 'autoStuck']) out[scenario] = await run(page, url, scenario);
@@ -152,6 +153,10 @@ async function run(page, url, scenario) {
       }
       await click('Finish calibration');
       if (scenario === 'autoStuck') {
+        // Returning to the window while Finish waits for the restart reads nothing, then or later.
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        window.dispatchEvent(new Event('focus'));
+        fake.hid.dispatchEvent(Object.assign(new Event('connect'), { device: fake.device }));
         notes.push(await note('Calibration was not confirmed'));
         await idle();
         const requestsAfterEnd = fake.log.requests.length;

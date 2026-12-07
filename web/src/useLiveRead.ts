@@ -59,6 +59,9 @@ function message(failure: unknown) {
 }
 
 
+// The shortest time between a full read and a read on returning to the window.
+export const focusReadMinMs = 3000;
+
 // What an automatic read sees of WebHID: the granted devices, and a chooser that always
 // refuses (NoGrantedSu68), so a read nobody clicked for never shows Chrome's device picker.
 class NoGrantedSu68 extends Error {}
@@ -245,11 +248,13 @@ export function useLiveRead() {
   // A read is never sent during another task: one asked for then (a keyboard returning during an FPS
   // Enhance, performance-mode or calibration restart) follows the task. While keys are being
   // calibrated nothing is read or queued.
-  const autoReadBlocked = () => !autoReadEnabled() || userDisconnectedRef.current || calibratingRef.current;
+  // Also nothing while the calibration end frame waits for the restart: if the keyboard does not
+  // restart it may still be calibrating; if it does, its return is read on the connect event.
+  const autoReadBlocked = () => !autoReadEnabled() || userDisconnectedRef.current || calibratingRef.current || finishingRef.current;
   function requestRead() {
     if (autoReadBlocked()) { setAutoWaiting(false); return; }
     setAutoWaiting(true);
-    if (active.current || finishingRef.current || expectingReboot.current !== null) { readPending.current = true; return; }
+    if (active.current || expectingReboot.current !== null) { readPending.current = true; return; }
     // Only a granted SU68 that is present: a read never opens Chrome's chooser by itself.
     const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
     void (async () => {
@@ -260,6 +265,21 @@ export function useLiveRead() {
   }
   const requestReadRef = useRef(requestRead);
   requestReadRef.current = requestRead;
+
+  // Back to the window (focus, or the tab shown again): read the keyboard again, to show what was
+  // changed on it meanwhile (Fn chords, another program). Only when idle, not while a value is
+  // being typed or dragged, and at most once per focusReadMinMs after the last full read.
+  const lastFullRead = useRef(0);
+  useEffect(() => {
+    const onReturn = () => {
+      if (document.visibilityState !== 'visible' || active.current) return;
+      if (performance.now() - lastFullRead.current < focusReadMinMs || document.querySelector('[data-editing]')) return;
+      requestReadRef.current();
+    };
+    window.addEventListener('focus', onReturn);
+    document.addEventListener('visibilitychange', onReturn);
+    return () => { window.removeEventListener('focus', onReturn); document.removeEventListener('visibilitychange', onReturn); };
+  }, []);
 
   // Connect (after the UI Disconnect): the user's own read of the keyboard there now.
   function connect() {
@@ -324,6 +344,7 @@ export function useLiveRead() {
     });
   }
   function readKeyboard(automatic: boolean) {
+    lastFullRead.current = performance.now();
     return task((hid, signal) => readOwnedSu68Scene(automatic ? grantedOnly(hid) : hid, signal, [...deviceBackupKeys, 'cal'], bound(), { trace: record, firmware: true }),
       scene => {
         // Every section's images, plus the Key travel snapshot of the viewed bank

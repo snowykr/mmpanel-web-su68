@@ -35,6 +35,11 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 //             the auto-save hold, and the save is not sent again.
 // saveUnconfirmed: the same with a save that is sent but not confirmed: one
 //             save frame, the alert and the hold stay after the automatic read.
+// focus:      returning to the window reads the keyboard again: a Backlight tile
+//             picked but not applied survives a re-read that changed nothing; a
+//             change made on the keyboard meanwhile (active bank M2) shows after
+//             the tab is shown again; a second return within 3 s, or one while a
+//             value is being edited, reads nothing. No settings frame.
 // off:        with `?autoread=0` the connect screen is shown and nothing is read.
 export async function verifyAutoRead(page, url) {
   const open = await run(page, url, 'open');
@@ -75,9 +80,12 @@ export async function verifyAutoRead(page, url) {
   assert.match(saveUnconfirmed.alertAfter, /Save M1 was not confirmed/);
   assert.ok(saveUnconfirmed.hold.includes('Auto-save waits after a problem.'), `the hold stays (${saveUnconfirmed.hold})`);
   assert.ok(saveUnconfirmed.versionReads >= 3, 'an automatic read followed the unconfirmed save');
+  const focus = await run(page, url, 'focus');
+  assert.deepEqual(focus, { picked: true, afterFocus: [2, true], afterVisible: [3, 'M2'], soon: 3, editing: 3, writes: [] },
+    'a return to the window reads again, keeps an unapplied pick, shows outside changes, and is rate-limited');
   const off = await run(page, url, 'off');
   assert.deepEqual(off, { onboarding: true, pagesRead: 0, versionReads: 0 }, '?autoread=0 shows the connect screen and reads nothing');
-  return { open, replug, disconnect, fps, bank, afterFail, saveThrows, saveUnconfirmed, off };
+  return { open, replug, disconnect, fps, bank, afterFail, saveThrows, saveUnconfirmed, focus, off };
 }
 
 async function run(page, url, scenario) {
@@ -179,6 +187,37 @@ async function run(page, url, scenario) {
           .find(el => el.textContent.includes('Save M3: saved to keyboard'))?.textContent);
         return { ...shown, verified: /M3 row 4, column 5/.test(verified), value, unsavedKept, saved: !!saved,
           frames: fake.log.writes.map(frame => frame.slice(0, 4)) };
+      }
+      if (scenario === 'focus') {
+        const back = type => type === 'focus' ? window.dispatchEvent(new Event('focus')) : document.dispatchEvent(new Event('visibilitychange'));
+        (await poll('Lighting', () => [...document.querySelectorAll('nav[aria-label="Sections"] button')].find(el => el.textContent.trim().endsWith('Lighting')))).click();
+        const tile = await poll('an unpicked Backlight tile', () => document.querySelector('[role="group"][aria-label="Backlight preset"] button.preset-card[aria-pressed="false"]:not([disabled])'));
+        const label = tile.getAttribute('aria-label');
+        tile.click();
+        const pressed = () => document.querySelector(`[role="group"][aria-label="Backlight preset"] button.preset-card[aria-label="${label}"]`)?.getAttribute('aria-pressed') === 'true';
+        const picked = await poll('the pick', pressed);
+        await wait(3100);
+        back('focus');
+        await poll('the read on focus', () => fake.log.versionReads === 2 && idle());
+        await wait(200);
+        const afterFocus = [fake.log.versionReads, pressed()];
+        // Changed on the keyboard meanwhile (as Fn + a bank key would): the active bank is M2.
+        fake.pages[0x01][11] = 1;
+        await wait(3100);
+        back('visibilitychange');
+        await poll('the read when shown', () => fake.log.versionReads === 3 && idle() && status('bank') === 'M2');
+        const afterVisible = [fake.log.versionReads, status('bank')];
+        back('focus');
+        await wait(500);
+        const soon = fake.log.versionReads;
+        await wait(3100);
+        const marker = document.createElement('div');
+        marker.setAttribute('data-editing', '');
+        document.body.append(marker);
+        back('focus');
+        await wait(500);
+        marker.remove();
+        return { picked, afterFocus, afterVisible, soon, editing: fake.log.versionReads, writes: [...fake.log.writes] };
       }
       if (scenario === 'saveThrows' || scenario === 'saveUnconfirmed') {
         const failure = scenario === 'saveThrows' ? 'did not complete' : 'was not confirmed';
