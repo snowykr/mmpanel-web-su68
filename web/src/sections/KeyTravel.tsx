@@ -166,6 +166,9 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit, onPreview,
   // buttons, wheel) would otherwise jump to the range's end, a valid value that leaving the field
   // writes. Without them it moves one step from the stored value, which is refused like a typed one.
   const outside = raw !== undefined && (raw < limit.min || raw > limit.max || (raw > 0 && raw < floor));
+  // The slider keeps its own range in debug mode too, so a value the field takes can still sit
+  // beyond the slider's end.
+  const beyondSlider = raw !== undefined && (raw < slider.min || raw > slider.max || (raw > 0 && raw < floor));
   const previewing = drag ?? typed;
   const latestPreview = useRef(onPreview);
   latestPreview.current = onPreview;
@@ -193,13 +196,13 @@ function TravelField({ label, raw, slider, disabled, debug, onCommit, onPreview,
         onChange={event => {
           // The slider shows a stored value outside the range at its end. A key there would step
           // from that end and write a value never chosen; only a drag (or typing) replaces it.
-          if (keyboard.current && outside && drag === null) return;
+          if (keyboard.current && beyondSlider && drag === null) return;
           setDrag(event.currentTarget.valueAsNumber);
         }}
         onBlur={() => { keyboard.current = false; endDrag(); }}
         onKeyDown={event => {
           keyboard.current = true;
-          if (outside && drag === null && sliderKeys.includes(event.key)) event.preventDefault();
+          if (beyondSlider && drag === null && sliderKeys.includes(event.key)) event.preventDefault();
         }}
         onKeyUp={() => { keyboard.current = false; endDrag(); }} />
       <span className="travel-number">
