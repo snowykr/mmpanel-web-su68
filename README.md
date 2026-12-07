@@ -1,6 +1,6 @@
 # su68-driver
 
-SU68 Studio is a browser configurator for the SU68 magnetic keyboard (USB `2233:0061`, firmware 1.5.7). It talks to the keyboard over WebHID, with no installed driver. The repository also holds the protocol library it is built on, and the evidence behind that library.
+SU68 Studio is a browser configurator for the SU68 magnetic keyboard (USB `2233:0061`, firmware 1.5.7). It talks to the keyboard over WebHID, with no installed driver. It is served at <https://su68-driver.vercel.app/> (desktop Chrome). The repository also holds the protocol library it is built on, and the evidence behind that library.
 
 This is an independent project. It is not affiliated with or endorsed by the keyboard's maker or the authors of its stock MMPanel software.
 
