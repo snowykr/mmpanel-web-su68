@@ -241,6 +241,18 @@ The stock Fn legends on the SU68 are Fn + RAlt + V / B / N / M for "Layer 1 / 2 
   How to read back or save the Mac layer, and whether its edits persist, is unknown. Studio can select it ([Mac layer](#studio-verified-writes-and-saves) below) but refuses KEY writes while it is active, and the transaction refuses a KEY write when the `DEV_INIT` it checks reports another layer ("Programming layer N is not active (the keyboard reports layer 4)"). The check uses the `DEV_INIT` read before the frame (in a multi-step run, possibly the previous step's readback); it is not atomic with the frame, so a physical Fn + RAlt + M between that read and the frame would still send the KEY frame to the Mac layer, where no readback detects it.
 - **Unsolicited `SAVE_END` after Fn use.** Every Fn release produced the unsolicited `00 fe …` frame [described below](#a-fn-release-saves-dev-and-lighting); byte 5 was `00` until the first KEY frame of the power session and `c1` afterwards, which is the [sticky last KEY id](#device-status-frames), not a flag for unsaved tables. The Fn release itself is not a Programming save (as in `claude-fn-save-stage-…`, where layer 1 reverted on restart). Such a frame can arrive while a later page read is in progress; `claude-phys9-macmode-20261205t123736z` (`b94bcaa609badc15`) stopped there with "Unexpected reply to page 0x2", and the later rounds drained input before each read.
 
+**MMPanel's Fn legend (static).** Stock MMPanel's J2W68 home screen (`view/keyboard/j2w68/navigationview.baml`) draws the Fn layer on a keyboard and lists it below; the operator's screenshots of MMPanel 5.4.1 with firmware 1.5.7 (2026-12-05) show:
+
+| Row | Fn + key = legend |
+| --- | --- |
+| Number row | Esc = 3x Bright, 1–= = F1–F12, Backspace = Calc |
+| Tab row | Tab = Back On/Off, Q = Switch light mode, O = RST, P = Print, [ = Slk, ] = Pause, \ = Enter On/Off, DEL = Mute |
+| Caps row | Caps = Under On/Off, A = Switch Under light, F = Pair, G/H/J = RT 1/2/3, K = RT Fix, L = Insert, ; = Home, ' = PgUp, Enter = Single RGB On/Off, PU = Vol+ |
+| Shift row | Right Alt + V/B/N/M = Layer1/2/3/MAC, , = Del, . = End, / = PgDn, ↑ = Bright+, PD = Vol- |
+| Bottom row | WIN = WIN Lock, Space = Play / Pause, ← = Prev, ↓ = Bright-, → = Next |
+
+The legend is MMPanel's, not a read: the BAML binds the labels to resource strings (`复位`, `轴灯开关`, `键程1`…) and the firmware's own Fn table is in the encrypted image. Its board draws RST on I, but its list says O and Fn + O is the measured factory reset ([below](#calibration-and-fn--o)), so Studio's Fn map puts it on O. The BAML also holds strings for sibling-model functions that the SU68 screen does not show (Bluetooth 1–3, deep sleep, a charge note). Only the layer combos and Fn + O are measured; the other effects are the legend's claims.
+
 ### Host-selected Mac layer and the per-layer swap
 
 - **`08 02` with `DEV_INIT[2]` = 3 selects the Mac layer from the host,** as MMPanel's Mac button does statically (it sends this frame and then `08 11`, and never reads or saves a fourth layer). In `claude-phys13-mac-select-20261205t134513z` (`c42370f5b997e023`, approved) the frame changed only `DEV_INIT[2]` 0 → 3 and had no reply; physical LWin then reported LALT and LAlt reported LWIN. The same frame with byte 4 = 0 returned to layer 1, the keys reported their own codes, and the final state equalled the start.
