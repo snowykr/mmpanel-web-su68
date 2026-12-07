@@ -19,4 +19,8 @@ Vercel deploys a push to `main` or `develop` as soon as it arrives, whether or n
 3. Deploy. `main` is served at the project's production domain; each `develop` push gets a preview URL, shown on its deployment page. A stable address for `develop` can be assigned as a domain of the project (not yet tried).
 4. Check the branch rule once: push a feature branch and confirm that Vercel creates no deployment for it, and that a push to `develop` does.
 
-The project was imported on 2026-12-07, and production served `main` at <https://su68-driver.vercel.app/> with the headers above. The merge of #22 into `develop` (`eb63a84`) got a Vercel deployment. `feat/custom-dropdown` (#23) and `docs/deploy-url`, both branch names with a slash, got none.
+Observed after the project was imported on 2026-12-07:
+
+- **`main`:** its merge `8f58fcc` got a Vercel deployment. Production serves it at <https://su68-driver.vercel.app/> with all four headers above.
+- **`develop`:** the merge of #22 (`eb63a84`) got a Vercel deployment.
+- **Feature branches:** a push of `docs/deploy-url`, a branch name with a slash, got no Vercel status and no deployment within 2.5 minutes.
