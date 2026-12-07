@@ -133,6 +133,8 @@ export function useLiveRead() {
     // A disconnect discards the keyboard's RAM edits: drop the images, the
     // snapshot, the restore handle and the unsaved list of that device.
     const onDisconnect = (event: Event) => {
+      // A read queued for a keyboard that has now left is dropped.
+      readPending.current = false;
       const rebooting = expectingReboot.current;
       if (rebooting && hidDisconnected(liveRef.current, event) !== liveRef.current) {
         // Like a restart, without dropping the reboot task that caused it.
@@ -143,7 +145,6 @@ export function useLiveRead() {
           : `${rebooting}: the keyboard left the bus as expected and is rebooting; waiting up to 10 s for it to return…` });
         return;
       }
-      readPending.current = false;
       const before = liveRef.current;
       setLive(state => hidDisconnected(state, event));
       if (liveRef.current !== before) {

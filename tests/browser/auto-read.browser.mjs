@@ -11,7 +11,8 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 // open:       the page opens Studio straight away (no connect screen) and reads
 //             the keyboard once: firmware 1.5.7, bank M1, one DEV_INFO read, no
 //             settings frame.
-// replug:     the cable is unplugged and plugged back in: Studio reads the
+// replug:     the cable is unplugged; a connect event while it is away (stale)
+//             reads nothing and shows no alert; plugged back in, Studio reads the
 //             returning keyboard once by itself, again without a settings frame.
 // disconnect: after the UI Disconnect, a replug and a focus read nothing;
 //             Connect reads the keyboard; after another Disconnect, Read keyboard
@@ -26,7 +27,8 @@ export async function verifyAutoRead(page, url) {
   assert.deepEqual(open, { onboarding: false, firmware: '1.5.7', bank: 'M1', versionReads: 1, writes: [] },
     'a granted keyboard opens Studio and is read once, with no settings frame');
   const replug = await run(page, url, 'replug');
-  assert.deepEqual(replug, { versionReads: 2, writes: [], firmware: '1.5.7' }, 'the returning keyboard is read once by itself');
+  assert.deepEqual(replug, { stale: [0, 1, true], versionReads: 2, writes: [], firmware: '1.5.7' },
+    'a stale connect event reads nothing; the returning keyboard is read once by itself');
   const disconnect = await run(page, url, 'disconnect');
   assert.deepEqual(disconnect, { afterDisconnect: [1, true], afterConnect: [2, '1.5.7'], afterRead: [3, true, false], writes: [] },
     'after the UI Disconnect nothing is read until Connect or Read keyboard');
@@ -112,10 +114,16 @@ async function run(page, url, scenario) {
       if (scenario === 'replug') {
         fake.unplug();
         await poll('the disconnect', () => status('firmware') === '—');
+        // A connect event for a keyboard that is not there (stale) reads nothing and shows no alert.
+        const requestsBefore = fake.log.requests.length;
+        const alertBefore = document.querySelector('[role="alert"]')?.textContent ?? '';
+        fake.hid.dispatchEvent(Object.assign(new Event('connect'), { device: fake.device }));
+        await wait(500);
+        const stale = [fake.log.requests.length - requestsBefore, fake.log.versionReads, (document.querySelector('[role="alert"]')?.textContent ?? '') === alertBefore];
         fake.replug();
         await poll('the read of the returning keyboard', () => fake.log.versionReads === 2 && status('firmware') === '1.5.7' && idle());
         await wait(500);
-        return { versionReads: fake.log.versionReads, writes: [...fake.log.writes], firmware: status('firmware') };
+        return { stale, versionReads: fake.log.versionReads, writes: [...fake.log.writes], firmware: status('firmware') };
       }
       // disconnect
       button('Disconnect').click();
