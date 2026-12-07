@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { dropdownKey, edgeIndex, typeaheadIndex, typeaheadMs, type DropdownOption } from './dropdownKeys';
 import { EffectIcon } from './effectIcons';
@@ -388,9 +388,23 @@ export function ColourInput({ label, r, g, b, disabled, onChange }: {
   );
 }
 
+// Studio reads the keyboard by itself, so its read buttons show only in debug mode or with
+// ?autoread=0 (DeviceStudio provides the value; test mode keeps the default).
+export const ReadButtonsContext = createContext(true);
+export const useReadButtons = () => useContext(ReadButtonsContext);
+
+// A read button with its text: nothing when read buttons are hidden.
+export function ReadButton({ className = 'primary', disabled, onClick, children }: {
+  className?: string; disabled?: boolean; onClick: () => void; children: ReactNode;
+}) {
+  if (!useReadButtons()) return null;
+  return <button className={className} type="button" disabled={disabled} onClick={onClick}>{children}</button>;
+}
+
 // A small refresh-icon button. The label stays the button's text (visually
-// hidden) so it reads the same to screen readers and tests.
+// hidden) so it reads the same to screen readers and tests. Hidden like ReadButton.
 export function RefreshButton({ label, disabled, onClick }: { label: string; disabled?: boolean; onClick: () => void }) {
+  if (!useReadButtons()) return null;
   return (
     <button className="icon-button refresh" type="button" title={label} disabled={disabled} onClick={onClick}>
       <span className="sr-only">{label}</span>

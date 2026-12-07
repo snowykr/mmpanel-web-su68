@@ -1,6 +1,6 @@
 import { useId, useState } from 'react';
 import { readJ2w68CounterStrafe } from '../../../protocol/j2w68_expect';
-import { Info, RefreshButton, TabPanel, Tabs } from '../ui';
+import { Info, ReadButton, RefreshButton, TabPanel, Tabs } from '../ui';
 import { activeLayerOf, keyEditsRefused, layerByte, macLayerReason, programmingKeys, type WriteProps } from './types';
 import { matrixIndexOf } from './keymapShared';
 import { KeymapAssign } from './KeymapAssign';
@@ -53,7 +53,7 @@ export function Keymap(props: WriteProps & { macroDraft: MacroDraft; setMacroDra
         )}
         <span className="toolbar-spacer" />
         {dev ? <RefreshButton label="Read layers" disabled={busy} onClick={() => onReadScene(['dev', 'p1', 'p2', 'p3'])} />
-          : <button className="primary" type="button" disabled={busy} onClick={() => onReadScene(['dev', 'p1', 'p2', 'p3'])}>Read layers</button>}
+          : <ReadButton disabled={busy} onClick={() => onReadScene(['dev', 'p1', 'p2', 'p3'])}>Read layers</ReadButton>}
       </div>
       <TabPanel tabs={tabs} value={tab}>
       <TabPanel tabs={layerTabsId} value={perLayer ? shownLayer : null}>

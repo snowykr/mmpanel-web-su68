@@ -158,6 +158,7 @@ async function run(page, url, scenario) {
         await new Promise(resolve => setTimeout(resolve, 800));
         return { scenario, notes, before, confirmation, lost, exportOffered, readButtons, finishBefore, zeroHint, count, quiet, missingHint,
           storedBefore, runLow, unpressedInRun, readAfterEnd: fake.log.requests.length - requestsAfterEnd, versionReads: fake.log.versionReads,
+          readOffered: buttons('Read keyboard').some(el => !el.disabled),
           writes: fake.log.writes.slice(writesBefore), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
       if (scenario === 'finishing') {
@@ -237,6 +238,7 @@ async function run(page, url, scenario) {
       assert.deepEqual(result.writes, [START, END], 'each frame once');
       assert.match(result.notes.at(-1), /may still be running on the keyboard/);
       assert.equal(result.readAfterEnd, 0, 'nothing is read while the keyboard may still be calibrating');
+      assert.equal(result.readOffered, true, 'Read keyboard is offered outside debug mode while part of the keyboard is not shown');
       assert.equal(result.versionReads, 2, 'the read on open and the start\'s firmware gate only');
     }
     if (scenario === 'auto') {

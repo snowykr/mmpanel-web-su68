@@ -15,7 +15,7 @@ import { j2w68ComboPageSelector, readJ2w68ComboBaseline, readJ2w68DeviceConfig, 
 import { j2w68BankKey, j2w68WriteTarget, type J2w68CalibrationRun } from '../../protocol/j2w68_transaction';
 import { j2w68CalibrationCheckText, verifyJ2w68CalibrationRun, type J2w68CalibrationCheck } from '../../protocol/j2w68_calibration';
 import { magneticFieldNames, magneticValueText } from './travelUnits';
-import { isSameLiveDevice } from './liveReadSession';
+import { isSameLiveDevice, snapshotFromScene } from './liveReadSession';
 import { afterCounterStrafe, planCounterStrafe, runCounterStrafe, type CounterStrafeOutcome } from './liveCounterStrafe';
 import { buildDeviceBackup, deviceBackupKeys, missingBackupImages } from './deviceBackup';
 import type { RestorePlan } from './restorePlan';
@@ -59,11 +59,35 @@ function message(failure: unknown) {
 }
 
 
+// What an automatic read sees of WebHID: the granted devices, and a chooser that always
+// refuses (NoGrantedSu68), so a read nobody clicked for never shows Chrome's device picker.
+class NoGrantedSu68 extends Error {}
+function grantedOnly(hid: LiveHid): LiveHid {
+  return {
+    getDevices: () => hid.getDevices?.() ?? Promise.resolve([]),
+    requestDevice: () => Promise.reject(new NoGrantedSu68('No granted SU68 is connected.')),
+    addEventListener: hid.addEventListener.bind(hid),
+    removeEventListener: hid.removeEventListener.bind(hid),
+    dispatchEvent: hid.dispatchEvent.bind(hid),
+  };
+}
+
+const shownImageKeys = (state: LiveState) =>
+  Object.entries(state.scene?.images ?? {}).filter(([, image]) => image !== undefined).map(([key]) => key as J2w68ImageKey);
+
 export function useLiveRead() {
   const [status, setStatus] = useState<'idle' | 'reading' | 'ready' | 'error'>('idle');
   const [error, setError] = useState<string | null>(null);
   const [live, setLiveState] = useState<LiveState>(emptyLiveState);
   const [bank, setBank] = useState<J2w68Bank>(1);
+  // The last task was a read that failed: the alert offers Read again while read buttons are hidden.
+  const [readFailed, setReadFailedState] = useState(false);
+  const readFailedRef = useRef(false);
+  const setReadFailed = (value: boolean) => { readFailedRef.current = value; setReadFailedState(value); };
+  // An automatic read is about to start (presence check, or queued behind a task): the top bar
+  // counts it as busy, so its Read keyboard fallback does not flash before the read.
+  const [autoWaiting, setAutoWaitingState] = useState(() => autoReadEnabled());
+  const setAutoWaiting = (value: boolean) => { if (mounted.current) setAutoWaitingState(value); };
   // Manual calibration in progress: 'running' between the start and end frames
   // (the keys seen so far), 'finishing' after the end frame until the outcome.
   const [calibration, setCalibration] = useState<{ phase: 'running' | 'finishing'; done: readonly number[]; lows: ReadonlyMap<number, number> } | null>(null);
@@ -91,6 +115,8 @@ export function useLiveRead() {
   const [progress, setProgress] = useState<{ label: string; done: number; total: number } | null>(null);
   // DEV_INFO of the last full read, bound to the scene object it came with.
   const [fullRead, setFullRead] = useState<{ firmware: string; scene: object } | null>(null);
+  const fullReadRef = useRef(fullRead);
+  fullReadRef.current = fullRead;
   const liveRef = useRef<LiveState>(emptyLiveState);
   const active = useRef<AbortController | null>(null);
   // The write or save in progress, so the UI Disconnect can list it as "outcome unknown".
@@ -135,6 +161,7 @@ export function useLiveRead() {
     const onDisconnect = (event: Event) => {
       // A read queued for a keyboard that has now left is dropped.
       readPending.current = false;
+      setAutoWaiting(false);
       const rebooting = expectingReboot.current;
       if (rebooting && hidDisconnected(liveRef.current, event) !== liveRef.current) {
         // Like a restart, without dropping the reboot task that caused it.
@@ -173,7 +200,7 @@ export function useLiveRead() {
   // whose device has not disconnected (and no UI Disconnect happened) since it
   // started; otherwise the outcome is dropped and the disconnect notice stays.
   async function task<T>(work: (hid: LiveHid, signal: AbortSignal) => Promise<T>, done: (value: T) => void,
-    failed?: (failure: unknown) => string | void, flight: InFlightTask | null = null) {
+    failed?: (failure: unknown) => string | void | false, flight: InFlightTask | null = null, automatic = false) {
     if (active.current) return;
     // Any device task after the UI Disconnect (Read keyboard, a section read) connects again.
     if (userDisconnectedRef.current) { userDisconnectedRef.current = false; setUserDisconnected(false); }
@@ -182,8 +209,14 @@ export function useLiveRead() {
     inFlight.current = flight;
     const generation = liveRef.current.generation;
     const current = () => mounted.current && liveRef.current.generation === generation;
+    // A write that drops shown images (not confirmed, interrupted) is followed by an automatic read.
+    const shownBefore = flight && !flight.noReread ? shownImageKeys(liveRef.current) : [];
     setStatus('reading');
-    setError(null);
+    // An automatic read keeps the alert of a write or save it follows (it holds auto-save, and the
+    // read does not answer it); a read's own failure is answered by the next read.
+    if (!automatic || readFailedRef.current) setError(null);
+    setReadFailed(false);
+    if (automatic) setAutoWaiting(false);
     const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
     let failedNow = false;
     try {
@@ -193,13 +226,14 @@ export function useLiveRead() {
       if (current()) done(value);
     } catch (failure) {
       if (current()) {
-        failedNow = true;
+        // `false`: a failure with nothing to report (an automatic read whose keyboard left).
         const replaced = failed?.(failure);
-        setError(replaced ?? message(failure));
+        if (replaced !== false) { failedNow = true; setError(replaced ?? message(failure)); }
       }
     } finally {
       if (active.current === controller) { active.current = null; inFlight.current = null; }
       if (mounted.current) setStatus(liveRef.current.snapshot ? 'ready' : failedNow ? 'error' : 'idle');
+      if (shownBefore.some(key => !liveRef.current.scene?.images[key])) { readPending.current = true; setAutoWaiting(true); }
       if (readPending.current && mounted.current) { readPending.current = false; setTimeout(() => requestReadRef.current(), 0); }
     }
   }
@@ -213,14 +247,15 @@ export function useLiveRead() {
   // calibrated nothing is read or queued.
   const autoReadBlocked = () => !autoReadEnabled() || userDisconnectedRef.current || calibratingRef.current;
   function requestRead() {
-    if (autoReadBlocked()) return;
+    if (autoReadBlocked()) { setAutoWaiting(false); return; }
+    setAutoWaiting(true);
     if (active.current || finishingRef.current || expectingReboot.current !== null) { readPending.current = true; return; }
     // Only a granted SU68 that is present: a read never opens Chrome's chooser by itself.
     const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
     void (async () => {
       const present = (await hid?.getDevices?.().catch(() => []) ?? []).filter(isSu68SettingsDevice).length === 1;
-      if (!present || !mounted.current || autoReadBlocked()) return;
-      if (active.current) readPending.current = true; else void readAll();
+      if (!present || !mounted.current || autoReadBlocked()) { setAutoWaiting(false); return; }
+      if (active.current) readPending.current = true; else void readKeyboard(true);
     })();
   }
   const requestReadRef = useRef(requestRead);
@@ -237,6 +272,7 @@ export function useLiveRead() {
     userDisconnectedRef.current = true;
     setUserDisconnected(true);
     readPending.current = false;
+    setAutoWaiting(false);
     const flight = active.current ? inFlight.current : null;
     const wasCalibrating = calibratingRef.current;
     const wasFinishing = finishingRef.current && active.current !== null;
@@ -268,20 +304,38 @@ export function useLiveRead() {
 
   function readScene(keys: readonly J2w68ImageKey[]) {
     return task((hid, signal) => readOwnedSu68Scene(hid, signal, keys, bound(), { trace: record }),
-      scene => { setLive(state => adoptScene(state, scene)); clearDisconnectedNote(); });
+      scene => { setLive(state => adoptScene(state, scene)); clearDisconnectedNote(); },
+      () => { setReadFailed(true); });
   }
 
   // Every image a backup or a restore needs, with DEV_INFO first.
-  function readAll() {
-    return task((hid, signal) => readOwnedSu68Scene(hid, signal, [...deviceBackupKeys, 'cal'], bound(), { trace: record, firmware: true }),
+  // `automatic`: the read sees only granted devices, so it can never open Chrome's chooser; a
+  // keyboard that left after requestRead's presence check ends it quietly.
+  function readAll() { return readKeyboard(false); }
+  // Viewing another bank shows it from the last full read (no frame); with ?autoread=0 the tab
+  // keeps "not loaded" and Read Mx, as before. Restore previous belongs to the bank it came from.
+  function viewBank(next: J2w68Bank) {
+    setBank(next);
+    if (!autoReadEnabled()) return;
+    setLive(state => {
+      if (state.snapshot?.bank === next || !state.scene) return state;
+      const snapshot = snapshotFromScene(state.scene, next);
+      return snapshot ? adoptSnapshot(state, snapshot) : state;
+    });
+  }
+  function readKeyboard(automatic: boolean) {
+    return task((hid, signal) => readOwnedSu68Scene(automatic ? grantedOnly(hid) : hid, signal, [...deviceBackupKeys, 'cal'], bound(), { trace: record, firmware: true }),
       scene => {
         // Every section's images, plus the Key travel snapshot of the viewed bank
         // (the active bank on the first read; the tab only moves then).
-        setLive(state => adoptFullRead(state, scene, bankRef.current));
+        setLive(state => adoptFullRead(state, scene, bankRef.current,
+          fullReadRef.current !== null && state.scene !== null && isSameLiveDevice(fullReadRef.current.scene, state.scene)));
         if (liveRef.current.snapshot) setBank(liveRef.current.snapshot.bank);
         clearDisconnectedNote();
         if (scene.firmware) { setFirmware(scene.firmware); setFullRead({ firmware: scene.firmware, scene }); }
-      });
+      },
+      failure => { if (failure instanceof NoGrantedSu68) { setAutoWaiting(false); return false; } setReadFailed(true); },
+      null, automatic);
   }
 
   // The full-device backup of the shown images, or why there is none.
@@ -419,7 +473,7 @@ export function useLiveRead() {
         setLive(state => { const next = afterFailure(state, failure, label, ['dev']); error = next.error; return next.state; });
         return error;
       },
-      { families: ['driver'], label, owner },
+      { families: ['driver'], label, owner, noReread: true },
     );
   }
 
@@ -489,7 +543,7 @@ export function useLiveRead() {
         setWriteNote(note ?? null);
       },
       failure => started ? `${message(failure)} ${calibrationInterruptedNote}` : undefined,
-      { families: [], label: 'Calibration', owner },
+      { families: [], label: 'Calibration', owner, noReread: true },
     );
   }
   function finishCalibration() { calibrationFinish.current?.(); }
@@ -696,7 +750,7 @@ export function useLiveRead() {
   const sessionMacroSteps = useMemo(() => [0, 1, 2].map(layer => knownMacroSteps(live, layer, live.snapshot ?? live.scene ?? undefined)),
     [live.macroSteps, live.macroDevice, live.snapshot, live.scene]);
   const fullFirmware = fullRead && scene && isSameLiveDevice(fullRead.scene, scene) ? fullRead.firmware : null;
-  return { status, error, snapshot, scene, unsaved, macroSteps, selfSavedUnknown, writeNote, batch: batchSummary, bank, setBank, firmware, pageCrcs, page, trace,
+  return { status, error, snapshot, scene, unsaved, macroSteps, selfSavedUnknown, writeNote, batch: batchSummary, bank, setBank: viewBank, readFailed, autoWaiting, firmware, pageCrcs, page, trace,
     progress, fullFirmware, onReadAll: readAll, backupFile, onRunPlan: runPlan,
     sessionMacroSteps,
     restorePosition: canRestore && previous ? { row: previous.record.row, column: previous.record.column } : null,

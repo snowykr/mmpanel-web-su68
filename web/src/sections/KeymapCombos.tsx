@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { J2W68_COMBO_PAIRS, J2W68_COMBO_SLOTS, decodeJ2w68ComboPage } from '../../../protocol/j2w68_protocol';
 import type { LiveScene } from '../liveReadSession';
-import { Info, SelectField, keyLabel, RefreshButton } from '../ui';
+import { Info, ReadButton, SelectField, keyLabel, RefreshButton } from '../ui';
 import type { WriteProps } from './types';
 import { keyIndexOf, macroKeyOptions, macroKeys } from './keymapShared';
 
@@ -39,7 +39,7 @@ export function KeymapCombos({ busy, debug, scene, onReadScene, onWrite }: Write
         <Info>Combo changes save themselves. Turn Combo on under Device.</Info>
         <div className="card-actions">
           {page ? <RefreshButton label="Read Combo slots" disabled={busy} onClick={() => onReadScene(['combo', 'dev'])} />
-            : <button className="primary" type="button" disabled={busy} onClick={() => onReadScene(['combo', 'dev'])}>Read Combo slots</button>}
+            : <ReadButton disabled={busy} onClick={() => onReadScene(['combo', 'dev'])}>Read Combo slots</ReadButton>}
         </div>
       </div>
       <div className="card-body">

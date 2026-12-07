@@ -3,7 +3,7 @@ import { pfmModeNames, pickedOrDevice, type DevicePick } from '../liveState';
 import { decodeJ2w68DevConfig, decodeJ2w68G24Config } from '../../../protocol/j2w68_protocol';
 import type { J2w68DevWritableField } from '../../../protocol/j2w68_transaction';
 import type { J2w68RebootDevField } from '../../../protocol/j2w68_frames';
-import { Hint, Info, NumberField, RefreshButton, SelectField, Toggle, valid } from '../ui';
+import { Hint, Info, NumberField, ReadButton, RefreshButton, SelectField, Toggle, valid } from '../ui';
 import { layerByte, type WriteProps } from './types';
 
 // Device settings: one DEV_INIT field per write; FPS Enhance and the performance
@@ -59,7 +59,7 @@ export function Device({ busy, debug, scene, onReadScene, onWrite, onSetRebootSe
         <h2 className="section-subtitle">Keyboard settings</h2>
         <span className="toolbar-spacer" />
         {dev ? <RefreshButton label="Read device settings" disabled={busy} onClick={() => onReadScene(['dev', 'g24'])} />
-          : <button className="primary" type="button" disabled={busy} onClick={() => onReadScene(['dev', 'g24'])}>Read device settings</button>}
+          : <ReadButton disabled={busy} onClick={() => onReadScene(['dev', 'g24'])}>Read device settings</ReadButton>}
       </div>
       <section className="card" aria-label="Device settings">
         <div className="card-body">

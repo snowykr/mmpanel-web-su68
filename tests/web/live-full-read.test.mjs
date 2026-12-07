@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { bases } from '../fixtures/j2w68-hardware.mjs';
 import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 import { readOwnedSu68Scene, readOwnedSu68Session, applyOwnedSu68Edit, isSameLiveDevice } from '../../web/src/liveReadSession.ts';
-import { adoptFullRead, adoptSnapshot, afterMagneticEdit, emptyLiveState } from '../../web/src/liveState.ts';
+import { adoptFullRead, adoptSnapshot, afterMagneticEdit, emptyLiveState, forget } from '../../web/src/liveState.ts';
 
 const signal = () => AbortSignal.timeout(30_000);
 const fullKeys = ['dev', 'm1', 'm2', 'm3'];
@@ -92,4 +92,16 @@ test('a full read adopts no snapshot when the active bank byte is outside M1-M3'
   const state = adoptFullRead(emptyLiveState, await readOwnedSu68Scene(hid, signal(), fullKeys, undefined));
   assert.equal(state.snapshot, null);
   assert.ok(state.scene.images.dev);
+});
+
+test('a later full read keeps the viewed bank after its snapshot was dropped; a first one does not', async () => {
+  const { hid } = rig(0);
+  let state = adoptFullRead(emptyLiveState, await readOwnedSu68Scene(hid, signal(), fullKeys, undefined));
+  assert.equal(state.snapshot.bank, 1);
+  // An unconfirmed magnetic write forgets the banks and DEV_INIT, and with them the snapshot.
+  state = forget(state, ['dev', 'm1', 'm2', 'm3']);
+  assert.equal(state.snapshot, null);
+  const scene = await readOwnedSu68Scene(hid, signal(), fullKeys, state.scene);
+  assert.equal(adoptFullRead(state, scene, 3, true).snapshot.bank, 3, 'the automatic read after it keeps the viewed bank');
+  assert.equal(adoptFullRead(state, scene, 3).snapshot.bank, 1, 'without an earlier full read in effect the active bank is shown');
 });
