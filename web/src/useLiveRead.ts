@@ -15,7 +15,7 @@ import { j2w68ComboPageSelector, readJ2w68ComboBaseline, readJ2w68DeviceConfig, 
 import { j2w68BankKey, j2w68WriteTarget, type J2w68CalibrationRun } from '../../protocol/j2w68_transaction';
 import { j2w68CalibrationCheckText, verifyJ2w68CalibrationRun, type J2w68CalibrationCheck } from '../../protocol/j2w68_calibration';
 import { magneticFieldNames, magneticValueText } from './travelUnits';
-import { boundDeviceOf, isSameLiveDevice, snapshotFromScene } from './liveReadSession';
+import { isSameLiveDevice, snapshotFromScene } from './liveReadSession';
 import { afterCounterStrafe, planCounterStrafe, runCounterStrafe, type CounterStrafeOutcome } from './liveCounterStrafe';
 import { buildDeviceBackup, deviceBackupKeys, missingBackupImages } from './deviceBackup';
 import type { RestorePlan } from './restorePlan';
@@ -155,16 +155,14 @@ export function useLiveRead() {
   }
   // Counts the times the window was left; a read asked for by a return is dropped once it changes.
   const leftCount = useRef(0);
-  // After a calibration that may still be running on the keyboard (not confirmed, or a failed start):
-  // no automatic read until an explicit read succeeds, or until that keyboard leaves the bus. It is
-  // kept across a reload (localStorage), where the keyboard is no longer known: then any SU68
-  // leaving the bus ends it.
+  // After a calibration that may still be running on the keyboard (not confirmed, interrupted, or
+  // a failed start): no automatic read until an explicit read succeeds. A keyboard leaving the bus
+  // does not end it (whether calibration survives that is not measured). It is kept across a
+  // reload (localStorage).
   const autoHeld = useRef(storedCalibrationHold());
-  const heldDevice = useRef<object | undefined>(undefined);
   // False when a hold could not be stored (it still holds in this page).
-  function setHold(on: boolean, device?: object) {
+  function setHold(on: boolean) {
     autoHeld.current = on;
-    heldDevice.current = on ? device : undefined;
     return storeCalibrationHold(on);
   }
   // A presence check of requestRead in flight: another request then waits for it.
@@ -205,11 +203,9 @@ export function useLiveRead() {
     // A disconnect discards the keyboard's RAM edits: drop the images, the
     // snapshot, the restore handle and the unsaved list of that device.
     const onDisconnect = (event: Event) => {
-      // A read queued for a keyboard that has now left is dropped; a keyboard that left is no longer calibrating.
+      // A read queued for a keyboard that has now left is dropped.
       readPending.current = false;
       pendingFromFocus.current = false;
-      const left = (event as Event & { device?: HidDeviceMetadata }).device;
-      if (autoHeld.current && (heldDevice.current !== undefined ? left === heldDevice.current : left !== undefined && isSu68SettingsDevice(left))) setHold(false);
       setAutoWaiting(false);
       const rebooting = expectingReboot.current;
       if (rebooting && hidDisconnected(liveRef.current, event) !== liveRef.current) {
@@ -634,7 +630,7 @@ export function useLiveRead() {
         // From here (the task owns the keyboard, no frame sent yet) until it is seen restarting, it
         // may be calibrating: no automatic read, also after a reload of this page.
         // Fail closed: without a stored hold, a reload could read a keyboard that is calibrating.
-        if (!setHold(true, boundDeviceOf(owner))) throw new Error(calibrationHoldRefused);
+        if (!setHold(true)) throw new Error(calibrationHoldRefused);
         return calibrateOwnedSu68(hid, signal, { dev, cal }, owner, {
         trace: record, finish,
         onStarted: () => { started = true; calibratingRef.current = true; setCalibration({ phase: 'running', done: [], lows: new Map() }); },

@@ -38,7 +38,8 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 //               read afterwards, not even for the events during the run or a
 //               return to the window while Finish waits or more than 3 s later; an
 //               explicit read that fails keeps it so, one that succeeds ends it. Another
-//               HID device or another SU68 leaving does not end it, and it survives a reload (the
+//               HID device or another SU68 leaving, or the keyboard itself unplugged and
+//               plugged back in, does not end it, and it survives a reload (the
 //               reloaded page reads nothing by itself).
 // noStorage:    the browser refuses site storage: Start sends no frame and says
 //               why (the hold could not outlive a reload).
@@ -196,7 +197,15 @@ async function run(page, url, scenario) {
         window.dispatchEvent(new Event('focus'));
         await new Promise(resolve => setTimeout(resolve, 800));
         const otherDevice = fake.log.requests.length - requestsBeforeOther;
-        return { scenario, notes, before, otherDevice, held: localStorage.getItem('su68.calibrationHold'), confirmation, lost, exportOffered, readButtons, finishBefore, zeroHint, count, quiet, missingHint,
+        // Nor does the keyboard itself leaving and returning (it may still be calibrating).
+        const requestsBeforeReplug = fake.log.requests.length;
+        fake.unplug();
+        await new Promise(resolve => setTimeout(resolve, 200));
+        fake.replug();
+        window.dispatchEvent(new Event('focus'));
+        await new Promise(resolve => setTimeout(resolve, 1000));
+        const ownReplug = fake.log.requests.length - requestsBeforeReplug;
+        return { scenario, notes, before, otherDevice, ownReplug, held: localStorage.getItem('su68.calibrationHold'), confirmation, lost, exportOffered, readButtons, finishBefore, zeroHint, count, quiet, missingHint,
           storedBefore, runLow, unpressedInRun, readAfterEnd, versionReads: versionReadsAtEnd, readOffered,
           writes: fake.log.writes.slice(writesBefore), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
@@ -328,6 +337,7 @@ async function run(page, url, scenario) {
       assert.match(result.notes.at(-1), /may still be running on the keyboard/);
       assert.equal(result.readAfterEnd, 0, 'nothing is read while the keyboard may still be calibrating');
       assert.equal(result.otherDevice, 0, 'another HID device or another SU68 leaving does not end the hold');
+      assert.equal(result.ownReplug, 0, 'the keyboard itself leaving and returning does not end the hold');
       assert.equal(result.held, '1', 'the hold is kept for a reload');
       assert.deepEqual(result.hold, { onReload: 0, reloadNote: true, afterFailedRead: 0, heldAfterFailure: '1', afterSuccess: 1, held: null },
         'after a reload nothing is read by itself; a failed explicit read keeps the hold, a successful one ends it');
