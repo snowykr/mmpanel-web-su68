@@ -7,8 +7,9 @@ import { KeymapAssign } from './KeymapAssign';
 import { KeymapMacros, type MacroDraft } from './KeymapMacros';
 import { KeymapCombos } from './KeymapCombos';
 import { KeymapLayout } from './KeymapLayout';
+import { KeymapFn } from './KeymapFn';
 
-type KeymapTab = 'assign' | 'macros' | 'combos' | 'strafe';
+type KeymapTab = 'assign' | 'macros' | 'combos' | 'strafe' | 'fnmap';
 type LayerTab = 0 | 1 | 2 | 'mac';
 const indexT = Math.max(0, matrixIndexOf(1, 5));
 
@@ -39,7 +40,7 @@ export function Keymap(props: WriteProps & { macroDraft: MacroDraft; setMacroDra
     <div className="section-body">
       <div className="section-toolbar">
         <Tabs id={tabs} label="Keymap" value={tab} onChange={setTab}
-          options={[{ id: 'assign', label: 'Assign' }, { id: 'macros', label: 'Macros' }, { id: 'combos', label: 'Combos' }, { id: 'strafe', label: 'Counter-strafe' }]} />
+          options={[{ id: 'assign', label: 'Assign' }, { id: 'macros', label: 'Macros' }, { id: 'combos', label: 'Combos' }, { id: 'strafe', label: 'Counter-strafe' }, { id: 'fnmap', label: 'Fn map' }]} />
         {perLayer && shownLayer !== null && <Tabs id={layerTabsId} label="Layer" size="small" value={shownLayer} onChange={setViewLayer} options={layerTabs} />}
         {perLayer && typeof shownLayer === 'number' && dev && shownLayer !== active && (
           <button className="quiet" type="button" disabled={busy || !dev}
@@ -71,6 +72,7 @@ export function Keymap(props: WriteProps & { macroDraft: MacroDraft; setMacroDra
       </TabPanel>
       {tab === 'combos' && <KeymapCombos {...props} />}
       {tab === 'strafe' && <CounterStrafe {...props} />}
+      {tab === 'fnmap' && <KeymapFn {...props} />}
       </TabPanel>
     </div>
   );

@@ -265,9 +265,9 @@ async function run(page, url, scenario) {
         const keymapSteps = [
           await step('Keymap', 'ArrowRight', 'macros'),
           await step('Keymap', 'ArrowLeft', 'assign'),
-          await step('Keymap', 'ArrowLeft', 'strafe'),
+          await step('Keymap', 'ArrowLeft', 'fnmap'),
           await step('Keymap', 'ArrowRight', 'assign'),
-          await step('Keymap', 'End', 'strafe'),
+          await step('Keymap', 'End', 'fnmap'),
           await step('Keymap', 'Home', 'assign'),
         ];
         await nav('Lighting');
@@ -647,8 +647,8 @@ async function run(page, url, scenario) {
         assert.deepEqual(entry, { label: entry.label, ids: true, roving: true, panel: true }, entry.label);
       }
       assert.deepEqual(result.keymapSteps, [
-        ['ArrowRight', 'macros', '-1,0,-1,-1'], ['ArrowLeft', 'assign', '0,-1,-1,-1'], ['ArrowLeft', 'strafe', '-1,-1,-1,0'],
-        ['ArrowRight', 'assign', '0,-1,-1,-1'], ['End', 'strafe', '-1,-1,-1,0'], ['Home', 'assign', '0,-1,-1,-1'],
+        ['ArrowRight', 'macros', '-1,0,-1,-1,-1'], ['ArrowLeft', 'assign', '0,-1,-1,-1,-1'], ['ArrowLeft', 'fnmap', '-1,-1,-1,-1,0'],
+        ['ArrowRight', 'assign', '0,-1,-1,-1,-1'], ['End', 'fnmap', '-1,-1,-1,-1,0'], ['Home', 'assign', '0,-1,-1,-1,-1'],
       ]);
       assert.equal(result.rawHidden, true);
       assert.deepEqual(result.lightingSteps, [['ArrowLeft', 'press', '-1,-1,-1,0'], ['ArrowRight', 'backlight', '0,-1,-1,-1']],
