@@ -48,6 +48,9 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 //             period: the read runs and the save goes out once afterwards.
 // focusSlow:  a read on open that outlasts the 3 s interval (one report held
 //             4 s): a return to the window during it adds no second read.
+// retry:      the read on open fails (a send rejects); about 3 s later Studio
+//             retries once by itself and reads the keyboard. A read that keeps
+//             failing is retried once and then left.
 // early:      Studio opens, but the keyboard leaves before its first read; it returns
 //             while the tab is hidden (not read);
 //             a return within 3 s of opening reads it (no full read yet, so no interval).
@@ -98,11 +101,13 @@ export async function verifyAutoRead(page, url) {
   assert.deepEqual(focusSave, { reads: 1, saves: 1, count: 'All saved ▾' }, 'a return to the window during the quiet period reads, then the save goes out once');
   const focusSlow = await run(page, url, 'focusSlow');
   assert.deepEqual(focusSlow, { stillReading: true, fullReads: 1 }, 'a full read running when the window returns is that return\'s read');
+  const retry = await run(page, url, 'retry');
+  assert.deepEqual(retry, { retriedAfter: 3, versionReads: 1, failedAgain: 2, writes: 0 }, 'a failed read is retried once by itself, about 3 s later');
   const early = await run(page, url, 'early');
   assert.deepEqual(early, { readsAtOpen: 0, whileHidden: 0, early: true, versionReads: 1 }, 'a return before any full read is not held back by the interval');
   const off = await run(page, url, 'off');
   assert.deepEqual(off, { onboarding: true, pagesRead: 0, versionReads: 0 }, '?autoread=0 shows the connect screen and reads nothing');
-  return { open, replug, disconnect, fps, bank, afterFail, saveThrows, saveUnconfirmed, focus, focusSave, focusSlow, early, off };
+  return { open, replug, disconnect, fps, bank, afterFail, saveThrows, saveUnconfirmed, focus, focusSave, focusSlow, retry, early, off };
 }
 
 async function run(page, url, scenario) {
@@ -116,6 +121,8 @@ async function run(page, url, scenario) {
     }, { rebootDisconnectMs: 30, rebootReconnectMs: 300,
       // focus: a slow Back Light write when the check asks for one (window.su68SlowLight).
       sendDelayMs: logical => logical[0] === 0x08 && logical[1] === 0x11 && window.su68SlowLight ? 1500 : 0, sendRejects(logical) {
+      // retry: the next window.su68RejectReads sends fail (a keyboard held by another program).
+      if (scenario === 'retry' && window.su68RejectReads > 0) { window.su68RejectReads--; window.su68Rejected = (window.su68Rejected ?? 0) + 1; return true; }
       // saveThrows: Save M1 (08 c9) fails to send.
       if (scenario !== 'saveThrows' || logical[0] !== 0x08 || logical[1] !== 0xc9) return false;
       window.su68SaveAttempts = (window.su68SaveAttempts ?? 0) + 1;
@@ -140,6 +147,8 @@ async function run(page, url, scenario) {
         return found;
       };
     }
+    // retry: the read on open fails once.
+    if (scenario === 'retry') window.su68RejectReads = 1;
     if (scenario === 'focusSlow') {
       // A slow keyboard: the third report of the read on open is held 4 s.
       const send = fake.device.sendReport;
@@ -197,6 +206,20 @@ async function run(page, url, scenario) {
         await poll('the slow read on open', () => status('firmware') === '1.5.7' && idle());
         await wait(1000);
         return { stillReading, fullReads: fake.log.requests.join(',').split('2,4,19,').length - 1 };
+      }
+      if (scenario === 'retry') {
+        // The read on open fails; one automatic retry 3 s later reads the keyboard.
+        await poll('the failed read', () => window.su68Rejected === 1 && idle());
+        const failedAt = performance.now();
+        await poll('the retry', () => status('firmware') === '1.5.7' && idle(), 200);
+        const retriedAfter = Math.round((performance.now() - failedAt) / 1000);
+        // A read that keeps failing is retried once, then left (a return or a replug reads again).
+        await wait(3100);
+        window.su68RejectReads = 1000;
+        const before = window.su68Rejected;
+        window.dispatchEvent(new Event('focus'));
+        await wait(9000);
+        return { retriedAfter, versionReads: fake.log.versionReads, failedAgain: window.su68Rejected - before, writes: fake.log.writes.length };
       }
       if (scenario === 'early') {
         // Opened without the keyboard; it arrives while the tab is hidden (not read), and the window
