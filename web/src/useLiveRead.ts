@@ -720,12 +720,21 @@ export function useLiveRead() {
     setProgress({ label, done: 0, total });
     const families = [...new Set(plan.steps.flatMap(step => step.kind === 'write'
       ? [unsavedFamilyOf(step.request)].filter(f => f !== null) : [savedFamilyOf(step.request)]))];
-    const selfSaving = plan.steps.some(step => step.kind === 'write' && step.request.kind.startsWith('combo-')) ? 'combo' as const
-      : plan.steps.some(step => step.kind === 'write' && step.request.kind === 'g24') ? 'g24' as const : undefined;
+    // The flight names a save, or a self-saving write, only once its frame may have been sent: the steps
+    // run in order, so step i may have been sent once the results of the steps before it are in.
+    const flight: InFlightTask = { families, label, owner, macros: plan.macros };
+    const reached = (sent: number) => {
+      for (const step of plan.steps.slice(0, sent + 1)) {
+        if (step.kind === 'save') flight.saving = true;
+        else if (step.request.kind.startsWith('combo-')) flight.selfSaving ??= 'combo';
+        else if (step.request.kind === 'g24') flight.selfSaving ??= 'g24';
+      }
+    };
+    reached(0);
     let outcome: Awaited<ReturnType<typeof runOwnedSu68Steps>> | undefined;
     return task(
       async (hid, signal) => (outcome = await runOwnedSu68Steps(hid, signal, plan.steps, plan.shown, owner, {
-        trace: record, onResult: (_, index) => { if (mounted.current) setProgress({ label, done: index + 1, total }); },
+        trace: record, onResult: (_, index) => { reached(index + 1); if (mounted.current) setProgress({ label, done: index + 1, total }); },
       })),
       value => {
         let note: LiveNote | undefined;
@@ -743,7 +752,7 @@ export function useLiveRead() {
         });
         return error;
       },
-      { families, label, owner, macros: plan.macros, selfSaving, saving: plan.steps.some(step => step.kind === 'save') || undefined },
+      flight,
     );
   }
 
