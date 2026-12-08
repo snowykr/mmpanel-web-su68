@@ -675,10 +675,10 @@ export function afterCalibration(state: LiveState, result: J2w68CalibrationResul
   }
   if (result.disconnected) {
     return { state: rebootedState(state), note: { tone: 'alert', text: `Calibration was not confirmed: ${problems} The next read of the keyboard checks it.`,
-      detail: `Calibration (${keys}) was not confirmed. ${problems} Both frames were sent once and the keyboard left the bus, so its unsaved RAM edits are gone. Nothing was retried; the next read (by itself when the keyboard returns within 10 s of the end frame) checks page 0x18 against this run.${partial}` } };
+      detail: `Calibration (${keys}) was not confirmed. ${problems} Both frames were sent once and the keyboard left the bus, so its unsaved RAM edits are gone. Nothing was retried; the next read (with automatic reads on, by itself when the keyboard returns within 10 s of the end frame) checks page 0x18 against this run.${partial}` } };
   }
   return { state: forget(state, ['dev', 'cal']), note: { tone: 'alert', text: `Calibration was not confirmed: ${problems} ${calibrationInterruptedNote}`,
-    detail: `Calibration (${keys}) was not confirmed. ${problems} The end frame was sent once; the keyboard may still be calibrating. Nothing was retried. If it leaves the bus and returns within 10 s of the end frame, Studio reads it by itself and checks page 0x18 against this run.` } };
+    detail: `Calibration (${keys}) was not confirmed. ${problems} The end frame was sent once; the keyboard may still be calibrating. Nothing was retried. With automatic reads on, if it leaves the bus and returns within 10 s of the end frame, Studio reads it by itself; the next read of it, automatic or Read keyboard, checks page 0x18 against this run.` } };
 }
 
 // ---------------------------------------------------------------------------

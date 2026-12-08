@@ -211,6 +211,8 @@ async function run(page, url, scenario) {
         // The read on open fails; one automatic retry 3 s later reads the keyboard.
         await poll('the failed read', () => window.su68Rejected === 1 && idle());
         const failedAt = performance.now();
+        // Another HID device leaving does not cancel the retry.
+        fake.hid.dispatchEvent(Object.assign(new Event('disconnect'), { device: { vendorId: 0x1234, productId: 1, productName: 'Other', collections: [] } }));
         await poll('the retry', () => status('firmware') === '1.5.7' && idle(), 200);
         const retriedAfter = Math.round((performance.now() - failedAt) / 1000);
         // A read that keeps failing is retried once, then left (a return or a replug reads again).

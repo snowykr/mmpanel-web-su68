@@ -245,9 +245,10 @@ export function useLiveRead() {
     const onDisconnect = (event: Event) => {
       // A read queued for a keyboard that has now left is dropped.
       readPending.current = false;
-      stopRetry();
-      // Only the keyboard the shown images came from (the one calibrated), not another SU68.
-      if (returnWatch.current && hidDisconnected(liveRef.current, event) !== liveRef.current) returnWatch.current.left = true;
+      // (A pending retry stays: its presence check drops it if no keyboard is left to read.)
+      // After an end frame: only the keyboard the shown images came from (the one calibrated), not
+      // another SU68, counts as leaving.
+      if (endTrack.current && hidDisconnected(liveRef.current, event) !== liveRef.current) endTrack.current.left = true;
       pendingFromFocus.current = false;
       setAutoWaiting(false);
       const rebooting = expectingReboot.current;
@@ -273,12 +274,9 @@ export function useLiveRead() {
     // restart or a reboot) is read by itself.
     const onConnect = (event: Event) => {
       const device = (event as Event & { device?: HidDeviceMetadata }).device;
-      // An SU68 arriving after the calibrated keyboard left: the return the watch reads (a new
-      // device object; no property tells which unit it is).
-      if (device && isSu68SettingsDevice(device)) {
-        connectedSinceEnd.current = true;
-        if (returnWatch.current?.left) returnWatch.current.returned = true;
-      }
+      // An SU68 connecting after the calibrated keyboard left: the return the watch reads (a new
+      // device object; no property tells which unit it is). One connecting before it left does not count.
+      if (endTrack.current?.left && device && isSu68SettingsDevice(device)) endTrack.current.returned = true;
       // A hidden tab leaves the keyboard alone (MMPanel may be using it); its return to view reads.
       if (device && isSu68SettingsDevice(device) && document.visibilityState !== 'hidden') requestReadRef.current();
     };
@@ -402,17 +400,18 @@ export function useLiveRead() {
   // read (tried every second until 10 s after the end frame) when it is the only SU68 present; a
   // read that succeeds ends this calibration's hold. A keyboard that never leaves may still be
   // calibrating, and is not read.
-  const returnWatch = useRef<{ token: string; until: number; left: boolean; returned: boolean; timer: ReturnType<typeof setInterval> } | null>(null);
-  function stopReturnWatch() { if (returnWatch.current) clearInterval(returnWatch.current.timer); returnWatch.current = null; }
+  const returnWatch = useRef<{ token: string; until: number; timer: ReturnType<typeof setInterval> } | null>(null);
+  // From the end frame on: whether the calibrated keyboard left the bus, and whether an SU68
+  // connected after that (in this order).
+  const endTrack = useRef<{ left: boolean; returned: boolean } | null>(null);
+  function stopReturnWatch() { if (returnWatch.current) clearInterval(returnWatch.current.timer); returnWatch.current = null; endTrack.current = null; }
   // The 10 s count from the end frame (calibrationEndAt, set just before it is sent).
   const calibrationEndAt = useRef(0);
-  const connectedSinceEnd = useRef(false);
   // The alert of the calibration being watched, settled by a read of the returning keyboard.
   const returnAlert = useRef<LiveNote | null>(null);
-  function watchReturn(token: string, left: boolean) {
-    stopReturnWatch();
-    // `left` from the result: it left during the 3 s wait, and may have connected again since.
-    returnWatch.current = { token, left, returned: left && connectedSinceEnd.current, until: calibrationEndAt.current + calibrationReturnMs, timer: setInterval(() => { void probeReturn(); }, calibrationReturnStepMs) };
+  function watchReturn(token: string) {
+    if (returnWatch.current) clearInterval(returnWatch.current.timer);
+    returnWatch.current = { token, until: calibrationEndAt.current + calibrationReturnMs, timer: setInterval(() => { void probeReturn(); }, calibrationReturnStepMs) };
   }
   async function probeReturn() {
     const watch = returnWatch.current;
@@ -420,7 +419,8 @@ export function useLiveRead() {
     if (performance.now() > watch.until || !mounted.current || userDisconnectedRef.current || !autoReadEnabled()) { stopReturnWatch(); return; }
     // Only after an SU68 connected once the calibrated keyboard left (a polled count alone would
     // read another unit still plugged in), and only while exactly one is present.
-    if (!watch.left || !watch.returned || active.current || presenceCheck.current || document.visibilityState !== 'visible') return;
+    const track = endTrack.current;
+    if (!track?.left || !track.returned || active.current || presenceCheck.current || document.visibilityState !== 'visible') return;
     const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
     const present = (await hid?.getDevices?.().catch(() => []) ?? []).filter(isSu68SettingsDevice).length === 1;
     if (!present || returnWatch.current !== watch || active.current) return;
@@ -757,7 +757,7 @@ export function useLiveRead() {
           // Kept until the next calibration, a page reload, or the check of the next read is shown.
           if (mounted.current) setCalibrationRun(run);
           calibrationEndAt.current = performance.now();
-          connectedSinceEnd.current = false;
+          endTrack.current = { left: false, returned: false };
           calibratingRef.current = false;
           finishingRef.current = true;
           expectingReboot.current = 'Calibration';
@@ -787,10 +787,12 @@ export function useLiveRead() {
         // Only a confirmed restart (both frames sent, the keyboard left the bus, no problem) ends it.
         if (result.outcome === 'sent-restarted' && token !== null) releaseHold(token);
         // The end frame was sent but the restart not confirmed: watch for the keyboard's return.
-        else if (result.ended && token !== null && autoReadEnabled()) {
-          watchReturn(token, result.disconnected);
+        else if (result.ended && token !== null) {
+          // Its alert is settled by the next calibration check, automatic or explicit.
           returnAlert.current = note?.tone === 'alert' ? note : null;
+          if (autoReadEnabled()) watchReturn(token);
         }
+        if (!returnWatch.current) endTrack.current = null;
         if (result.disconnected || result.startFailed) {
           // Studio has no keyboard after the restart, or cannot trust what it showed after a failed
           // start frame: clear the rest as the UI Disconnect does.
