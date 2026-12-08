@@ -361,6 +361,9 @@ export function useLiveRead() {
   function requestRead(fromFocus = false, viaRetry = false) {
     if (autoReadBlocked()) { setAutoWaiting(false); return; }
     if (fromFocus && document.visibilityState !== 'visible') return;
+    // The retry is never queued behind a task: replayed later it would lose its mark and could arm
+    // another retry. A task running now reads or verifies the keyboard itself.
+    if (viaRetry && (active.current || expectingReboot.current !== null)) return;
     setAutoWaiting(true);
     if (active.current || expectingReboot.current !== null) { queueRead(fromFocus); return; }
     // Only a granted SU68 that is present: a read never opens Chrome's chooser by itself.
@@ -381,6 +384,7 @@ export function useLiveRead() {
       presenceCheck.current = false;
       if (!present && recheck.current && mounted.current && !stale()) { recheck.current = false; requestReadRef.current(check.current.focusOnly); return; }
       if (!present || !mounted.current || autoReadBlocked() || stale()) { setAutoWaiting(false); return; }
+      if (active.current && viaRetry && !recheck.current) { setAutoWaiting(false); return; }
       if (active.current) queueRead(check.current.focusOnly); else void readKeyboard(true, undefined, viaRetry);
     })();
   }
