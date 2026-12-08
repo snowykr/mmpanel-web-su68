@@ -198,7 +198,9 @@ async function run(page, url, scenario) {
         if (scenario === 'unplug') fake.unplug(); else await click('Disconnect');
         notes.push(await note(interrupted));
         await new Promise(resolve => setTimeout(resolve, 500));
-        return { scenario, notes, before, confirmation, lost, exportOffered, readButtons, finishBefore, zeroHint, count, quiet, missingHint, storedBefore, runLow, unpressedInRun,
+        // The UI Disconnect shows the connect screen, with the alert on it.
+        const connectScreen = [...document.querySelectorAll('.onboarding [role="alert"]')].filter(el => el.checkVisibility()).map(el => el.textContent);
+        return { scenario, notes, before, confirmation, lost, exportOffered, readButtons, finishBefore, zeroHint, count, quiet, missingHint, storedBefore, runLow, unpressedInRun, connectScreen,
           writes: fake.log.writes.slice(writesBefore), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
       if (scenario === 'endRejected') {
@@ -309,8 +311,7 @@ async function run(page, url, scenario) {
       let checkAfterReread = null;
       if (scenario === 'applied') {
         await click('Disconnect');
-        await note('Not read');
-        await click('Read keyboard');
+        await click('Request HID permission');
         await idle();
         await note('Calibrated');
         checkAfterReread = [...document.querySelectorAll('.inspector [role="status"]')].map(el => el.textContent)
@@ -328,6 +329,8 @@ async function run(page, url, scenario) {
         'a start that failed before its start frame leaves no hold of its own, and keeps another tab\'s');
       return result;
     }
+    if (scenario === 'disconnect') assert.deepEqual(result.connectScreen, [interrupted], 'the connect screen shows the interrupted-calibration alert');
+    if (scenario === 'unplug') assert.deepEqual(result.connectScreen, [], 'a cable unplug keeps Studio');
     if (scenario === 'autoInherited') {
       assert.deepEqual(result.writes, [START, END], 'each frame once');
       assert.equal(result.versionReads, 2, 'the returning keyboard is not read while an inherited hold remains');

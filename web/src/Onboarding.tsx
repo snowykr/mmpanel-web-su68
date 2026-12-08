@@ -3,7 +3,9 @@ import { requestSu68Preview, type HidChooser } from './hidIdentity';
 
 export type StudioMode = 'test' | 'hid-selected';
 
-export function Onboarding({ onEnter }: { onEnter: (mode: StudioMode) => void }) {
+// `alerts`: what Studio still has to say after the UI Disconnect (an interrupted calibration, an
+// operation whose outcome is unknown); they stay in Studio's alert list after Connect too.
+export function Onboarding({ onEnter, alerts = [] }: { onEnter: (mode: StudioMode) => void; alerts?: readonly string[] }) {
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState('');
   const hid = window.isSecureContext ? (navigator as Navigator & { hid?: HidChooser }).hid : undefined;
@@ -37,6 +39,7 @@ export function Onboarding({ onEnter }: { onEnter: (mode: StudioMode) => void })
         <button className="primary" type="button" disabled={!hid || pending} onClick={selectDevice}>{pending ? 'Waiting for Chrome…' : 'Request HID permission'}</button>
         <button className="quiet" type="button" disabled={pending} onClick={() => onEnter('test')}>Continue in test mode</button>
       </div>
+      {alerts.map(text => <p className="status alert-text" role="alert" key={text}>{text}</p>)}
       <p className="status" role="status">{hid ? message : 'Use Chrome on HTTPS or localhost for WebHID.'}</p>
     </section>
   </main>;

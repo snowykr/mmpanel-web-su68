@@ -24,7 +24,7 @@ function App() {
   useEffect(() => { void grantedSu68().then(found => setMode(current => current === 'checking' ? (found ? 'hid-selected' : null) : current)); }, []);
   if (mode === 'checking') return null;
   if (!mode) return <Onboarding onEnter={setMode} />;
-  return mode === 'test' ? <DraftStudio /> : <DeviceStudio />;
+  return mode === 'test' ? <DraftStudio /> : <DeviceStudio onTestMode={() => setMode('test')} />;
 }
 
 const root = document.getElementById('root');

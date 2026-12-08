@@ -34,6 +34,9 @@ code, .count { font: .76rem ui-monospace, monospace; color: var(--accent); }
 .hint, .muted { color: var(--muted); font-size: .78rem; line-height: 1.45; }
 .status { font-size: .8rem; color: var(--accent); }
 .status:empty { display: none; }
+.status.alert-text { color: var(--danger); }
+.studio-root { display: contents; }
+.studio-root[hidden] { display: none; }
 kbd { display: inline-block; padding: .1rem .35rem; background: var(--raised); border: 1px solid var(--line); border-radius: .3rem; color: #edf0f7; }
 
 /* Buttons */

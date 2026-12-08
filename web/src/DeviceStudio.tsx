@@ -20,13 +20,14 @@ import { LiveProfiles } from './sections/Profiles';
 import { Backup, type ImportedBackup } from './sections/Backup';
 import { Debug } from './sections/Debug';
 import { ReadButtonsContext, TabPanel, Tabs, useFocusAcrossBusy } from './ui';
+import { Onboarding } from './Onboarding';
 
 // Device mode: the live keyboard. useLiveRead() lives here, above the section
 // switch, so a section change never aborts a running task. Each section keeps
 // its own drafts, picks and confirmations, which reset when it is left; only
 // the selected key-travel key, the macro steps and an imported backup file are
 // kept here (none of them gates a write without a fresh check).
-export function DeviceStudio() {
+export function DeviceStudio({ onTestMode }: { onTestMode: () => void }) {
   const live = useLiveRead();
   const [debug, setDebug] = useDebugMode();
   const [section, setSection] = useState<SectionId>('travel');
@@ -94,7 +95,14 @@ export function DeviceStudio() {
   // runs (no granted keyboard on open, a read that ended, a calibration or reboot that was not
   // confirmed): there is always a way to read.
   const incomplete = !busy && !live.autoWaiting && missingBackupImages(live.scene?.images).length > 0;
-  return (
+  // After the UI Disconnect: the connect screen, until the user connects again (the chooser) or
+  // switches to test mode. Studio stays mounted, hidden, under it: the unsaved list, the saves
+  // auto-save already attempted, the alerts and the last calibration run are kept for the
+  // keyboard's return.
+  return (<>
+    {live.userDisconnected && <Onboarding onEnter={mode => { if (mode === 'test') onTestMode(); else live.onConnect(); }}
+      alerts={alerts.map(entry => entry.text)} />}
+    <div className="studio-root" hidden={live.userDisconnected}>
     <ReadButtonsContext.Provider value={readButtons}>
     <Shell title={title} section={shownSection} onSection={setSection}
       sections={['travel', 'keymap', 'lighting', 'device', 'profiles', 'calibration', ...(debug ? ['debug' as const] : [])]}
@@ -105,11 +113,9 @@ export function DeviceStudio() {
         <StatusItem label="Layer" value={layerName(layerByte(live.scene))} tone={refused ? 'busy' : undefined} />
       </>}
       actions={<>
-        {(readButtons || (incomplete && !live.userDisconnected))
+        {(readButtons || incomplete)
           && <button className="primary" type="button" disabled={busy} onClick={live.onReadAll}>Read keyboard</button>}
-        {live.userDisconnected
-          ? <button className="quiet" type="button" disabled={busy} onClick={live.onConnect}>Connect</button>
-          : <button className="quiet" type="button" onClick={live.onDisconnect}>Disconnect</button>}
+        <button className="quiet" type="button" onClick={live.onDisconnect}>Disconnect</button>
         <button className="quiet debug-toggle" type="button" aria-pressed={debug} title="Show raw protocol data and raw-value controls"
           onClick={() => setDebug(value => !value)}>Debug {debug ? 'on' : 'off'}</button>
       </>}
@@ -158,5 +164,6 @@ export function DeviceStudio() {
         onReadPage={live.onReadPage} onReadLayer1Macro={live.onReadLayer1Macro} onReadScene={live.onReadScene} />}
     </Shell>
     </ReadButtonsContext.Provider>
-  );
+    </div>
+  </>);
 }
