@@ -276,6 +276,8 @@ export type InFlightTask = {
   // A run (profile apply, restore) may write several macro records.
   macros?: readonly { layer: number; row: number; col: number }[];
   selfSaving?: J2w68ImageKey;
+  // A save action (or a run with one): its frame may have landed, so the table may already be saved.
+  saving?: true;
   // Calibration and the reboot actions: the keyboard restarts, and its return is read by itself
   // (a WebHID connect), so an image they drop does not call for a read right away.
   noReread?: true;
@@ -651,7 +653,7 @@ export const calibrationEndUnknownNote = 'Calibration: the end frame was sent, t
 // unknown. The unsaved list carries the same mark; this alert also shows on the connect screen.
 // An operation cut off by the UI Disconnect, or (`unplugged`) by the keyboard leaving the bus.
 export function disconnectedFlightNote(flight: InFlightTask, unplugged = false): LiveNote {
-  const saves = flight.selfSaving ? ' It saves itself, so it may already be saved.' : '';
+  const saves = flight.selfSaving ? ' It saves itself, so it may already be saved.' : flight.saving ? ' It may already be saved.' : '';
   return unplugged
     ? { tone: 'alert', text: `${flight.label}: outcome unknown (the keyboard disconnected while it was in progress).${saves} Unsaved RAM edits on it are gone, except device settings and lighting saved by a Fn release; the next read shows what it holds.` }
     : { tone: 'alert', text: `${flight.label}: outcome unknown (Disconnect was pressed while it was in progress).${saves} Read this keyboard again before using another one.` };

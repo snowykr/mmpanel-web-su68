@@ -743,7 +743,7 @@ export function useLiveRead() {
         });
         return error;
       },
-      { families, label, owner, macros: plan.macros, selfSaving },
+      { families, label, owner, macros: plan.macros, selfSaving, saving: plan.steps.some(step => step.kind === 'save') || undefined },
     );
   }
 
@@ -995,7 +995,7 @@ export function useLiveRead() {
         setLive(state => { const next = afterFailure(state, failure, label, reads); error = next.error; return next.state; });
         return error;
       },
-      { families: [savedFamilyOf(request)], label, owner },
+      { families: [savedFamilyOf(request)], label, owner, saving: true },
     );
   }
 

@@ -221,4 +221,7 @@ test('the keyboard leaving the bus during an operation: an alert that its outcom
   assert.equal(write.text, 'Back Light: outcome unknown (the keyboard disconnected while it was in progress). Unsaved RAM edits on it are gone, except device settings and lighting saved by a Fn release; the next read shows what it holds.');
   const combo = disconnectedFlightNote({ families: [], label: 'Combo slot 1', owner, selfSaving: 'combo' }, true);
   assert.equal(combo.text, 'Combo slot 1: outcome unknown (the keyboard disconnected while it was in progress). It saves itself, so it may already be saved. Unsaved RAM edits on it are gone, except device settings and lighting saved by a Fn release; the next read shows what it holds.');
+  const save = disconnectedFlightNote({ families: ['m1'], label: 'Save M1', owner, saving: true }, true);
+  assert.equal(save.text, 'Save M1: outcome unknown (the keyboard disconnected while it was in progress). It may already be saved. Unsaved RAM edits on it are gone, except device settings and lighting saved by a Fn release; the next read shows what it holds.');
+  assert.match(disconnectedFlightNote({ families: ['m1'], label: 'Save M1', owner, saving: true }).text, /\(Disconnect was pressed while it was in progress\)\. It may already be saved\. Read this keyboard/);
 });
