@@ -213,3 +213,12 @@ test('the UI Disconnect during an operation: an alert that its outcome is unknow
   assert.equal(combo.tone, 'alert');
   assert.equal(combo.text, 'Combo slot 1: outcome unknown (Disconnect was pressed while it was in progress). It saves itself, so it may already be saved. Read this keyboard again before using another one.');
 });
+
+test('the keyboard leaving the bus during an operation: an alert that its outcome is unknown, naming a self-saving one', () => {
+  const owner = {};
+  const write = disconnectedFlightNote({ families: ['dev'], label: 'Back Light', owner }, true);
+  assert.equal(write.tone, 'alert');
+  assert.equal(write.text, 'Back Light: outcome unknown (the keyboard disconnected while it was in progress). Unsaved RAM edits on it are gone, except device settings and lighting saved by a Fn release; the next read shows what it holds.');
+  const combo = disconnectedFlightNote({ families: [], label: 'Combo slot 1', owner, selfSaving: 'combo' }, true);
+  assert.equal(combo.text, 'Combo slot 1: outcome unknown (the keyboard disconnected while it was in progress). It saves itself, so it may already be saved. Unsaved RAM edits on it are gone, except device settings and lighting saved by a Fn release; the next read shows what it holds.');
+});

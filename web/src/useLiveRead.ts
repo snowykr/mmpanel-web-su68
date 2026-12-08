@@ -292,14 +292,20 @@ export function useLiveRead() {
         return;
       }
       const before = liveRef.current;
+      // An operation on it still running (its outcome is lost with the session below).
+      const flight = active.current ? inFlight.current : null;
       setLive(state => hidDisconnected(state, event));
       if (liveRef.current !== before) {
         // The keyboard is gone: so is its firmware version in the top bar.
         setFirmware(null);
-        // Calibration started and not ended: the keyboard may still be calibrating. Otherwise an alert
-        // only when unsaved edits were lost; with nothing lost, a status line that the next read clears.
+        // Calibration started and not ended: the keyboard may still be calibrating. An operation cut
+        // off: its outcome is unknown (a self-saving one may already be saved), an alert that the next
+        // full read settles. Otherwise an alert only when unsaved edits were lost; with nothing lost, a
+        // status line that the next read clears.
+        const cutOff = !calibratingRef.current && flight && flight.label !== 'Calibration' ? disconnectedFlightNote(flight, true) : null;
+        if (cutOff) flightAlert.current = { note: cutOff, owner: null };
         setWriteNote(calibratingRef.current ? { tone: 'alert', text: calibrationInterruptedNote }
-          : before.unsaved.length > 0 ? { tone: 'alert', text: disconnectedNote } : { tone: 'status', text: disconnectedQuietNote });
+          : cutOff ?? (before.unsaved.length > 0 ? { tone: 'alert', text: disconnectedNote } : { tone: 'status', text: disconnectedQuietNote }));
       }
     };
     // A granted SU68 that appears (a replug, or the return after a calibration
@@ -476,7 +482,8 @@ export function useLiveRead() {
   const finishingAlert = useRef<LiveNote | null>(null);
   // The alert of the UI Disconnect during another operation, with the keyboard it ran on: the next
   // full read of that keyboard settles it (the unsaved list keeps its "outcome unknown" entry).
-  const flightAlert = useRef<{ note: LiveNote; owner: object } | null>(null);
+  // `owner` null: the keyboard left the bus during it, and any next full read shows what it holds.
+  const flightAlert = useRef<{ note: LiveNote; owner: object | null } | null>(null);
   // An alert settled without a new note: the UI removes it from its list.
   const [settled, setSettled] = useState<LiveNote | null>(null);
   // After a confirmed calibration restart: its return is read on the connect event. Until then (at
@@ -656,7 +663,7 @@ export function useLiveRead() {
           fullReadRef.current !== null && state.scene !== null && isSameLiveDevice(fullReadRef.current.scene, state.scene), automatic));
         if (liveRef.current.snapshot) setBank(liveRef.current.snapshot.bank);
         clearDisconnectedNote();
-        if (flightAlert.current && isSameLiveDevice(flightAlert.current.owner, liveRef.current.scene)) {
+        if (flightAlert.current && (flightAlert.current.owner === null || isSameLiveDevice(flightAlert.current.owner, liveRef.current.scene))) {
           setSettled(flightAlert.current.note);
           flightAlert.current = null;
         }

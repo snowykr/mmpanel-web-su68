@@ -21,6 +21,9 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 //             reads; Continue in test mode from there reads nothing.
 // disconnectWrite: the UI Disconnect while a write is being sent: the connect screen shows that its
 //             outcome is unknown.
+// unplugWrite: the keyboard unplugged while a write is being sent, with nothing unsaved: the
+//             connect screen shows that its outcome is unknown, and the read of the
+//             returning keyboard settles it.
 // fps:        FPS Enhance off (the keyboard disconnects after 30 ms and returns
 //             300 ms later, while the reboot is still being verified): the read
 //             it asks for follows the reboot, one full read of the keyboard, and
@@ -89,6 +92,12 @@ export async function verifyAutoRead(page, url) {
   assert.equal(disconnectWrite.alerts.length, 1, `one alert on the connect screen (${disconnectWrite.alerts})`);
   assert.match(disconnectWrite.alerts[0], /: outcome unknown \(Disconnect was pressed while it was in progress\)\. Read this keyboard again before using another one\./);
   assert.deepEqual(disconnectWrite.after, [], 'the read of that keyboard after Connect settles the alert');
+  const unplugWrite = await run(page, url, 'unplugWrite');
+  assert.equal(unplugWrite.writes, 1, 'one frame, never resent');
+  assert.equal(unplugWrite.alerts.length, 1, `one alert on the connect screen (${unplugWrite.alerts})`);
+  assert.match(unplugWrite.alerts[0], /^Back Light off: outcome unknown \(the keyboard disconnected while it was in progress\)\. Unsaved RAM edits/);
+  assert.equal(unplugWrite.reads, 1, 'the returning keyboard is read once by itself');
+  assert.deepEqual(unplugWrite.after, [], 'that read settles the alert');
   const fps = await run(page, url, 'fps');
   assert.equal(fps.writes.length, 1, 'only the FPS Enhance frame');
   assert.match(fps.writes[0], /^0802/);
@@ -129,7 +138,7 @@ export async function verifyAutoRead(page, url) {
   assert.deepEqual(early, { readsAtOpen: 0, whileHidden: 0, early: true, versionReads: 1 }, 'a return before any full read is not held back by the interval');
   const off = await run(page, url, 'off');
   assert.deepEqual(off, { onboarding: true, pagesRead: 0, versionReads: 0 }, '?autoread=0 shows the connect screen and reads nothing');
-  return { open, replug, disconnect, disconnectWrite, fps, bank, afterFail, saveThrows, saveUnconfirmed, focus, focusSave, focusSlow, early, off };
+  return { open, replug, disconnect, disconnectWrite, unplugWrite, fps, bank, afterFail, saveThrows, saveUnconfirmed, focus, focusSave, focusSlow, early, off };
 }
 
 // The retry scenarios, in their own check (each check has its own time limit).
@@ -718,6 +727,29 @@ async function run(page, url, scenario) {
         for (let i = 0; i < 20 && document.querySelector('.onboarding'); i++) await wait(50);
         return { unplugged, stale, race, versionReads, writes: [...fake.log.writes], firmware: status('firmware'), hidden: [whileHidden, fake.log.versionReads - versionReads],
           back: [document.querySelector('.onboarding') === null, document.querySelectorAll('[role="status"]').length === 0 || ![...document.querySelectorAll('[role="status"]')].some(el => el.textContent.includes('The keyboard disconnected'))] };
+      }
+      if (scenario === 'unplugWrite') {
+        // The keyboard leaves the bus while a write is being sent (nothing unsaved before it).
+        (await poll('Lighting', () => [...document.querySelectorAll('nav[aria-label="Sections"] button')].find(el => el.textContent.trim().endsWith('Lighting')))).click();
+        window.su68SlowLight = true;
+        (await poll('Back Light', () => document.querySelector('[role="switch"][aria-label="Back Light"]:not([disabled])'))).click();
+        await poll('the slow write', () => fake.log.writes.length === 1);
+        fake.unplug();
+        await poll('the connect screen', () => button('Request HID permission'));
+        await wait(300);
+        window.su68SlowLight = false;
+        const alerts = [...document.querySelectorAll('.onboarding [role="alert"]')].filter(el => el.checkVisibility()).map(el => el.textContent);
+        // The returning keyboard is read by itself; that read settles the alert.
+        const reads = fake.log.versionReads;
+        fake.replug();
+        await poll('the read of the returning keyboard', () => fake.log.versionReads === reads + 1 && status('firmware') === '1.5.7' && idle());
+        let after = [];
+        for (let i = 0; i < 20; i++) {
+          after = [...document.querySelectorAll('[role="alert"]')].map(el => el.textContent).filter(text => text.includes('outcome unknown (the keyboard disconnected'));
+          if (after.length === 0) break;
+          await wait(50);
+        }
+        return { alerts, after, reads: fake.log.versionReads - reads, writes: fake.log.writes.length };
       }
       if (scenario === 'disconnectWrite') {
         // The UI Disconnect while a write is being sent: the connect screen says its outcome is unknown.

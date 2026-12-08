@@ -649,9 +649,12 @@ export const calibrationEndUnknownNote = 'Calibration: the end frame was sent, t
 
 // The UI Disconnect during an operation (a write, a save, a run, a reboot action): its outcome is
 // unknown. The unsaved list carries the same mark; this alert also shows on the connect screen.
-export function disconnectedFlightNote(flight: InFlightTask): LiveNote {
-  return { tone: 'alert', text: `${flight.label}: outcome unknown (Disconnect was pressed while it was in progress).`
-    + `${flight.selfSaving ? ' It saves itself, so it may already be saved.' : ''} Read this keyboard again before using another one.` };
+// An operation cut off by the UI Disconnect, or (`unplugged`) by the keyboard leaving the bus.
+export function disconnectedFlightNote(flight: InFlightTask, unplugged = false): LiveNote {
+  const saves = flight.selfSaving ? ' It saves itself, so it may already be saved.' : '';
+  return unplugged
+    ? { tone: 'alert', text: `${flight.label}: outcome unknown (the keyboard disconnected while it was in progress).${saves} Unsaved RAM edits on it are gone, except device settings and lighting saved by a Fn release; the next read shows what it holds.` }
+    : { tone: 'alert', text: `${flight.label}: outcome unknown (Disconnect was pressed while it was in progress).${saves} Read this keyboard again before using another one.` };
 }
 
 export function calibrationConfirmation(state: LiveState) {
