@@ -58,6 +58,8 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 //             succeeds: no read follows it.
 // retryQueued: a slow write runs when a retry is due: the retry runs when the write
 //             ends, still marked as the retry, so its failure arms no other.
+// retryBlur:  the same, with the window left (blur, the tab still visible) after the
+//             retry was deferred: the retry is dropped, nothing is read.
 // retryPresenceHidden: the tab is hidden while the retry's presence check is
 //             pending: no read starts.
 // early:      Studio opens, but the keyboard leaves before its first read; it returns
@@ -118,13 +120,15 @@ export async function verifyAutoRead(page, url) {
   assert.deepEqual(retryOverlap, { versionReads: 1, rejected: 1, writes: 0 }, 'a retry due during a running full read adds no read after it');
   const retryQueued = await run(page, url, 'retryQueued');
   assert.deepEqual(retryQueued, { writeSpannedRetry: true, failedFullReads: 2, writes: 1 }, 'a retry due during a write runs after it, still marked as the retry (its failure arms no other)');
+  const retryBlur = await run(page, url, 'retryBlur');
+  assert.deepEqual(retryBlur, { writeSpannedRetry: true, failedFullReads: 1, writes: 1 }, 'leaving the window drops a deferred retry');
   const retryPresenceHidden = await run(page, url, 'retryPresenceHidden');
   assert.deepEqual(retryPresenceHidden, { versionReads: 0, rejected: 1, writes: 0 }, 'hidden during the retry\'s presence check: no read starts');
   const early = await run(page, url, 'early');
   assert.deepEqual(early, { readsAtOpen: 0, whileHidden: 0, early: true, versionReads: 1 }, 'a return before any full read is not held back by the interval');
   const off = await run(page, url, 'off');
   assert.deepEqual(off, { onboarding: true, pagesRead: 0, versionReads: 0 }, '?autoread=0 shows the connect screen and reads nothing');
-  return { open, replug, disconnect, fps, bank, afterFail, saveThrows, saveUnconfirmed, focus, focusSave, focusSlow, retry, retryHidden, retryOverlap, retryQueued, retryPresenceHidden, early, off };
+  return { open, replug, disconnect, fps, bank, afterFail, saveThrows, saveUnconfirmed, focus, focusSave, focusSlow, retry, retryHidden, retryOverlap, retryQueued, retryBlur, retryPresenceHidden, early, off };
 }
 
 async function run(page, url, scenario) {
@@ -141,7 +145,7 @@ async function run(page, url, scenario) {
       // retry: the next window.su68RejectReads sends fail (a keyboard held by another program).
       // retryQueued: full reads fail at their layer-1 page request (page 0x02), which a Back Light
       // write never reads.
-      if (scenario === 'retryQueued' && window.su68RejectLayer1 && logical[0] === 0x08 && logical[1] === 0x00 && logical[2] === 0x02) {
+      if ((scenario === 'retryQueued' || scenario === 'retryBlur') && window.su68RejectLayer1 && logical[0] === 0x08 && logical[1] === 0x00 && logical[2] === 0x02) {
         window.su68Layer1Rejected = (window.su68Layer1Rejected ?? 0) + 1;
         return true;
       }
@@ -272,7 +276,7 @@ async function run(page, url, scenario) {
         await wait(4000);
         return { versionReads: fake.log.versionReads, rejected: window.su68Rejected, writes: fake.log.writes.length };
       }
-      if (scenario === 'retryQueued') {
+      if (scenario === 'retryQueued' || scenario === 'retryBlur') {
         // The read on open fails and its retry reads the keyboard. Later full reads fail; a slow Back
         // Light write is running when the retry is due: the retry is deferred, runs when the write
         // ends, still marked as the retry, so its failure arms no other.
@@ -289,6 +293,8 @@ async function run(page, url, scenario) {
         (await poll('Back Light', () => document.querySelector('[role="switch"][aria-label="Back Light"]:not([disabled])'))).click();
         await poll('the slow write', () => fake.log.writes.length === 1);
         const startedAt = performance.now() - failedAt;
+        // retryBlur: on to another window (the tab still visible) after the retry was deferred.
+        if (scenario === 'retryBlur') { await wait(3200 - startedAt); window.dispatchEvent(new Event('blur')); }
         await poll('the end of the slow write', () => idle() && document.querySelector('[role="switch"][aria-label="Back Light"]:not([disabled])'), 400);
         const endedAt = performance.now() - failedAt;
         window.su68SlowLight = false;

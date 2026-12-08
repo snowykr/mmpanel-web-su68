@@ -407,6 +407,7 @@ export function useLiveRead() {
   // it is deferred and runs, still marked as the retry, when that task ends.
   const retry = useRef<{ timer: ReturnType<typeof setTimeout> | null; deferred: boolean }>({ timer: null, deferred: false });
   function stopRetry() { if (retry.current.timer !== null) clearTimeout(retry.current.timer); retry.current.timer = null; retry.current.deferred = false; }
+  const stopRetryRef = useRef(stopRetry);
   function armRetry() {
     stopRetry();
     retry.current.timer = setTimeout(() => {
@@ -476,10 +477,12 @@ export function useLiveRead() {
       if (fullReadActive.current || performance.now() - lastFullRead.current < focusReadMinMs) return;
       requestReadRef.current(true);
     };
-    // Leaving the window drops a return's read that is waiting, queued behind a task or in its presence check.
+    // Leaving the window drops a return's read that is waiting, queued behind a task or in its presence
+    // check, and the retry of a failed read, waiting or deferred behind a task (the return reads again).
     const leave = () => {
       if (timer !== null) { clearTimeout(timer); timer = null; }
       leftCount.current += 1;
+      stopRetryRef.current();
       if (readPending.current && pendingFromFocus.current) { readPending.current = false; pendingFromFocus.current = false; }
     };
     const cancel = leave;
