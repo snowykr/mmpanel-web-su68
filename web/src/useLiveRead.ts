@@ -385,7 +385,7 @@ export function useLiveRead() {
       if (!present && recheck.current && mounted.current && !stale()) { recheck.current = false; requestReadRef.current(check.current.focusOnly); return; }
       if (!present || !mounted.current || autoReadBlocked() || stale()) { setAutoWaiting(false); return; }
       if (active.current && viaRetry && !recheck.current) { setAutoWaiting(false); return; }
-      if (active.current) queueRead(check.current.focusOnly); else void readKeyboard(true, undefined, viaRetry);
+      if (active.current) queueRead(check.current.focusOnly); else void readKeyboard(true, undefined, viaRetry && !recheck.current);
     })();
   }
   const requestReadRef = useRef(requestRead);
@@ -395,8 +395,8 @@ export function useLiveRead() {
   // failed read that was not itself the retry. It is a request like a return to the window
   // (requestRead with fromFocus), so the calibration hold, the UI Disconnect, a hidden tab and a
   // leave during its presence check still drop it. Nothing is spent when it does not run: hidden at
-  // its time (the return to view reads, and that read's failure arms a new one), or a full read
-  // already running (that read decides).
+  // its time (the return to view reads, and that read's failure arms a new one), or any task running
+  // (a full read decides; a write or save reads or verifies the keyboard itself). It is never queued.
   const retry = useRef<{ timer: ReturnType<typeof setTimeout> | null }>({ timer: null });
   function stopRetry() { if (retry.current.timer !== null) clearTimeout(retry.current.timer); retry.current.timer = null; }
   function armRetry() {

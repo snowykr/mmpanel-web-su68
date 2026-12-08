@@ -284,11 +284,12 @@ async function run(page, url, scenario) {
         const reads = fullReads();
         (await poll('Back Light', () => document.querySelector('[role="switch"][aria-label="Back Light"]:not([disabled])'))).click();
         await poll('the slow write', () => fake.log.writes.length === 1);
+        const startedAt = performance.now() - failedAt;
         await poll('the end of the slow write', () => idle() && document.querySelector('[role="switch"][aria-label="Back Light"]:not([disabled])'), 400);
         const endedAt = performance.now() - failedAt;
         window.su68SlowLight = false;
         await wait(4500);
-        return { writeSpannedRetry: endedAt > 3200, readsAfter: fullReads() - reads, rejected: window.su68Rejected };
+        return { writeSpannedRetry: startedAt < 2700 && endedAt > 3200, readsAfter: fullReads() - reads, rejected: window.su68Rejected };
       }
       if (scenario === 'retryPresenceHidden') {
         // The tab is hidden while the retry's presence check is pending: no read starts.
