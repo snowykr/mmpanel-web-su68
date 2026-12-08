@@ -80,7 +80,11 @@ export function DeviceStudio({ onTestMode }: { onTestMode: () => void }) {
   const connected = live.scene !== null || live.snapshot !== null;
   const errorText = live.error || (live.status === 'error' ? 'The device operation failed.' : '');
   const writeNote = live.writeNote as (LiveNote & { detail?: string }) | null;
-  useEffect(() => { if (writeNote?.tone === 'alert') pushAlert(writeNote, writeNote.text, writeNote.detail); }, [writeNote, pushAlert]);
+  useEffect(() => {
+    if (writeNote?.tone === 'alert') pushAlert(writeNote, writeNote.text, writeNote.detail);
+    const settled = writeNote?.resolves;
+    if (settled) setAlerts(list => list.filter(entry => entry.key !== settled));
+  }, [writeNote, pushAlert]);
   // The current error is shown while it is set; a dismissed one returns when a later task fails again.
   const [dismissedError, setDismissedError] = useState('');
   useEffect(() => { if (!errorText) setDismissedError(''); }, [errorText]);
@@ -113,7 +117,7 @@ export function DeviceStudio({ onTestMode }: { onTestMode: () => void }) {
         <StatusItem label="Layer" value={layerName(layerByte(live.scene))} tone={refused ? 'busy' : undefined} />
       </>}
       actions={<>
-        {(readButtons || incomplete)
+        {(readButtons || incomplete || (live.held && !live.calibration))
           && <button className="primary" type="button" disabled={busy} onClick={live.onReadAll}>Read keyboard</button>}
         <button className="quiet" type="button" onClick={live.onDisconnect}>Disconnect</button>
         <button className="quiet debug-toggle" type="button" aria-pressed={debug} title="Show raw protocol data and raw-value controls"

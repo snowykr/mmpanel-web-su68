@@ -45,7 +45,8 @@ const unsavedFamilyLabels: Record<UnsavedFamily, string> = {
 };
 
 // `text` is the one-line outcome; `detail` the full account (protocol detail, what was not done).
-export type LiveNote = { text: string; tone: 'status' | 'alert'; detail?: string };
+// `resolves`: an earlier alert note this one settles (removed from the alert list when shown).
+export type LiveNote = { text: string; tone: 'status' | 'alert'; detail?: string; resolves?: LiveNote };
 
 export type LiveState = {
   snapshot: LiveSnapshot | null;
@@ -673,11 +674,11 @@ export function afterCalibration(state: LiveState, result: J2w68CalibrationResul
       detail: `Calibration was not confirmed. Sending the start frame (08 30 01) failed, so it may or may not have reached the keyboard. Nothing was retried and the end frame was not sent. Studio cleared the keyboard state it showed: read the keyboard first; if it is calibrating, Calibrate again and Finish.` } };
   }
   if (result.disconnected) {
-    return { state: rebootedState(state), note: { tone: 'alert', text: `Calibration was not confirmed: ${problems} Read the keyboard again.`,
-      detail: `Calibration (${keys}) was not confirmed. ${problems} Both frames were sent once and the keyboard left the bus, so its unsaved RAM edits are gone. Nothing was retried; Read keyboard checks page 0x18 against this run.${partial}` } };
+    return { state: rebootedState(state), note: { tone: 'alert', text: `Calibration was not confirmed: ${problems} The next read of the keyboard checks it.`,
+      detail: `Calibration (${keys}) was not confirmed. ${problems} Both frames were sent once and the keyboard left the bus, so its unsaved RAM edits are gone. Nothing was retried; the next read (with automatic reads on, by itself when the keyboard returns within 10 s of the end frame) checks page 0x18 against this run.${partial}` } };
   }
   return { state: forget(state, ['dev', 'cal']), note: { tone: 'alert', text: `Calibration was not confirmed: ${problems} ${calibrationInterruptedNote}`,
-    detail: `Calibration (${keys}) was not confirmed. ${problems} The end frame was sent once; the keyboard may still be calibrating. Nothing was retried.` } };
+    detail: `Calibration (${keys}) was not confirmed. ${problems} The end frame was sent once; the keyboard may still be calibrating. Nothing was retried. With automatic reads on, if it leaves the bus and returns within 10 s of the end frame, Studio reads it by itself; the next read of it, automatic or Read keyboard, checks page 0x18 against this run.` } };
 }
 
 // ---------------------------------------------------------------------------
