@@ -19,6 +19,8 @@ import type { J2w68MacroStep, J2w68RebootDevField } from '../../protocol/j2w68_f
 import type { J2w68Bank } from '../../protocol/read_j2w68.ts';
 
 export const disconnectedNote = 'The keyboard disconnected. Unsaved RAM edits on it are gone, except device settings and lighting saved by a Fn release.';
+// The same with nothing unsaved: a status line, cleared once the keyboard has been read again.
+export const disconnectedQuietNote = 'The keyboard disconnected. Studio reads it again when it returns.';
 export const ramOnlyNote = 'Applied (RAM only): lost on reconnect or power cycle until it is saved to the keyboard.';
 // Every Fn release on the keyboard makes the firmware run the 08 f2 save itself
 // (unsolicited SAVE_END, claude-fn-save-* 2026-11-23); banks and layers are not saved.

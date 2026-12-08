@@ -58,6 +58,8 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 //             view, the failing read arms a new retry, which reads the keyboard.
 // retryOverlap: a full read (from a connect) runs when the retry is due and
 //             succeeds: no read follows it.
+// retryCoalesced: as retryQueued, but a connect event also queues a read behind the write after the
+//             retry was deferred: that one read stands for the retry and keeps its mark.
 // retryQueued: a slow write runs when a retry is due: the retry runs when the write
 //             ends, still marked as the retry, so its failure arms no other.
 // retryBlur:  the same, with the window left (blur, the tab still visible) after the
@@ -77,8 +79,8 @@ export async function verifyAutoRead(page, url) {
   assert.deepEqual(open, { onboarding: false, firmware: '1.5.7', bank: 'M1', versionReads: 1, writes: [], readButtons: [false, 0], flashed: false },
     'a granted keyboard opens Studio and is read once, with no settings frame');
   const replug = await run(page, url, 'replug');
-  assert.deepEqual(replug, { stale: [0, 1, true], race: [0, 0, true], versionReads: 2, writes: [], firmware: '1.5.7', hidden: [0, 1] },
-    'a stale connect event reads nothing; the returning keyboard is read once by itself');
+  assert.deepEqual(replug, { unplugged: [0, true, true], stale: [0, 1, true], race: [0, 0, true], versionReads: 2, writes: [], firmware: '1.5.7', hidden: [0, 1], back: [true, true] },
+    'an unplug with nothing unsaved shows the connect screen and a status line, no alert; a stale connect event reads nothing; the returning keyboard is read once by itself, which leaves the connect screen and clears the line');
   const disconnect = await run(page, url, 'disconnect');
   assert.deepEqual(disconnect, { screen: [true, true], afterDisconnect: [1, true], afterConnect: [2, '1.5.7', true], testMode: [2, true], writes: [] },
     'the UI Disconnect returns to the connect screen; nothing is read until the user connects again');
@@ -86,6 +88,7 @@ export async function verifyAutoRead(page, url) {
   assert.equal(disconnectWrite.writes, 1, 'one frame, never resent');
   assert.equal(disconnectWrite.alerts.length, 1, `one alert on the connect screen (${disconnectWrite.alerts})`);
   assert.match(disconnectWrite.alerts[0], /: outcome unknown \(Disconnect was pressed while it was in progress\)\. Read this keyboard again before using another one\./);
+  assert.deepEqual(disconnectWrite.after, [], 'the read of that keyboard after Connect settles the alert');
   const fps = await run(page, url, 'fps');
   assert.equal(fps.writes.length, 1, 'only the FPS Enhance frame');
   assert.match(fps.writes[0], /^0802/);
@@ -104,7 +107,7 @@ export async function verifyAutoRead(page, url) {
   // DEV_INFO: the read on open, the write's firmware gate, then one automatic read after it.
   assert.equal(afterFail.versionReads, 3, 'one automatic read after the unconfirmed write');
   assert.equal(afterFail.editorBack, true, 'M3 is shown again after the automatic read');
-  assert.deepEqual(afterFail.retry, { offered: true, versionReads: 4, cleared: true }, 'a failed read offers Read again, and the next read clears its alert');
+  assert.deepEqual(afterFail.retry, { quiet: true, versionReads: 4, connect: false }, 'a failed automatic read raises no alert while its retry is pending, and the next read answers it');
   const saveThrows = await run(page, url, 'saveThrows');
   assert.equal(saveThrows.attempts, 1, 'the save was tried once and not again');
   assert.match(saveThrows.alertAfter, /Save M1 did not complete/, 'the alert outlives the automatic read');
@@ -132,11 +135,14 @@ export async function verifyAutoRead(page, url) {
 // The retry scenarios, in their own check (each check has its own time limit).
 export async function verifyAutoReadRetry(page, url) {
   const retry = await run(page, url, 'retry');
-  assert.deepEqual(retry, { retriedAfter: 3, versionReads: 1, failedAgain: 2, writes: 0 }, 'a failed read is retried once by itself, about 3 s later');
+  assert.deepEqual(retry, { retriedAfter: 3, pendingQuiet: [0, false], versionReads: 2, failedAgain: 2, gaveUp: [true, true], sticky: 0, writes: 0 },
+    'a failed read is retried once by itself, about 3 s later, quietly; once its retry fails too the connect screen shows the failure, stays through a failing read and leaves after a successful one');
   const retryHidden = await run(page, url, 'retryHidden');
   assert.deepEqual(retryHidden, { whileHidden: [1, 0], rejected: 2, versionReads: 1, writes: 0 }, 'a retry due while hidden spends nothing; the failing read back in view arms a new one');
   const retryOverlap = await run(page, url, 'retryOverlap');
   assert.deepEqual(retryOverlap, { versionReads: 1, rejected: 1, writes: 0 }, 'a retry due during a running full read adds no read after it');
+  const retryCoalesced = await run(page, url, 'retryCoalesced');
+  assert.deepEqual(retryCoalesced, { writeSpannedRetry: true, failedFullReads: 2, writes: 1 }, 'a read queued behind the write stands for the deferred retry and keeps its mark (its failure arms no other)');
   const retryQueued = await run(page, url, 'retryQueued');
   assert.deepEqual(retryQueued, { writeSpannedRetry: true, failedFullReads: 2, writes: 1 }, 'a retry due during a write runs after it, still marked as the retry (its failure arms no other)');
   const retryBlur = await run(page, url, 'retryBlur');
@@ -147,7 +153,7 @@ export async function verifyAutoReadRetry(page, url) {
   assert.deepEqual(retryDoubleLeave, { awayReads: 1, afterReturn: 2, later: 2, writes: 0 }, 'a blur then a hidden tab keeps the suspended retry, and the return runs it once');
   const retryPresenceHidden = await run(page, url, 'retryPresenceHidden');
   assert.deepEqual(retryPresenceHidden, { versionReads: 0, rejected: 1, writes: 0 }, 'hidden during the retry\'s presence check: no read starts');
-  return { retry, retryHidden, retryOverlap, retryQueued, retryBlur, retryQuickReturn, retryDoubleLeave, retryPresenceHidden };
+  return { retry, retryHidden, retryOverlap, retryCoalesced, retryQueued, retryBlur, retryQuickReturn, retryDoubleLeave, retryPresenceHidden };
 }
 
 async function run(page, url, scenario) {
@@ -164,7 +170,7 @@ async function run(page, url, scenario) {
       // retry: the next window.su68RejectReads sends fail (a keyboard held by another program).
       // retryQueued: full reads fail at their layer-1 page request (page 0x02), which a Back Light
       // write never reads.
-      if (['retryQueued', 'retryBlur', 'retryQuickReturn', 'retryDoubleLeave'].includes(scenario) && window.su68RejectLayer1 && logical[0] === 0x08 && logical[1] === 0x00 && logical[2] === 0x02) {
+      if (['retryQueued', 'retryCoalesced', 'retryBlur', 'retryQuickReturn', 'retryDoubleLeave'].includes(scenario) && window.su68RejectLayer1 && logical[0] === 0x08 && logical[1] === 0x00 && logical[2] === 0x02) {
         window.su68Layer1Rejected = (window.su68Layer1Rejected ?? 0) + 1;
         return true;
       }
@@ -257,6 +263,9 @@ async function run(page, url, scenario) {
         // The read on open fails; one automatic retry 3 s later reads the keyboard.
         await poll('the failed read', () => window.su68Rejected === 1 && idle());
         const failedAt = performance.now();
+        // While the retry is pending: no alert and no connect screen.
+        await wait(300);
+        const pendingQuiet = [document.querySelectorAll('[role="alert"]').length, document.querySelector('.onboarding') !== null];
         // Another HID device leaving does not cancel the retry.
         fake.hid.dispatchEvent(Object.assign(new Event('disconnect'), { device: { vendorId: 0x1234, productId: 1, productName: 'Other', collections: [] } }));
         await poll('the retry', () => status('firmware') === '1.5.7' && idle(), 200);
@@ -267,7 +276,28 @@ async function run(page, url, scenario) {
         const before = window.su68Rejected;
         window.dispatchEvent(new Event('focus'));
         await wait(9000);
-        return { retriedAfter, versionReads: fake.log.versionReads, failedAgain: window.su68Rejected - before, writes: fake.log.writes.length };
+        const failedAgain = window.su68Rejected - before;
+        // Both failed: the connect screen, with the failure on it.
+        const gaveUp = [document.querySelector('.onboarding') !== null, document.querySelectorAll('.onboarding [role="alert"]').length > 0];
+        // It stays while a later read runs and fails (no flicker back to the stale Studio), and leaves
+        // once a read succeeds.
+        let left = 0;
+        const observer = new MutationObserver(() => { if (!document.querySelector('.onboarding')) left++; });
+        observer.observe(document.body, { childList: true, subtree: true });
+        window.dispatchEvent(new Event('blur'));
+        window.dispatchEvent(new Event('focus'));
+        await poll('the failing read', () => window.su68Rejected === before + failedAgain + 1 && idle());
+        // (That read's failure arms its own retry, which fails too: wait past it and the focus interval.)
+        await wait(3500);
+        await poll('idle', () => idle());
+        await wait(3200);
+        const sticky = left;
+        observer.disconnect();
+        window.su68RejectReads = 0;
+        window.dispatchEvent(new Event('blur'));
+        window.dispatchEvent(new Event('focus'));
+        await poll('the successful read', () => !document.querySelector('.onboarding'));
+        return { retriedAfter, pendingQuiet, versionReads: fake.log.versionReads, failedAgain, gaveUp, sticky, writes: fake.log.writes.length };
       }
       if (scenario === 'retryHidden') {
         // Hidden when the retry is due: nothing runs and nothing is spent. Back in view, the read
@@ -322,7 +352,7 @@ async function run(page, url, scenario) {
         await wait(4000);
         return { awayReads, afterReturn, later: window.su68Layer1Rejected, writes: fake.log.writes.length };
       }
-      if (scenario === 'retryQueued' || scenario === 'retryBlur') {
+      if (scenario === 'retryQueued' || scenario === 'retryBlur' || scenario === 'retryCoalesced') {
         // The read on open fails and its retry reads the keyboard. Later full reads fail; a slow Back
         // Light write is running when the retry is due: the retry is deferred, runs when the write
         // ends, still marked as the retry, so its failure arms no other.
@@ -341,6 +371,8 @@ async function run(page, url, scenario) {
         const startedAt = performance.now() - failedAt;
         // retryBlur: on to another window (the tab still visible) after the retry was deferred.
         if (scenario === 'retryBlur') { await wait(3200 - startedAt); window.dispatchEvent(new Event('blur')); }
+        // retryCoalesced: a connect event while the write runs, after the retry was deferred.
+        if (scenario === 'retryCoalesced') { await wait(3200 - startedAt); fake.hid.dispatchEvent(Object.assign(new Event('connect'), { device: fake.device })); }
         await poll('the end of the slow write', () => idle() && document.querySelector('[role="switch"][aria-label="Back Light"]:not([disabled])'), 400);
         const endedAt = performance.now() - failedAt;
         window.su68SlowLight = false;
@@ -595,18 +627,20 @@ async function run(page, url, scenario) {
         const editorBack = await poll('M3 shown again', () => editorBank().includes('M3')).then(() => true);
         await wait(500);
         const result = { note, writes: [...fake.log.writes], versionReads: fake.log.versionReads, editorBack };
-        // An automatic read whose first frame fails to send (so DEV_INFO is not counted) offers Read again.
+        // An automatic read whose first frame fails to send (so DEV_INFO is not counted): no alert and no
+        // connect screen while its retry is pending; the next automatic read (another connect) answers it.
         const emit = fake.device.sendReport;
         let failOnce = true;
         fake.device.sendReport = async (...args) => { if (failOnce) { failOnce = false; throw Error('simulated send failure'); } return emit.apply(fake.device, args); };
         fake.hid.dispatchEvent(Object.assign(new Event('connect'), { device: fake.device }));
-        await poll('Read again', () => button('Read again'));
-        // The next automatic read (another connect) answers the failed read: its alert goes.
+        await poll('the failed read', () => !failOnce && idle());
+        await wait(300);
+        const quiet = ![...document.querySelectorAll('[role="alert"]')].some(el => el.textContent.includes('simulated send failure'))
+          && !document.querySelector('.onboarding') && !button('Read again');
         fake.hid.dispatchEvent(Object.assign(new Event('connect'), { device: fake.device }));
         await poll('the next automatic read', () => fake.log.versionReads === 4 && idle());
         await wait(300);
-        result.retry = { offered: true, versionReads: fake.log.versionReads, cleared: !button('Read again')
-          && ![...document.querySelectorAll('[role="alert"]')].some(el => el.textContent.includes('simulated send failure')) };
+        result.retry = { quiet, versionReads: fake.log.versionReads, connect: document.querySelector('.onboarding') !== null };
         return result;
       }
       if (scenario === 'fps') {
@@ -627,8 +661,12 @@ async function run(page, url, scenario) {
       }
       if (scenario === 'replug') {
         fake.unplug();
-        // The disconnect alert renders a moment after the firmware field clears: wait for both.
-        await poll('the disconnect', () => status('firmware') === '—' && document.querySelector('[role="alert"]'));
+        // Nothing unsaved was lost: no alert, a status line; the keyboard is absent, so the connect
+        // screen shows (it renders a moment after the firmware field clears: wait for both).
+        await poll('the disconnect', () => status('firmware') === '—' && document.querySelector('.onboarding'));
+        const unplugged = [document.querySelectorAll('[role="alert"]').length,
+          [...document.querySelectorAll('[role="status"]')].some(el => el.textContent.includes('The keyboard disconnected. Studio reads it again when it returns.')),
+          /Studio reads it when it appears/.test(document.querySelector('.onboarding')?.textContent ?? '')];
         // A connect event for a keyboard that is not there (stale) reads nothing and shows no alert.
         const requestsBefore = fake.log.requests.length;
         const alertBefore = document.querySelector('[role="alert"]')?.textContent ?? '';
@@ -676,7 +714,10 @@ async function run(page, url, scenario) {
         delete document.visibilityState;
         document.dispatchEvent(new Event('visibilitychange'));
         await poll('the read when shown', () => fake.log.versionReads === versionReads + 1 && status('firmware') === '1.5.7' && idle());
-        return { stale, race, versionReads, writes: [...fake.log.writes], firmware: status('firmware'), hidden: [whileHidden, fake.log.versionReads - versionReads] };
+        // The connect screen leaves a render after the read.
+        for (let i = 0; i < 20 && document.querySelector('.onboarding'); i++) await wait(50);
+        return { unplugged, stale, race, versionReads, writes: [...fake.log.writes], firmware: status('firmware'), hidden: [whileHidden, fake.log.versionReads - versionReads],
+          back: [document.querySelector('.onboarding') === null, document.querySelectorAll('[role="status"]').length === 0 || ![...document.querySelectorAll('[role="status"]')].some(el => el.textContent.includes('The keyboard disconnected'))] };
       }
       if (scenario === 'disconnectWrite') {
         // The UI Disconnect while a write is being sent: the connect screen says its outcome is unknown.
@@ -688,7 +729,18 @@ async function run(page, url, scenario) {
         await poll('the connect screen', () => button('Request HID permission'));
         await wait(300);
         window.su68SlowLight = false;
-        return { alerts: [...document.querySelectorAll('.onboarding [role="alert"]')].filter(el => el.checkVisibility()).map(el => el.textContent), writes: fake.log.writes.length };
+        const alerts = [...document.querySelectorAll('.onboarding [role="alert"]')].filter(el => el.checkVisibility()).map(el => el.textContent);
+        // Connecting reads the same keyboard again: that settles the alert (the unsaved list keeps the mark).
+        const reads = fake.log.versionReads;
+        button('Request HID permission').click();
+        await poll('the read after connecting', () => fake.log.versionReads === reads + 1 && status('firmware') === '1.5.7' && idle());
+        let after = [];
+        for (let i = 0; i < 20; i++) {
+          after = [...document.querySelectorAll('[role="alert"]')].map(el => el.textContent).filter(text => text.includes('outcome unknown (Disconnect'));
+          if (after.length === 0) break;
+          await wait(50);
+        }
+        return { alerts, after, writes: fake.log.writes.length };
       }
       // disconnect: the UI Disconnect returns to the connect screen; nothing is read until the user
       // connects again (the chooser), not even a replug or a return to the window.
