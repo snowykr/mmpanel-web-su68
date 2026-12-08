@@ -63,8 +63,8 @@ function message(failure: unknown) {
 export const focusReadMinMs = 3000;
 // A full read that fails is tried once more by itself after this long (not again until a read succeeds).
 export const readRetryMs = 3000;
-// After an end frame whose restart was not confirmed: for this long, once the keyboard has been
-// seen leaving the bus, Studio tries to read it every calibrationReturnStepMs; a read that succeeds
+// After an end frame whose restart was not confirmed: until this long after the end frame, once
+// the keyboard has been seen leaving the bus, Studio tries to read it every calibrationReturnStepMs; a read that succeeds
 // ends that calibration's hold.
 export const calibrationReturnMs = 10_000;
 export const calibrationReturnStepMs = 1000;
@@ -246,8 +246,8 @@ export function useLiveRead() {
       // A read queued for a keyboard that has now left is dropped.
       readPending.current = false;
       stopRetry();
-      const left = (event as Event & { device?: HidDeviceMetadata }).device;
-      if (returnWatch.current && left && isSu68SettingsDevice(left)) returnWatch.current.left = true;
+      // Only the keyboard the shown images came from (the one calibrated), not another SU68.
+      if (returnWatch.current && hidDisconnected(liveRef.current, event) !== liveRef.current) returnWatch.current.left = true;
       pendingFromFocus.current = false;
       setAutoWaiting(false);
       const rebooting = expectingReboot.current;
@@ -397,9 +397,13 @@ export function useLiveRead() {
   // calibrating, and is not read.
   const returnWatch = useRef<{ token: string; until: number; left: boolean; timer: ReturnType<typeof setInterval> } | null>(null);
   function stopReturnWatch() { if (returnWatch.current) clearInterval(returnWatch.current.timer); returnWatch.current = null; }
+  // The 10 s count from the end frame (calibrationEndAt, set just before it is sent).
+  const calibrationEndAt = useRef(0);
+  // The alert of the calibration being watched, settled by a read of the returning keyboard.
+  const returnAlert = useRef<LiveNote | null>(null);
   function watchReturn(token: string, left: boolean) {
     stopReturnWatch();
-    returnWatch.current = { token, left, until: performance.now() + calibrationReturnMs, timer: setInterval(() => { void probeReturn(); }, calibrationReturnStepMs) };
+    returnWatch.current = { token, left, until: calibrationEndAt.current + calibrationReturnMs, timer: setInterval(() => { void probeReturn(); }, calibrationReturnStepMs) };
   }
   async function probeReturn() {
     const watch = returnWatch.current;
@@ -538,7 +542,12 @@ export function useLiveRead() {
         lastFullRead.current = performance.now();
         stopRetry();
         retry.current.used = false;
-        if (returnToken !== undefined) { stopReturnWatch(); releaseHold(returnToken); }
+        if (returnToken !== undefined) {
+          stopReturnWatch();
+          releaseHold(returnToken);
+          // The calibration's alert said it may still be running: the keyboard has restarted, and
+          // the calibration check of this read (below) settles that alert.
+        }
       },
       failure => {
         lastFullRead.current = performance.now();
@@ -736,6 +745,7 @@ export function useLiveRead() {
         onSent: run => {
           // Kept until the next calibration, a page reload, or the check of the next read is shown.
           if (mounted.current) setCalibrationRun(run);
+          calibrationEndAt.current = performance.now();
           calibratingRef.current = false;
           finishingRef.current = true;
           expectingReboot.current = 'Calibration';
@@ -759,12 +769,16 @@ export function useLiveRead() {
       result => {
         let note: LiveNote | undefined;
         setLive(state => { const next = afterCalibration(state, result); note = next.note; return next.state; });
+        returnAlert.current = null;
         // The keyboard did not restart, or the start frame may have landed: it may still be calibrating.
         // The keyboard did not restart, or the start frame may have landed: the hold stays.
         // Only a confirmed restart (both frames sent, the keyboard left the bus, no problem) ends it.
         if (result.outcome === 'sent-restarted' && token !== null) releaseHold(token);
         // The end frame was sent but the restart not confirmed: watch for the keyboard's return.
-        else if (result.ended && token !== null && autoReadEnabled()) watchReturn(token, result.disconnected);
+        else if (result.ended && token !== null && autoReadEnabled()) {
+          watchReturn(token, result.disconnected);
+          returnAlert.current = note?.tone === 'alert' ? note : null;
+        }
         if (result.disconnected || result.startFailed) {
           // Studio has no keyboard after the restart, or cannot trust what it showed after a failed
           // start frame: clear the rest as the UI Disconnect does.
@@ -788,7 +802,8 @@ export function useLiveRead() {
     const check = verifyJ2w68CalibrationRun(calibrationRun, shownCal);
     setCalibrationCheck({ check, page: shownCal });
     setCalibrationRun(null);
-    setWriteNote({ tone: check.kind === 'mismatch' ? 'alert' : 'status', text: j2w68CalibrationCheckText(check) });
+    setWriteNote({ tone: check.kind === 'mismatch' ? 'alert' : 'status', text: j2w68CalibrationCheckText(check), resolves: returnAlert.current ?? undefined });
+    returnAlert.current = null;
   }, [calibrationRun, shownCal]);
 
   // Counter-strafe: planned from the shown images before any I/O (liveCounterStrafe.ts).

@@ -224,7 +224,9 @@ async function run(page, url, scenario) {
           .find(el => !el.closest('.inspector') && el.textContent.includes('Calibration verified'))?.textContent);
         await idle();
         await new Promise(resolve => setTimeout(resolve, 500));
-        return { scenario, notes: [...notes, check], heldAtEnd, held: Object.keys(localStorage).filter(key => key.startsWith('su68.calibrationHold')).sort(), versionReads: fake.log.versionReads,
+        const alerts = [...document.querySelectorAll('[role="alert"]')].filter(el => el.checkVisibility()).map(el => el.textContent);
+        const statuses = [...document.querySelectorAll('[role="status"]')].filter(el => el.checkVisibility()).map(el => el.textContent);
+        return { scenario, alerts, statuses, notes: [...notes, check], heldAtEnd, held: Object.keys(localStorage).filter(key => key.startsWith('su68.calibrationHold')).sort(), versionReads: fake.log.versionReads,
           writes: fake.log.writes.slice(writesBefore), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
       if (scenario === 'endRejected') {
@@ -244,6 +246,13 @@ async function run(page, url, scenario) {
         notes.push(await note('Calibration was not confirmed'));
         await idle();
         const requestsAfterEnd = fake.log.requests.length;
+        // Another HID device (not an SU68) leaving the bus does not end the hold, nor is it taken
+        // for the calibrated keyboard leaving during the 10 s watch.
+        fake.hid.dispatchEvent(Object.assign(new Event('disconnect'), { device: { vendorId: 0x1234, productId: 1, productName: 'Other', collections: [] } }));
+        // Nor another SU68 (the same IDs, a different device) leaving: the hold and the watch are
+        // that keyboard's, and the one still present may still be calibrating.
+        const { vendorId, productId, productName, collections } = fake.device;
+        fake.hid.dispatchEvent(Object.assign(new Event('disconnect'), { device: { vendorId, productId, productName, collections } }));
         await new Promise(resolve => setTimeout(resolve, 800));
         // Nor does a later return to the window (past the 3 s interval), nor the 10 s watch for a
         // returning keyboard (it never left the bus): the keyboard may still be calibrating. The
@@ -253,19 +262,9 @@ async function run(page, url, scenario) {
         document.dispatchEvent(new Event('visibilitychange'));
         await new Promise(resolve => setTimeout(resolve, 800));
         const readAfterEnd = fake.log.requests.length - requestsAfterEnd;
+        const otherDevice = readAfterEnd;
         const versionReadsAtEnd = fake.log.versionReads;
         const readOffered = buttons('Read keyboard').some(el => !el.disabled);
-        // Another HID device (not an SU68) leaving the bus does not end the hold.
-        const requestsBeforeOther = fake.log.requests.length;
-        fake.hid.dispatchEvent(Object.assign(new Event('disconnect'), { device: { vendorId: 0x1234, productId: 1, productName: 'Other', collections: [] } }));
-        window.dispatchEvent(new Event('focus'));
-        await new Promise(resolve => setTimeout(resolve, 800));
-        // Nor does another SU68 (the same IDs, a different device) leaving: the hold is that keyboard's.
-        const { vendorId, productId, productName, collections } = fake.device;
-        fake.hid.dispatchEvent(Object.assign(new Event('disconnect'), { device: { vendorId, productId, productName, collections } }));
-        window.dispatchEvent(new Event('focus'));
-        await new Promise(resolve => setTimeout(resolve, 800));
-        const otherDevice = fake.log.requests.length - requestsBeforeOther;
         // Nor does the keyboard itself leaving and returning after the 10 s watch (it may still be calibrating).
         const requestsBeforeReplug = fake.log.requests.length;
         fake.unplug();
@@ -353,6 +352,7 @@ async function run(page, url, scenario) {
       assert.equal(result.heldAtEnd.length, 1, 'held while the restart is not confirmed');
       assert.equal(result.notes.at(-1), 'Calibration verified (68 of 68 keys match this run)');
       assert.deepEqual(result.held, [], 'the read of the returning keyboard ends the hold');
+      assert.ok(!result.alerts.some(text => text.includes('Calibration may still be running')), 'the read of the returning keyboard settles the calibration alert');
       assert.equal(result.versionReads, 3, 'the read on open, the start gate, the returning keyboard');
       return result;
     }
