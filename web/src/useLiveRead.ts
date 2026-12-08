@@ -829,15 +829,16 @@ export function useLiveRead() {
     if (!calibrationRun || !shownCal || shownCal === calibrationStale.current) return;
     const check = verifyJ2w68CalibrationRun(calibrationRun, shownCal);
     setCalibrationCheck({ check, page: shownCal });
-    setCalibrationRun(null);
     const hold = returnHold.current;
     returnHold.current = null;
     if (hold !== null && check.kind !== 'verified') {
-      // Read by itself, but not shown to be the keyboard calibrated: the hold and its alert stay.
+      // Read by itself, but not shown to be the keyboard calibrated: the hold and its alert stay,
+      // and so does the run, so the user's own Read keyboard checks it again and settles the alert.
       setWriteNote({ tone: check.kind === 'mismatch' ? 'alert' : 'status', text: j2w68CalibrationCheckText(check),
         detail: 'Studio read the SU68 that connected after the calibrated keyboard left, but its page 0x18 does not show this run, so it may be another unit. Studio reads nothing by itself until Read keyboard.' });
       return;
     }
+    setCalibrationRun(null);
     if (hold !== null) releaseHold(hold);
     setWriteNote({ tone: check.kind === 'mismatch' ? 'alert' : 'status', text: j2w68CalibrationCheckText(check), resolves: returnAlert.current ?? undefined });
     returnAlert.current = null;

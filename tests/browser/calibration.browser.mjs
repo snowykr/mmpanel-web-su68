@@ -249,8 +249,14 @@ async function run(page, url, scenario) {
         fake.replug();
         window.dispatchEvent(new Event('focus'));
         await new Promise(resolve => setTimeout(resolve, 1500));
-        return { scenario, notes: [...notes, check], heldAfterCheck, alertKept, replugRequests: fake.log.requests.length - requestsBefore,
-          readOffered: buttons('Read keyboard').some(el => !el.disabled), writes: fake.log.writes.slice(writesBefore),
+        const replugRequests = fake.log.requests.length - requestsBefore;
+        const readOffered = buttons('Read keyboard').some(el => !el.disabled);
+        // The user's own Read keyboard checks the run again: "Does not match" replaces the alert.
+        await click('Read keyboard');
+        await idle();
+        for (let i = 0; i < 40 && shownAlerts().some(text => text.startsWith('Calibration was not confirmed')); i++) await new Promise(resolve => setTimeout(resolve, 50));
+        return { scenario, notes: [...notes, check], heldAfterCheck, alertKept, replugRequests, readOffered,
+          explicit: { alerts: shownAlerts(), held: Object.keys(localStorage).filter(key => key.startsWith('su68.calibrationHold')).sort() }, writes: fake.log.writes.slice(writesBefore),
           viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
       if (scenario === 'autoHiddenProbe') {
@@ -304,7 +310,8 @@ async function run(page, url, scenario) {
         // autoTwoUnits: a second granted SU68 is present from the end on; the calibrated keyboard leaves after the
         // 3 s wait and returns. Studio cannot tell which one returned (two present), and the other
         // unit is never opened: the hold and the alert stay, and Read keyboard is offered.
-        notes.push(await note('Calibration was not confirmed'));
+        // The other unit arrives as soon as the end frame is written, well before the leave (4–5 s).
+        await poll('the end frame', () => fake.log.writes.includes('0830020000000000000000000000000000000000'));
         const { vendorId, productId, productName, collections } = fake.device;
         const other = Object.assign(new EventTarget(), { vendorId, productId, productName, collections, opened: false,
           open: async () => { window.su68OtherUsed = (window.su68OtherUsed ?? 0) + 1; throw new DOMException('Other unit', 'NotAllowedError'); },
@@ -315,6 +322,7 @@ async function run(page, url, scenario) {
         const presentAtConnect = (await getDevices()).includes(fake.device);
         fake.hid.getDevices = async () => [...await getDevices(), other];
         if (scenario === 'autoConnectFirst') fake.hid.dispatchEvent(Object.assign(new Event('connect'), { device: other }));
+        notes.push(await note('Calibration was not confirmed'));
         const requestsBefore = fake.log.requests.length;
         await new Promise(resolve => setTimeout(resolve, 11000));
         await idle();
@@ -347,8 +355,14 @@ async function run(page, url, scenario) {
         await idle();
         const shownAlerts = () => [...document.querySelectorAll('[role="alert"]')].filter(el => el.checkVisibility()).map(el => el.textContent);
         await new Promise(resolve => setTimeout(resolve, 2000));
-        return { scenario, notes, check, alerts: shownAlerts(), held: Object.keys(localStorage).filter(key => key.startsWith('su68.calibrationHold')).sort(), versionReads: fake.log.versionReads,
-          readOffered: buttons('Read keyboard').some(el => !el.disabled),
+        const auto = { check, alerts: shownAlerts(), held: Object.keys(localStorage).filter(key => key.startsWith('su68.calibrationHold')).sort(), versionReads: fake.log.versionReads,
+          readOffered: buttons('Read keyboard').some(el => !el.disabled) };
+        // The user's own Read keyboard checks the run again, settles the alert and ends the hold.
+        await click('Read keyboard');
+        await idle();
+        for (let i = 0; i < 40 && shownAlerts().some(text => text.startsWith('Calibration was not confirmed')); i++) await new Promise(resolve => setTimeout(resolve, 50));
+        const explicit = { alerts: shownAlerts(), held: Object.keys(localStorage).filter(key => key.startsWith('su68.calibrationHold')).sort() };
+        return { scenario, notes, ...auto, explicit,
           writes: fake.log.writes.slice(writesBefore), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
       if (scenario === 'endRejected') {
@@ -489,6 +503,9 @@ async function run(page, url, scenario) {
       assert.equal(result.alertKept, true, 'and the alert');
       assert.equal(result.replugRequests, 0, 'a later replug reads nothing');
       assert.equal(result.readOffered, true, 'Read keyboard is offered');
+      assert.ok(!result.explicit.alerts.some(text => text.startsWith('Calibration was not confirmed')), 'Read keyboard checks the run again and settles the alert');
+      assert.ok(result.explicit.alerts.some(text => text.startsWith('Does not match')), 'with its own check');
+      assert.deepEqual(result.explicit.held, [], 'and ends the hold');
       return result;
     }
     if (scenario === 'autoHiddenProbe') {
@@ -536,6 +553,8 @@ async function run(page, url, scenario) {
       assert.equal(result.held.length, 1, 'and the hold');
       assert.equal(result.readOffered, true, 'Read keyboard is offered');
       assert.equal(result.versionReads, 3, 'the read on open, the start gate, the returning keyboard');
+      assert.ok(!result.explicit.alerts.some(text => text.startsWith('Calibration was not confirmed')), 'Read keyboard then settles the alert');
+      assert.deepEqual(result.explicit.held, [], 'and ends the hold');
       return result;
     }
     if (scenario === 'endRejected') {
