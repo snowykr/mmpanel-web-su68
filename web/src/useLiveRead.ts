@@ -179,6 +179,8 @@ export function useLiveRead() {
   // does not end it (whether calibration survives that is not measured). It is kept across a
   // reload (localStorage).
   const autoHeld = useRef(storedCalibrationHold());
+  // The hold as state, for the UI: Read keyboard stays offered while it lasts.
+  const [held, setHeld] = useState(autoHeld.current);
   // The token of the hold this page set; null after a reload or when it set none.
   const holdToken = useRef<string | null>(null);
   // Sets a hold for a calibration and returns its token, or null when it could not be stored (then
@@ -187,6 +189,7 @@ export function useLiveRead() {
     const token = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
     if (!storeCalibrationHold(token)) return null;
     autoHeld.current = true;
+    setHeld(true);
     holdToken.current = token;
     return token;
   }
@@ -196,10 +199,12 @@ export function useLiveRead() {
     removeCalibrationHold(token);
     if (holdToken.current === token) holdToken.current = null;
     autoHeld.current = holdToken.current !== null || storedCalibrationHold();
+    setHeld(autoHeld.current);
   }
   // An explicit read that succeeds ends any hold: the user chose to read the keyboard.
   function clearHold() {
     autoHeld.current = false;
+    setHeld(false);
     holdToken.current = null;
     removeCalibrationHold();
   }
@@ -352,7 +357,8 @@ export function useLiveRead() {
   // `fromFocus`: asked for by a return to the window. Such a request is dropped if the window has
   // been left since (blur or hidden) or is not shown when it would be sent. Any other request (a
   // connect, a task's re-read) merged with it keeps the read.
-  function requestRead(fromFocus = false) {
+  // `viaRetry`: the timed retry of a failed read (armRetry); a read it starts that fails arms no other.
+  function requestRead(fromFocus = false, viaRetry = false) {
     if (autoReadBlocked()) { setAutoWaiting(false); return; }
     if (fromFocus && document.visibilityState !== 'visible') return;
     setAutoWaiting(true);
@@ -375,23 +381,26 @@ export function useLiveRead() {
       presenceCheck.current = false;
       if (!present && recheck.current && mounted.current && !stale()) { recheck.current = false; requestReadRef.current(check.current.focusOnly); return; }
       if (!present || !mounted.current || autoReadBlocked() || stale()) { setAutoWaiting(false); return; }
-      if (active.current) queueRead(check.current.focusOnly); else void readKeyboard(true);
+      if (active.current) queueRead(check.current.focusOnly); else void readKeyboard(true, undefined, viaRetry);
     })();
   }
   const requestReadRef = useRef(requestRead);
   requestReadRef.current = requestRead;
 
   // One automatic retry of a failed full read (MMPanel holding the keyboard, no answer): armed by a
-  // failure, used once until a read succeeds. It goes through requestRead, so the calibration hold,
-  // the UI Disconnect and a hidden tab still stop it.
-  const retry = useRef<{ timer: ReturnType<typeof setTimeout> | null; used: boolean }>({ timer: null, used: false });
+  // failed read that was not itself the retry. It is a request like a return to the window
+  // (requestRead with fromFocus), so the calibration hold, the UI Disconnect, a hidden tab and a
+  // leave during its presence check still drop it. Nothing is spent when it does not run: hidden at
+  // its time (the return to view reads, and that read's failure arms a new one), or a full read
+  // already running (that read decides).
+  const retry = useRef<{ timer: ReturnType<typeof setTimeout> | null }>({ timer: null });
   function stopRetry() { if (retry.current.timer !== null) clearTimeout(retry.current.timer); retry.current.timer = null; }
   function armRetry() {
-    if (retry.current.used) return;
-    retry.current.used = true;
+    stopRetry();
     retry.current.timer = setTimeout(() => {
       retry.current.timer = null;
-      if (mounted.current && document.visibilityState === 'visible') requestReadRef.current();
+      if (!mounted.current || document.visibilityState !== 'visible' || fullReadActive.current) return;
+      requestReadRef.current(true, true);
     }, readRetryMs);
   }
 
@@ -409,6 +418,8 @@ export function useLiveRead() {
   const calibrationEndAt = useRef(0);
   // The alert of the calibration being watched, settled by a read of the returning keyboard.
   const returnAlert = useRef<LiveNote | null>(null);
+  // The hold a read of the returning keyboard may end, once its calibration check is shown.
+  const returnHold = useRef<string | null>(null);
   function watchReturn(token: string) {
     if (returnWatch.current) clearInterval(returnWatch.current.timer);
     returnWatch.current = { token, until: calibrationEndAt.current + calibrationReturnMs, timer: setInterval(() => { void probeReturn(); }, calibrationReturnStepMs) };
@@ -423,7 +434,9 @@ export function useLiveRead() {
     if (!track?.left || !track.returned || active.current || presenceCheck.current || document.visibilityState !== 'visible') return;
     const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
     const present = (await hid?.getDevices?.().catch(() => []) ?? []).filter(isSu68SettingsDevice).length === 1;
-    if (!present || returnWatch.current !== watch || active.current) return;
+    // Checked again after the wait: hidden, disconnected or ended meanwhile reads nothing.
+    if (!present || returnWatch.current !== watch || active.current || !mounted.current || userDisconnectedRef.current
+      || document.visibilityState !== 'visible' || endTrack.current !== track) return;
     await readKeyboard(true, watch.token);
   }
 
@@ -538,7 +551,7 @@ export function useLiveRead() {
   }
   // `returnToken`: a read of the keyboard returning after a calibration's end frame (watchReturn):
   // it runs under that calibration's hold, ends it when it succeeds, and fails quietly.
-  function readKeyboard(automatic: boolean, returnToken?: string) {
+  function readKeyboard(automatic: boolean, returnToken?: string, isRetry = false) {
     lastFullRead.current = performance.now();
     fullReadActive.current = true;
     return task((hid, signal) => readOwnedSu68Scene(automatic ? grantedOnly(hid) : hid, signal, [...deviceBackupKeys, 'cal'], bound(), { trace: record, firmware: true }),
@@ -552,13 +565,13 @@ export function useLiveRead() {
         if (scene.firmware) { setFirmware(scene.firmware); setFullRead({ firmware: scene.firmware, scene }); }
         lastFullRead.current = performance.now();
         stopRetry();
-        retry.current.used = false;
-        if (returnToken !== undefined) {
-          stopReturnWatch();
-          releaseHold(returnToken);
-          // The calibration's alert said it may still be running: the keyboard has restarted, and
-          // the calibration check of this read (below) settles that alert.
-        }
+        // Any full read that succeeds (the return read, or an explicit one that checked the run)
+        // ends the watch for a returning keyboard.
+        stopReturnWatch();
+        // A read of the returning keyboard: no property tells which SU68 it is (WebHID has no serial
+        // number; DEV_INFO and the USB serial string are the same on every unit seen). Only its
+        // calibration check (below) matching all of this run's streamed minima ends the hold.
+        if (returnToken !== undefined) returnHold.current = returnToken;
       },
       failure => {
         lastFullRead.current = performance.now();
@@ -566,7 +579,7 @@ export function useLiveRead() {
         // A read of the returning keyboard is tried again on the next step, without an alert.
         if (returnToken !== undefined) return false;
         setReadFailed(true);
-        armRetry();
+        if (!isRetry) armRetry();
       },
       null, automatic).finally(() => { fullReadActive.current = false; });
   }
@@ -723,6 +736,7 @@ export function useLiveRead() {
     setCalibrationRun(null);
     setCalibrationCheck(null);
     stopReturnWatch();
+    returnHold.current = null;
     calibrationStale.current = cal;
     // Each key's lowest streamed reading (its fully pressed value), by stream index in first-seen order.
     const lows = new Map<number, number>();
@@ -816,6 +830,15 @@ export function useLiveRead() {
     const check = verifyJ2w68CalibrationRun(calibrationRun, shownCal);
     setCalibrationCheck({ check, page: shownCal });
     setCalibrationRun(null);
+    const hold = returnHold.current;
+    returnHold.current = null;
+    if (hold !== null && check.kind !== 'verified') {
+      // Read by itself, but not shown to be the keyboard calibrated: the hold and its alert stay.
+      setWriteNote({ tone: check.kind === 'mismatch' ? 'alert' : 'status', text: j2w68CalibrationCheckText(check),
+        detail: 'Studio read the SU68 that connected after the calibrated keyboard left, but its page 0x18 does not show this run, so it may be another unit. Studio reads nothing by itself until Read keyboard.' });
+      return;
+    }
+    if (hold !== null) releaseHold(hold);
     setWriteNote({ tone: check.kind === 'mismatch' ? 'alert' : 'status', text: j2w68CalibrationCheckText(check), resolves: returnAlert.current ?? undefined });
     returnAlert.current = null;
   }, [calibrationRun, shownCal]);
@@ -1021,7 +1044,7 @@ export function useLiveRead() {
     onReadPage: readPage, onReadLayer1Macro: () => readPage(0x02, true), onReadScene: readScene, onWrite: write,
     onSave: save, onWriteBatch: writeBatch, onSetRebootSetting: setRebootSetting, rebootConfirmation: (field: J2w68RebootDevField, value: 0 | 1) => rebootConfirmation(live, field, value), onWriteCounterStrafe: writeCounterStrafe, onDisconnect: disconnect, onConnect: connect, userDisconnected, onAutoRead: requestRead, onApply, onResetMagnetic: resetMagnetic, onRestore, canRestore,
     onApplyMagneticBatch: applyMagneticBatch,
-    calibration, calibrationRun,
+    calibration, calibrationRun, held,
     calibrationCheck: calibrationCheck && calibrationCheck.page === shownCal ? calibrationCheck.check : null,
     onStartCalibration: startCalibration, onFinishCalibration: finishCalibration,
     calibrationConfirmation: () => calibrationConfirmation(live) };

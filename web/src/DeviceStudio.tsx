@@ -117,7 +117,7 @@ export function DeviceStudio({ onTestMode }: { onTestMode: () => void }) {
         <StatusItem label="Layer" value={layerName(layerByte(live.scene))} tone={refused ? 'busy' : undefined} />
       </>}
       actions={<>
-        {(readButtons || incomplete)
+        {(readButtons || incomplete || (live.held && !live.calibration))
           && <button className="primary" type="button" disabled={busy} onClick={live.onReadAll}>Read keyboard</button>}
         <button className="quiet" type="button" onClick={live.onDisconnect}>Disconnect</button>
         <button className="quiet debug-toggle" type="button" aria-pressed={debug} title="Show raw protocol data and raw-value controls"
