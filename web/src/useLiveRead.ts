@@ -405,8 +405,14 @@ export function useLiveRead() {
   // its time (the return to view reads, and that read's failure arms a new one), or a full read
   // running (that read decides). Due while another task runs (a write, a save, a page or CRC read),
   // it is deferred and runs, still marked as the retry, when that task ends.
-  const retry = useRef<{ timer: ReturnType<typeof setTimeout> | null; deferred: boolean }>({ timer: null, deferred: false });
-  function stopRetry() { if (retry.current.timer !== null) clearTimeout(retry.current.timer); retry.current.timer = null; retry.current.deferred = false; }
+  // `suspended`: waiting or deferred when the window was left; the return to the window runs it.
+  const retry = useRef<{ timer: ReturnType<typeof setTimeout> | null; deferred: boolean; suspended: boolean }>({ timer: null, deferred: false, suspended: false });
+  function stopRetry() {
+    if (retry.current.timer !== null) clearTimeout(retry.current.timer);
+    retry.current.timer = null;
+    retry.current.deferred = false;
+    retry.current.suspended = false;
+  }
   const stopRetryRef = useRef(stopRetry);
   function armRetry() {
     stopRetry();
@@ -473,16 +479,22 @@ export function useLiveRead() {
       if (document.visibilityState !== 'visible') return;
       // A value being typed or dragged, or chosen and not applied (a choice holds only on its image).
       if (document.querySelector('[data-editing], [data-draft]')) { arm(); return; }
+      // A retry suspended by leaving runs now, still marked as the retry.
+      if (retry.current.suspended) { retry.current.suspended = false; if (!fullReadActive.current) requestReadRef.current(true, true); return; }
       // A full read running now (or started within the interval) is this return's read.
       if (fullReadActive.current || performance.now() - lastFullRead.current < focusReadMinMs) return;
       requestReadRef.current(true);
     };
     // Leaving the window drops a return's read that is waiting, queued behind a task or in its presence
-    // check, and the retry of a failed read, waiting or deferred behind a task (the return reads again).
+    // check, and suspends the retry of a failed read, waiting or deferred behind a task.
     const leave = () => {
       if (timer !== null) { clearTimeout(timer); timer = null; }
       leftCount.current += 1;
+      // A retry waiting or deferred is suspended, not dropped: a quick return within the focus
+      // interval reads nothing by itself, so the return runs it instead (fire, below).
+      const pending = retry.current.timer !== null || retry.current.deferred;
       stopRetryRef.current();
+      if (pending) retry.current.suspended = true;
       if (readPending.current && pendingFromFocus.current) { readPending.current = false; pendingFromFocus.current = false; }
     };
     const cancel = leave;

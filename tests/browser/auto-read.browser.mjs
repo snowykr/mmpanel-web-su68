@@ -59,7 +59,9 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 // retryQueued: a slow write runs when a retry is due: the retry runs when the write
 //             ends, still marked as the retry, so its failure arms no other.
 // retryBlur:  the same, with the window left (blur, the tab still visible) after the
-//             retry was deferred: the retry is dropped, nothing is read.
+//             retry was deferred: the retry is suspended; while away nothing is read.
+// retryQuickReturn: a full read fails, the window is left and back within the focus
+//             interval: the return runs the suspended retry (once, still marked).
 // retryPresenceHidden: the tab is hidden while the retry's presence check is
 //             pending: no read starts.
 // early:      Studio opens, but the keyboard leaves before its first read; it returns
@@ -121,14 +123,16 @@ export async function verifyAutoRead(page, url) {
   const retryQueued = await run(page, url, 'retryQueued');
   assert.deepEqual(retryQueued, { writeSpannedRetry: true, failedFullReads: 2, writes: 1 }, 'a retry due during a write runs after it, still marked as the retry (its failure arms no other)');
   const retryBlur = await run(page, url, 'retryBlur');
-  assert.deepEqual(retryBlur, { writeSpannedRetry: true, failedFullReads: 1, writes: 1 }, 'leaving the window drops a deferred retry');
+  assert.deepEqual(retryBlur, { writeSpannedRetry: true, failedFullReads: 1, writes: 1 }, 'leaving the window suspends a deferred retry: nothing is read while away');
+  const retryQuickReturn = await run(page, url, 'retryQuickReturn');
+  assert.deepEqual(retryQuickReturn, { awayReads: 1, afterReturn: 2, later: 2, writes: 0 }, 'a quick return runs the suspended retry, once');
   const retryPresenceHidden = await run(page, url, 'retryPresenceHidden');
   assert.deepEqual(retryPresenceHidden, { versionReads: 0, rejected: 1, writes: 0 }, 'hidden during the retry\'s presence check: no read starts');
   const early = await run(page, url, 'early');
   assert.deepEqual(early, { readsAtOpen: 0, whileHidden: 0, early: true, versionReads: 1 }, 'a return before any full read is not held back by the interval');
   const off = await run(page, url, 'off');
   assert.deepEqual(off, { onboarding: true, pagesRead: 0, versionReads: 0 }, '?autoread=0 shows the connect screen and reads nothing');
-  return { open, replug, disconnect, fps, bank, afterFail, saveThrows, saveUnconfirmed, focus, focusSave, focusSlow, retry, retryHidden, retryOverlap, retryQueued, retryBlur, retryPresenceHidden, early, off };
+  return { open, replug, disconnect, fps, bank, afterFail, saveThrows, saveUnconfirmed, focus, focusSave, focusSlow, retry, retryHidden, retryOverlap, retryQueued, retryBlur, retryQuickReturn, retryPresenceHidden, early, off };
 }
 
 async function run(page, url, scenario) {
@@ -145,7 +149,7 @@ async function run(page, url, scenario) {
       // retry: the next window.su68RejectReads sends fail (a keyboard held by another program).
       // retryQueued: full reads fail at their layer-1 page request (page 0x02), which a Back Light
       // write never reads.
-      if ((scenario === 'retryQueued' || scenario === 'retryBlur') && window.su68RejectLayer1 && logical[0] === 0x08 && logical[1] === 0x00 && logical[2] === 0x02) {
+      if (['retryQueued', 'retryBlur', 'retryQuickReturn'].includes(scenario) && window.su68RejectLayer1 && logical[0] === 0x08 && logical[1] === 0x00 && logical[2] === 0x02) {
         window.su68Layer1Rejected = (window.su68Layer1Rejected ?? 0) + 1;
         return true;
       }
@@ -275,6 +279,25 @@ async function run(page, url, scenario) {
         window.su68SlowLight = false;
         await wait(4000);
         return { versionReads: fake.log.versionReads, rejected: window.su68Rejected, writes: fake.log.writes.length };
+      }
+      if (scenario === 'retryQuickReturn') {
+        // A full read fails; the window is left at once and back within the focus interval (no read
+        // of its own): the return runs the suspended retry, which fails, and no further one follows.
+        await poll('the failed read', () => window.su68Rejected === 1 && idle());
+        await poll('the retry', () => status('firmware') === '1.5.7' && idle(), 200);
+        await wait(3100);
+        window.su68RejectLayer1 = true;
+        window.dispatchEvent(new Event('focus'));
+        await poll('the second failed read', () => window.su68Layer1Rejected === 1 && idle());
+        await wait(500);
+        window.dispatchEvent(new Event('blur'));
+        await wait(1000);
+        const awayReads = window.su68Layer1Rejected;
+        window.dispatchEvent(new Event('focus'));
+        await wait(4000);
+        const afterReturn = window.su68Layer1Rejected;
+        await wait(4000);
+        return { awayReads, afterReturn, later: window.su68Layer1Rejected, writes: fake.log.writes.length };
       }
       if (scenario === 'retryQueued' || scenario === 'retryBlur') {
         // The read on open fails and its retry reads the keyboard. Later full reads fail; a slow Back
