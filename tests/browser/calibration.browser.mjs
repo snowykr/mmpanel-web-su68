@@ -54,6 +54,13 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 // autoSlowRestart: the keyboard leaves 4 s after the end frame (after the 3 s
 //               wait: not confirmed) and returns: Studio reads it by itself within
 //               10 s, shows "Calibration verified" and ends the hold.
+// autoTransient: another SU68 (C) stays granted and present; after the calibrated keyboard leaves
+//               (and never returns), a third (B) connects and leaves again before the watch
+//               probes: C, then the only SU68 present, is never read.
+// autoTransientSilent: the same, but B leaves the device list with no disconnect event; the
+//               watch checks that the device it saw connect is the one listed.
+// autoTransientLate: B connects and stays; the watch's probe sees B alone, and C appears from the
+//               next enumeration on (the read's selection): neither is opened.
 // autoTwoUnits: the same slow restart with a second granted SU68 present from the
 //               end on: neither unit is read (Studio cannot tell which returned), the
 //               other is never opened, the hold and alert stay, Read keyboard is offered.
@@ -78,7 +85,7 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 //               checks the run, settles the alert and ends the hold.
 export async function verifyCalibration(page, url) {
   const out = {};
-  for (const scenario of ['applied', 'unconfirmed', 'otherUnit', 'partial', 'none', 'unplug', 'disconnect', 'finishing', 'finishingVerified', 'auto', 'autoStuck', 'noStorage', 'preReadUnplug', 'preReadOtherTab', 'endRejected', 'autoInherited', 'autoSlowRestart', 'autoTwoUnits', 'autoConnectFirst', 'autoEndRejected', 'autoHiddenProbe', 'autoExplicit', 'autoOtherUnit']) out[scenario] = await run(page, url, scenario);
+  for (const scenario of ['applied', 'unconfirmed', 'otherUnit', 'partial', 'none', 'unplug', 'disconnect', 'finishing', 'finishingVerified', 'auto', 'autoStuck', 'noStorage', 'preReadUnplug', 'preReadOtherTab', 'endRejected', 'autoInherited', 'autoSlowRestart', 'autoTwoUnits', 'autoConnectFirst', 'autoEndRejected', 'autoHiddenProbe', 'autoExplicit', 'autoOtherUnit', 'autoTransient', 'autoTransientSilent', 'autoTransientLate']) out[scenario] = await run(page, url, scenario);
   return out;
 }
 
@@ -95,7 +102,7 @@ async function run(page, url, scenario) {
   assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
   function installMock(origin, createFake, pages, scenario) {
     if (location.origin !== origin) return;
-    const fake = createFake({ pages }, { rebootDisconnectMs: scenario === 'finishing' || scenario === 'finishingVerified' ? 2000 : scenario === 'autoConnectFirst' ? 5000 : ['autoSlowRestart', 'autoTwoUnits', 'autoHiddenProbe', 'autoExplicit', 'autoOtherUnit'].includes(scenario) ? 4000 : 30, rebootReconnectMs: 300, rebootNoDisconnect: scenario === 'autoStuck', rebootNoReconnect: scenario === 'autoConnectFirst', calibrationNoStore: scenario === 'unconfirmed',  calibrationOtherUnit: scenario === 'otherUnit' || scenario === 'autoOtherUnit' });
+    const fake = createFake({ pages }, { rebootDisconnectMs: scenario === 'finishing' || scenario === 'finishingVerified' ? 2000 : scenario === 'autoConnectFirst' || scenario.startsWith('autoTransient') ? 5000 : ['autoSlowRestart', 'autoTwoUnits', 'autoHiddenProbe', 'autoExplicit', 'autoOtherUnit'].includes(scenario) ? 4000 : 30, rebootReconnectMs: 300, rebootNoDisconnect: scenario === 'autoStuck', rebootNoReconnect: scenario === 'autoConnectFirst' || scenario.startsWith('autoTransient'), calibrationNoStore: scenario === 'unconfirmed',  calibrationOtherUnit: scenario === 'otherUnit' || scenario === 'autoOtherUnit' });
     Object.defineProperty(navigator, 'hid', { value: fake.hid });
     window.su68Fake = fake;
     // noStorage: the browser refuses site storage (writes throw).
@@ -209,7 +216,7 @@ async function run(page, url, scenario) {
         fake.hid.dispatchEvent(Object.assign(new Event('connect'), { device: fake.device }));
         await new Promise(resolve => setTimeout(resolve, 300));
       }
-      const pressed = ['applied', 'otherUnit', 'unconfirmed', 'auto', 'autoStuck', 'autoInherited', 'autoSlowRestart', 'autoTwoUnits', 'autoConnectFirst', 'autoHiddenProbe', 'autoExplicit', 'autoOtherUnit', 'finishingVerified'].includes(scenario) ? 68 : scenario === 'partial' || scenario === 'finishing' ? 3 : scenario === 'none' ? 0 : 2;
+      const pressed = ['applied', 'otherUnit', 'unconfirmed', 'auto', 'autoStuck', 'autoInherited', 'autoSlowRestart', 'autoTwoUnits', 'autoConnectFirst', 'autoHiddenProbe', 'autoExplicit', 'autoOtherUnit', 'finishingVerified', 'autoTransient', 'autoTransientSilent', 'autoTransientLate'].includes(scenario) ? 68 : scenario === 'partial' || scenario === 'finishing' ? 3 : scenario === 'none' ? 0 : 2;
       for (let i = 0; i < pressed; i++) fake.pressCalibrationKey(i);
       const count = await note(`${pressed} of 68 done`);
       await poll('done keys', () => doneKeys() === pressed);
@@ -304,6 +311,53 @@ async function run(page, url, scenario) {
         const readsAfterCheck = fake.log.versionReads;
         await new Promise(resolve => setTimeout(resolve, 3000));
         return { scenario, notes: [...notes, check], readsAfterCheck, versionReads: fake.log.versionReads, held: Object.keys(localStorage).filter(key => key.startsWith('su68.calibrationHold')).sort(),
+          writes: fake.log.writes.slice(writesBefore), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
+      }
+      if (scenario.startsWith('autoTransient')) {
+        await poll('the end frame', () => fake.log.writes.includes('0830020000000000000000000000000000000000'));
+        const { vendorId, productId, productName, collections } = fake.device;
+        const unit = name => Object.assign(new EventTarget(), { vendorId, productId, productName, collections, opened: false,
+          open: async () => { window.su68Used = [...(window.su68Used ?? []), name]; throw new DOMException('Other unit', 'NotAllowedError'); },
+          close: async () => {}, sendReport: async () => { window.su68Used = [...(window.su68Used ?? []), name]; },
+          sendFeatureReport: async () => {}, receiveFeatureReport: async () => new DataView(new ArrayBuffer(64)) });
+        const unitC = unit('C');
+        const unitB = unit('B');
+        const getDevices = fake.hid.getDevices;
+        let left = false;
+        fake.hid.addEventListener('disconnect', event => { if (event.device === fake.device) left = true; });
+        fake.hid.getDevices = async () => [...await getDevices(), unitC];
+        notes.push(await note('Calibration was not confirmed'));
+        // The calibrated keyboard leaves (5 s after the end frame) and does not return.
+        await poll('the leave', () => left);
+        await new Promise(resolve => setTimeout(resolve, 300));
+        const requestsBefore = fake.log.requests.length;
+        let probed = false;
+        let selected = 0;
+        if (scenario === 'autoTransientLate') {
+          fake.hid.getDevices = async () => {
+            const base = await getDevices();
+            if (/probeReturn/.test(new Error().stack ?? '')) { probed = true; return [...base, unitB]; }
+            if (probed) selected++;
+            return probed ? [...base, unitB, unitC] : [...base, unitB];
+          };
+          fake.hid.dispatchEvent(Object.assign(new Event('connect'), { device: unitB }));
+          await new Promise(resolve => setTimeout(resolve, 3000));
+          await idle();
+          return { scenario, notes, used: window.su68Used ?? [], requests: fake.log.requests.length - requestsBefore, probed, selected,
+            held: Object.keys(localStorage).filter(key => key.startsWith('su68.calibrationHold')).sort(),
+            writes: fake.log.writes.slice(writesBefore), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
+        }
+        // B connects and leaves within 150 ms, before the watch's next probe.
+        let bListed = true;
+        fake.hid.getDevices = async () => [...await getDevices(), unitC, ...(bListed ? [unitB] : [])];
+        fake.hid.dispatchEvent(Object.assign(new Event('connect'), { device: unitB }));
+        await new Promise(resolve => setTimeout(resolve, 150));
+        bListed = false;
+        if (scenario === 'autoTransient') fake.hid.dispatchEvent(Object.assign(new Event('disconnect'), { device: unitB }));
+        await new Promise(resolve => setTimeout(resolve, 6000));
+        await idle();
+        return { scenario, notes, used: window.su68Used ?? [], requests: fake.log.requests.length - requestsBefore,
+          held: Object.keys(localStorage).filter(key => key.startsWith('su68.calibrationHold')).sort(),
           writes: fake.log.writes.slice(writesBefore), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
       if (scenario === 'autoTwoUnits' || scenario === 'autoConnectFirst') {
@@ -537,6 +591,14 @@ async function run(page, url, scenario) {
       assert.equal(result.notes.at(-1), 'Calibration verified (68 of 68 keys match this run)');
       assert.deepEqual(result.held, [], 'the explicit read ends the hold');
       assert.equal(result.versionReads, result.readsAfterCheck, 'and the watch, which reads no more');
+      return result;
+    }
+    if (scenario.startsWith('autoTransient')) {
+      assert.deepEqual(result.writes, [START, END], 'each frame once');
+      assert.deepEqual(result.used, [], 'neither the transient SU68 nor the one still present is opened');
+      assert.equal(result.requests, 0, 'nothing is read');
+      assert.equal(result.held.length, 1, 'the hold stays');
+      if (scenario === 'autoTransientLate') assert.ok(result.probed && result.selected > 0, 'the probe saw B alone and the selection enumerated again');
       return result;
     }
     if (scenario === 'autoTwoUnits' || scenario === 'autoConnectFirst') {
