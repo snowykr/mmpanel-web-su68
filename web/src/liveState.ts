@@ -19,6 +19,8 @@ import type { J2w68MacroStep, J2w68RebootDevField } from '../../protocol/j2w68_f
 import type { J2w68Bank } from '../../protocol/read_j2w68.ts';
 
 export const disconnectedNote = 'The keyboard disconnected. Unsaved RAM edits on it are gone, except device settings and lighting saved by a Fn release.';
+// The same with nothing unsaved: a status line, cleared once the keyboard has been read again.
+export const disconnectedQuietNote = 'The keyboard disconnected. Studio reads it again when it returns.';
 export const ramOnlyNote = 'Applied (RAM only): lost on reconnect or power cycle until it is saved to the keyboard.';
 // Every Fn release on the keyboard makes the firmware run the 08 f2 save itself
 // (unsolicited SAVE_END, claude-fn-save-* 2026-11-23); banks and layers are not saved.
@@ -274,6 +276,8 @@ export type InFlightTask = {
   // A run (profile apply, restore) may write several macro records.
   macros?: readonly { layer: number; row: number; col: number }[];
   selfSaving?: J2w68ImageKey;
+  // A save action (or a run with one): its frame may have landed, so the table may already be saved.
+  saving?: true;
   // Calibration and the reboot actions: the keyboard restarts, and its return is read by itself
   // (a WebHID connect), so an image they drop does not call for a read right away.
   noReread?: true;
@@ -647,9 +651,12 @@ export const calibrationEndUnknownNote = 'Calibration: the end frame was sent, t
 
 // The UI Disconnect during an operation (a write, a save, a run, a reboot action): its outcome is
 // unknown. The unsaved list carries the same mark; this alert also shows on the connect screen.
-export function disconnectedFlightNote(flight: InFlightTask): LiveNote {
-  return { tone: 'alert', text: `${flight.label}: outcome unknown (Disconnect was pressed while it was in progress).`
-    + `${flight.selfSaving ? ' It saves itself, so it may already be saved.' : ''} Read this keyboard again before using another one.` };
+// An operation cut off by the UI Disconnect, or (`unplugged`) by the keyboard leaving the bus.
+export function disconnectedFlightNote(flight: InFlightTask, unplugged = false): LiveNote {
+  const saves = flight.selfSaving ? ' It saves itself, so it may already be saved.' : flight.saving ? ' It may already be saved.' : '';
+  return unplugged
+    ? { tone: 'alert', text: `${flight.label}: outcome unknown (the keyboard disconnected while it was in progress).${saves} Unsaved RAM edits on it are gone, except device settings and lighting saved by a Fn release; the next read shows what it holds.` }
+    : { tone: 'alert', text: `${flight.label}: outcome unknown (Disconnect was pressed while it was in progress).${saves} Read this keyboard again before using another one.` };
 }
 
 export function calibrationConfirmation(state: LiveState) {

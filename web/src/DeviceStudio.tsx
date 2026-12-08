@@ -85,6 +85,11 @@ export function DeviceStudio({ onTestMode }: { onTestMode: () => void }) {
     const settled = writeNote?.resolves;
     if (settled) setAlerts(list => list.filter(entry => entry.key !== settled));
   }, [writeNote, pushAlert]);
+  // An alert settled without a new note (a cut-off operation's, once its keyboard is read again).
+  useEffect(() => {
+    const settled = live.settled;
+    if (settled) setAlerts(list => list.filter(entry => entry.key !== settled));
+  }, [live.settled]);
   // The current error is shown while it is set; a dismissed one returns when a later task fails again.
   const [dismissedError, setDismissedError] = useState('');
   useEffect(() => { if (!errorText) setDismissedError(''); }, [errorText]);
@@ -95,18 +100,31 @@ export function DeviceStudio({ onTestMode }: { onTestMode: () => void }) {
 
   // Read buttons only in debug mode or with ?autoread=0: otherwise every read is automatic.
   const readButtons = debug || !autoReadEnabled();
-  // Outside debug mode Read keyboard still shows while part of the keyboard is not shown and nothing
-  // runs (no granted keyboard on open, a read that ended, a calibration or reboot that was not
-  // confirmed): there is always a way to read.
-  const incomplete = !busy && !live.autoWaiting && missingBackupImages(live.scene?.images).length > 0;
-  // After the UI Disconnect: the connect screen, until the user connects again (the chooser) or
-  // switches to test mode. Studio stays mounted, hidden, under it: the unsaved list, the saves
+  // Outside debug mode no Read button: when nothing more will be read by itself (no read running or
+  // about to start, no retry or calibration return watch pending, no calibration) and part of the
+  // keyboard is not shown, a read and its retry failed, or a calibration hold lasts, the connect
+  // screen is shown instead, as after the UI Disconnect. It does not stop automatic reads: a replug
+  // or a return to the window that reads the keyboard brings Studio back.
+  // Shown once nothing more comes by itself; left only when a read has shown the whole keyboard (a
+  // read running does not hide it, so a failing return does not flicker), on Connect or test mode.
+  const complete = missingBackupImages(live.scene?.images).length === 0;
+  const idle = !busy && !live.autoWaiting && !live.autoPending && !live.calibration;
+  const wantsConnect = !readButtons && idle && (live.held || live.readFailed || !complete);
+  const [autoConnect, setAutoConnect] = useState(false);
+  const readBack = idle && complete && !live.held && !live.readFailed;
+  useEffect(() => {
+    if (wantsConnect) setAutoConnect(true);
+    else if (readBack) setAutoConnect(false);
+  }, [wantsConnect, readBack]);
+  const connectScreen = live.userDisconnected || (!readButtons && (autoConnect || wantsConnect));
+  // The connect screen: until the user connects (the chooser) or switches to test mode, or an
+  // automatic read succeeds. Studio stays mounted, hidden, under it: the unsaved list, the saves
   // auto-save already attempted, the alerts and the last calibration run are kept for the
   // keyboard's return.
   return (<>
-    {live.userDisconnected && <Onboarding onEnter={mode => { if (mode === 'test') onTestMode(); else live.onConnect(); }}
-      alerts={alerts.map(entry => entry.text)} />}
-    <div className="studio-root" hidden={live.userDisconnected}>
+    {connectScreen && <Onboarding onEnter={mode => { if (mode === 'test') onTestMode(); else { setAutoConnect(false); live.onConnect(); } }}
+      returns={!live.userDisconnected} alerts={[...(shownError ? [shownError] : []), ...alerts.map(entry => entry.text)]} />}
+    <div className="studio-root" hidden={connectScreen}>
     <ReadButtonsContext.Provider value={readButtons}>
     <Shell title={title} section={shownSection} onSection={setSection}
       sections={['travel', 'keymap', 'lighting', 'device', 'profiles', 'calibration', ...(debug ? ['debug' as const] : [])]}
@@ -117,14 +135,13 @@ export function DeviceStudio({ onTestMode }: { onTestMode: () => void }) {
         <StatusItem label="Layer" value={layerName(layerByte(live.scene))} tone={refused ? 'busy' : undefined} />
       </>}
       actions={<>
-        {(readButtons || incomplete || (live.held && !live.calibration))
-          && <button className="primary" type="button" disabled={busy} onClick={live.onReadAll}>Read keyboard</button>}
+        {readButtons && <button className="primary" type="button" disabled={busy} onClick={live.onReadAll}>Read keyboard</button>}
         <button className="quiet" type="button" onClick={live.onDisconnect}>Disconnect</button>
         <button className="quiet debug-toggle" type="button" aria-pressed={debug} title="Show raw protocol data and raw-value controls"
           onClick={() => setDebug(value => !value)}>Debug {debug ? 'on' : 'off'}</button>
       </>}
       savebar={<SaveBar {...writes}
-        failed={failed} hold={live.progress !== null || live.calibration !== null} holdOffersSaves={live.progress !== null && planOffersSaves} notices={<>
+        failed={failed} hold={live.progress !== null || live.calibration !== null || connectScreen} holdOffersSaves={live.progress !== null && planOffersSaves} notices={<>
           <ProgressLine progress={live.progress} />
           {note && <div className="toast" key={note.text}>
             <div role={note.tone} className="toast-text"><span className="toast-main" title={note.text}>{note.text}</span>
@@ -134,7 +151,6 @@ export function DeviceStudio({ onTestMode }: { onTestMode: () => void }) {
         </>} alerts={(alerts.length > 0 || shownError) && <div className="alerts">
         {shownError && <div className="alert-strip">
           <div role="alert" className="toast-text"><span className="toast-main">{shownError}</span></div>
-          {!readButtons && live.readFailed && <button className="quiet small" type="button" disabled={busy} onClick={live.onReadAll}>Read again</button>}
           <button type="button" className="notice-close" aria-label="Dismiss" onClick={() => setDismissedError(errorText)}>×</button>
         </div>}
         {alerts.map(entry => <div className="alert-strip" key={alerts.indexOf(entry)}>
