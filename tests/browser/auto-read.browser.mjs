@@ -16,9 +16,9 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 //             between the presence check and the read (no chooser); plugged back in
 //             (with a second connect event in the same tick), Studio reads the
 //             returning keyboard once by itself, again without a settings frame.
-// disconnect: after the UI Disconnect, a replug and a focus read nothing;
-//             Connect reads the keyboard; after another Disconnect no read button
-//             shows until Debug is on, and its Read keyboard brings Disconnect back.
+// disconnect: the UI Disconnect returns to the connect screen; a replug and a
+//             focus read nothing; Request HID permission (the chooser) connects and
+//             reads; Continue in test mode from there reads nothing.
 // fps:        FPS Enhance off (the keyboard disconnects after 30 ms and returns
 //             300 ms later, while the reboot is still being verified): the read
 //             it asks for follows the reboot, one full read of the keyboard, and
@@ -60,8 +60,8 @@ export async function verifyAutoRead(page, url) {
   assert.deepEqual(replug, { stale: [0, 1, true], race: [0, 0, true], versionReads: 2, writes: [], firmware: '1.5.7', hidden: [0, 1] },
     'a stale connect event reads nothing; the returning keyboard is read once by itself');
   const disconnect = await run(page, url, 'disconnect');
-  assert.deepEqual(disconnect, { afterDisconnect: [1, true], afterConnect: [2, '1.5.7'], afterRead: [true, 3, true, false], writes: [] },
-    'after the UI Disconnect nothing is read until Connect or Read keyboard');
+  assert.deepEqual(disconnect, { screen: [true, true], afterDisconnect: [1, true], afterConnect: [2, '1.5.7', true], testMode: [2, true], writes: [] },
+    'the UI Disconnect returns to the connect screen; nothing is read until the user connects again');
   const fps = await run(page, url, 'fps');
   assert.equal(fps.writes.length, 1, 'only the FPS Enhance frame');
   assert.match(fps.writes[0], /^0802/);
@@ -464,7 +464,8 @@ async function run(page, url, scenario) {
       }
       if (scenario === 'replug') {
         fake.unplug();
-        await poll('the disconnect', () => status('firmware') === '—');
+        // The disconnect alert renders a moment after the firmware field clears: wait for both.
+        await poll('the disconnect', () => status('firmware') === '—' && document.querySelector('[role="alert"]'));
         // A connect event for a keyboard that is not there (stale) reads nothing and shows no alert.
         const requestsBefore = fake.log.requests.length;
         const alertBefore = document.querySelector('[role="alert"]')?.textContent ?? '';
@@ -514,27 +515,28 @@ async function run(page, url, scenario) {
         await poll('the read when shown', () => fake.log.versionReads === versionReads + 1 && status('firmware') === '1.5.7' && idle());
         return { stale, race, versionReads, writes: [...fake.log.writes], firmware: status('firmware'), hidden: [whileHidden, fake.log.versionReads - versionReads] };
       }
-      // disconnect
+      // disconnect: the UI Disconnect returns to the connect screen; nothing is read until the user
+      // connects again (the chooser), not even a replug or a return to the window.
       button('Disconnect').click();
-      await poll('Connect', () => button('Connect'));
+      await poll('the connect screen', () => button('Request HID permission'));
+      const screen = [!document.querySelector('nav[aria-label="Sections"]')?.checkVisibility(), button('Continue in test mode') !== undefined];
       const before = fake.log.requests.length;
       fake.unplug();
       fake.replug();
       window.dispatchEvent(new Event('focus'));
       await wait(800);
       const afterDisconnect = [fake.log.versionReads, fake.log.requests.length === before];
-      button('Connect').click();
-      await poll('the read after Connect', () => fake.log.versionReads === 2 && status('firmware') === '1.5.7' && idle());
-      const afterConnect = [fake.log.versionReads, status('firmware')];
+      button('Request HID permission').click();
+      await poll('the read after connecting', () => fake.log.versionReads === 2 && status('firmware') === '1.5.7' && idle());
+      const afterConnect = [fake.log.versionReads, status('firmware'), button('Disconnect') !== undefined];
+      // Test mode from the connect screen leaves the keyboard alone.
       button('Disconnect').click();
-      await poll('Connect again', () => button('Connect'));
-      // Read buttons show only in debug mode: none until Debug is on.
-      const hidden = !button('Read keyboard') && document.querySelectorAll('.icon-button.refresh').length === 0;
-      button('Debug off').click();
-      (await poll('Read keyboard in debug mode', () => button('Read keyboard'))).click();
-      await poll('the read after Read keyboard', () => fake.log.versionReads === 3 && status('firmware') === '1.5.7' && idle());
-      const afterRead = [hidden, fake.log.versionReads, button('Disconnect') !== undefined, button('Connect') !== undefined];
-      return { afterDisconnect, afterConnect, afterRead, writes: [...fake.log.writes] };
+      await poll('the connect screen again', () => button('Continue in test mode'));
+      button('Continue in test mode').click();
+      await poll('test mode', () => document.querySelector('nav[aria-label="Sections"]'));
+      await wait(500);
+      const testMode = [fake.log.versionReads, !button('Disconnect')];
+      return { screen, afterDisconnect, afterConnect, testMode, writes: [...fake.log.writes] };
     }, scenario);
   } finally {
     if (script) await page.cdp('Page.removeScriptToEvaluateOnNewDocument', { identifier: script.identifier });
