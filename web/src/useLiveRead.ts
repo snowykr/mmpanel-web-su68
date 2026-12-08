@@ -299,11 +299,10 @@ export function useLiveRead() {
         // The keyboard is gone: so is its firmware version in the top bar.
         setFirmware(null);
         // Calibration started and not ended: the keyboard may still be calibrating. An operation cut
-        // off: its outcome is unknown (a self-saving one may already be saved), an alert that the next
-        // full read settles. Otherwise an alert only when unsaved edits were lost; with nothing lost, a
+        // off: its outcome is unknown (a save or a self-saving one may already be saved), an alert that
+        // stays until dismissed: no read can tell whether the keyboard that returns is this one. Otherwise an alert only when unsaved edits were lost; with nothing lost, a
         // status line that the next read clears.
         const cutOff = !calibratingRef.current && flight && flight.label !== 'Calibration' ? disconnectedFlightNote(flight, true) : null;
-        if (cutOff) flightAlert.current = { note: cutOff, owner: null };
         setWriteNote(calibratingRef.current ? { tone: 'alert', text: calibrationInterruptedNote }
           : cutOff ?? (before.unsaved.length > 0 ? { tone: 'alert', text: disconnectedNote } : { tone: 'status', text: disconnectedQuietNote }));
       }
@@ -482,8 +481,7 @@ export function useLiveRead() {
   const finishingAlert = useRef<LiveNote | null>(null);
   // The alert of the UI Disconnect during another operation, with the keyboard it ran on: the next
   // full read of that keyboard settles it (the unsaved list keeps its "outcome unknown" entry).
-  // `owner` null: the keyboard left the bus during it, and any next full read shows what it holds.
-  const flightAlert = useRef<{ note: LiveNote; owner: object | null } | null>(null);
+  const flightAlert = useRef<{ note: LiveNote; owner: object } | null>(null);
   // An alert settled without a new note: the UI removes it from its list.
   const [settled, setSettled] = useState<LiveNote | null>(null);
   // After a confirmed calibration restart: its return is read on the connect event. Until then (at
@@ -664,7 +662,7 @@ export function useLiveRead() {
           fullReadRef.current !== null && state.scene !== null && isSameLiveDevice(fullReadRef.current.scene, state.scene), automatic));
         if (liveRef.current.snapshot) setBank(liveRef.current.snapshot.bank);
         clearDisconnectedNote();
-        if (flightAlert.current && (flightAlert.current.owner === null || isSameLiveDevice(flightAlert.current.owner, liveRef.current.scene))) {
+        if (flightAlert.current && isSameLiveDevice(flightAlert.current.owner, liveRef.current.scene)) {
           setSettled(flightAlert.current.note);
           flightAlert.current = null;
         }
@@ -720,13 +718,14 @@ export function useLiveRead() {
     setProgress({ label, done: 0, total });
     const families = [...new Set(plan.steps.flatMap(step => step.kind === 'write'
       ? [unsavedFamilyOf(step.request)].filter(f => f !== null) : [savedFamilyOf(step.request)]))];
-    // The flight names a save, or a self-saving write, only once its frame may have been sent: the steps
-    // run in order, so step i may have been sent once the results of the steps before it are in.
+    // The flight names a self-saving write only once its frame may have been sent (the steps run in
+    // order, so step i may have been sent once the results of the steps before it are in), and a save
+    // only once its frame is being sent (after its pre-read and checks).
     const flight: InFlightTask = { families, label, owner, macros: plan.macros };
     const reached = (sent: number) => {
       for (const step of plan.steps.slice(0, sent + 1)) {
-        if (step.kind === 'save') flight.saving = true;
-        else if (step.request.kind.startsWith('combo-')) flight.selfSaving ??= 'combo';
+        if (step.kind === 'save') continue;
+        if (step.request.kind.startsWith('combo-')) flight.selfSaving ??= 'combo';
         else if (step.request.kind === 'g24') flight.selfSaving ??= 'g24';
       }
     };
@@ -734,7 +733,7 @@ export function useLiveRead() {
     let outcome: Awaited<ReturnType<typeof runOwnedSu68Steps>> | undefined;
     return task(
       async (hid, signal) => (outcome = await runOwnedSu68Steps(hid, signal, plan.steps, plan.shown, owner, {
-        trace: record, onResult: (_, index) => { reached(index + 1); if (mounted.current) setProgress({ label, done: index + 1, total }); },
+        trace: record, onSaveSend: () => { flight.saving = true; }, onResult: (_, index) => { reached(index + 1); if (mounted.current) setProgress({ label, done: index + 1, total }); },
       })),
       value => {
         let note: LiveNote | undefined;
@@ -992,8 +991,10 @@ export function useLiveRead() {
     }
     const reads: J2w68ImageKey[] = saveReads(request);
     setWriteNote(null);
+    // It may already be saved only once its frame is being sent (after its pre-read and checks).
+    const flight: InFlightTask = { families: [savedFamilyOf(request)], label, owner };
     return task(
-      (hid, signal) => saveOwnedSu68(hid, signal, request, base, owner, { trace: record }),
+      (hid, signal) => saveOwnedSu68(hid, signal, request, base, owner, { trace: record, onSaveSend: () => { flight.saving = true; } }),
       result => {
         let note: LiveNote | undefined;
         setLive(state => { const next = afterSave(state, request, result, label, reads); note = next.note; return next.state; });
@@ -1004,7 +1005,7 @@ export function useLiveRead() {
         setLive(state => { const next = afterFailure(state, failure, label, reads); error = next.error; return next.state; });
         return error;
       },
-      { families: [savedFamilyOf(request)], label, owner, saving: true },
+      flight,
     );
   }
 

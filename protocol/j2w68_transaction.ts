@@ -1269,7 +1269,8 @@ export type J2w68SaveRequest =
   // DRIVER_ED: DEV, LIGHT_CFG, MB, MC and MT together; all five must be shown.
   | { kind: 'driver' };
 
-type J2w68SaveOptions = J2w68TransactionOptions & { saveEndTimeoutMs?: number };
+// `onSaveSend`: called just before the save frame is sent (after the pre-read and every check).
+type J2w68SaveOptions = J2w68TransactionOptions & { saveEndTimeoutMs?: number; onSaveSend?: () => void };
 
 export type J2w68SaveResult = {
   // saved: SAVE_END arrived and the readback is the saved image with the new
@@ -1428,6 +1429,7 @@ async function runJ2w68Save(
   const late: StatusRecord[] = [];
   try {
     signal.throwIfAborted();
+    options.onSaveSend?.();
     trace?.('tx', frame.data);
     result.framesSent = 1;
     await channel.send(frame.reportId, frame.data, signal);
