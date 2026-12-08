@@ -27,9 +27,11 @@ export async function verifyRestore(page, url) {
 //          unknown"; after Read keyboard and an ordinary M2 edit, auto-save still sends no 08 ca.
 // profileCutOff: the apply with "Save M2", and the keyboard leaves during its write, before the
 //          save step: the alert says the outcome is unknown and not that M2 may already be saved.
+//          profileSaveCutOff: the same, the keyboard leaving as the 08 ca save frame is sent: it says
+//          that M2 may already be saved.
 export async function verifyRestoreLeavesUnsaved(page, url) {
   return { restore: await run(page, url, 'restoreUnsaved'), profile: await run(page, url, 'profileUnsaved'), unconfirmed: await run(page, url, 'profileUnconfirmed'),
-    cutOff: await run(page, url, 'profileCutOff') };
+    cutOff: await run(page, url, 'profileCutOff'), saveCutOff: await run(page, url, 'profileSaveCutOff') };
 }
 
 // claude-k-auxlight-20261122t194020z page 0x09.
@@ -101,7 +103,7 @@ async function run(page, url, scenario) {
       const notes = [];
       await click('Request HID permission');
 
-      if (scenario === 'profile' || scenario === 'profileUnsaved' || scenario === 'profileUnconfirmed' || scenario === 'profileCutOff') {
+      if (scenario === 'profile' || scenario === 'profileUnsaved' || scenario === 'profileUnconfirmed' || scenario === 'profileCutOff' || scenario === 'profileSaveCutOff') {
         await tab('M2');
         await click('Read M2');
         await poll('M2 editor', () => document.querySelector('section[aria-label="Key editor"] h3')?.textContent.includes('M2'));
@@ -158,10 +160,12 @@ async function run(page, url, scenario) {
         }
         (await checkbox('Save M2 after the writes')).click();
         notes.push(await note('Apply profile M2 before to M2: 1 write(s) and 1 save(s), 2 verified transaction(s)'));
-        if (scenario === 'profileCutOff') {
-          // The keyboard leaves the bus as the profile write is sent: nothing more reaches it.
+        if (scenario === 'profileCutOff' || scenario === 'profileSaveCutOff') {
+          // The keyboard leaves the bus as the profile write (or the save frame) is sent: nothing more
+          // reaches it.
+          const at = scenario === 'profileCutOff' ? 0x31 : 0xca;
           window.su68FakeOptions.onWrite = logical => {
-            if (logical[1] === 0x31) {
+            if (logical[1] === at) {
               window.su68FakeOptions.onWrite = undefined;
               fake.device.opened = false;
               fake.device.sendReport = async () => { throw new DOMException('The device was disconnected.', 'NotFoundError'); };
@@ -247,6 +251,9 @@ async function run(page, url, scenario) {
       assert.match(result.alert, /^Apply profile M2 before to M2: outcome unknown \(the keyboard disconnected while it was in progress\)\. Unsaved RAM edits/);
       assert.doesNotMatch(result.alert, /may already be saved/, 'the save step was never reached');
       assert.deepEqual(result.writes.map(frame => frame.slice(0, 4)), ['0831'], 'the profile write and no save frame');
+    } else if (scenario === 'profileSaveCutOff') {
+      assert.match(result.alert, /^Apply profile M2 before to M2: outcome unknown \(the keyboard disconnected while it was in progress\)\. It may already be saved\. Unsaved RAM edits/);
+      assert.deepEqual(result.writes.map(frame => frame.slice(0, 4)), ['0831', '08ca'], 'the profile write and the save frame');
     } else if (scenario === 'profileUnconfirmed') {
       assert.equal(result.toggle, 'Auto-save on');
       assert.match(result.listed, /^1 unsaved/, 'the bank of the unconfirmed write is listed');

@@ -22,8 +22,8 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 // disconnectWrite: the UI Disconnect while a write is being sent: the connect screen shows that its
 //             outcome is unknown.
 // unplugWrite: the keyboard unplugged while a write is being sent, with nothing unsaved: the
-//             connect screen shows that its outcome is unknown, and the read of the
-//             returning keyboard settles it.
+//             connect screen shows that its outcome is unknown, and the alert stays through the
+//             read of the returning keyboard (no read tells which keyboard returned).
 // fps:        FPS Enhance off (the keyboard disconnects after 30 ms and returns
 //             300 ms later, while the reboot is still being verified): the read
 //             it asks for follows the reboot, one full read of the keyboard, and
@@ -97,7 +97,7 @@ export async function verifyAutoRead(page, url) {
   assert.equal(unplugWrite.alerts.length, 1, `one alert on the connect screen (${unplugWrite.alerts})`);
   assert.match(unplugWrite.alerts[0], /^Back Light off: outcome unknown \(the keyboard disconnected while it was in progress\)\. Unsaved RAM edits/);
   assert.equal(unplugWrite.reads, 1, 'the returning keyboard is read once by itself');
-  assert.deepEqual(unplugWrite.after, [], 'that read settles the alert');
+  assert.equal(unplugWrite.after.length, 1, 'the alert stays through that read');
   const fps = await run(page, url, 'fps');
   assert.equal(fps.writes.length, 1, 'only the FPS Enhance frame');
   assert.match(fps.writes[0], /^0802/);
@@ -739,7 +739,7 @@ async function run(page, url, scenario) {
         await wait(300);
         window.su68SlowLight = false;
         const alerts = [...document.querySelectorAll('.onboarding [role="alert"]')].filter(el => el.checkVisibility()).map(el => el.textContent);
-        // The returning keyboard is read by itself; that read settles the alert.
+        // The returning keyboard is read by itself; the alert stays.
         const reads = fake.log.versionReads;
         fake.replug();
         await poll('the read of the returning keyboard', () => fake.log.versionReads === reads + 1 && status('firmware') === '1.5.7' && idle());

@@ -378,12 +378,19 @@ test('saves: MixTop goes with 08 f2, MixEnter with 08 c5 and a token over the ed
   const top = await write(fake, { kind: 'mt-static', ...E, a: 1, r: 2, g: 3, b: 4 }, mt());
   const enter = await write(fake, { kind: 'me', ...E, patch: { mode: 4 } }, me());
   const base = { dev: unhex(bases.devInit), light: unhex(bases.lightCfg), mb: unhex(bases.mb), mc: new Uint8Array(106), mt: top.after.images.mt };
-  const driver = await runJ2w68SaveOnOpenHidDevice(fake.device, { kind: 'driver' }, base, { signal: signal(), ...fast });
+  // onSaveSend runs once, after the pre-read and checks, just before the save frame is sent.
+  const sendAt = [];
+  const writesBefore = fake.log.writes.length;
+  const driver = await runJ2w68SaveOnOpenHidDevice(fake.device, { kind: 'driver' }, base, { signal: signal(), ...fast, onSaveSend: () => sendAt.push(fake.log.writes.length) });
   assert.equal(driver.outcome, 'saved');
+  assert.deepEqual(sendAt, [writesBefore], 'called once, before the save frame');
+  assert.equal(fake.log.writes.length, writesBefore + 1);
   assert.deepEqual(driver.after.images.mt, top.after.images.mt);
   // The 08 f2 save refuses a stale MixTop image.
-  await assert.rejects(runJ2w68SaveOnOpenHidDevice(fake.device, { kind: 'driver' }, { ...base, mt: mt() }, { signal: signal(), ...fast }),
+  let refusedSend = false;
+  await assert.rejects(runJ2w68SaveOnOpenHidDevice(fake.device, { kind: 'driver' }, { ...base, mt: mt() }, { signal: signal(), ...fast, onSaveSend: () => { refusedSend = true; } }),
     /mt image no longer matches/);
+  assert.equal(refusedSend, false, 'a save refused at its pre-read sends nothing and never calls onSaveSend');
   const saved = await runJ2w68SaveOnOpenHidDevice(fake.device, { kind: 'mix-enter' }, { me: enter.after.images.me }, { signal: signal(), ...fast });
   assert.equal(saved.outcome, 'saved');
   const token = j2w68Crc32(enter.after.images.me.subarray(4));
