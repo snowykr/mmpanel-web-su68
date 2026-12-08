@@ -7,7 +7,7 @@ import {
 } from './liveReadSession';
 import {
   adoptFullRead, adoptScene, adoptSnapshot, afterBatch, afterRun, saveReads, afterBatchFailure, afterFailure, afterDevReboot, afterMagneticEdit, afterSave, afterWrite, afterWriteBatch,
-  disconnectedNote, driverRamOnlyNote, emptyLiveState, forgetMacroSteps, hidDisconnected, isPreSendFailure, knownMacroSteps, ramOnlyNote, saveBase, savedFamilyOf, sessionDisconnected,
+  disconnectedFlightNote, disconnectedNote, driverRamOnlyNote, emptyLiveState, forgetMacroSteps, hidDisconnected, isPreSendFailure, knownMacroSteps, ramOnlyNote, saveBase, savedFamilyOf, sessionDisconnected,
   afterCalibration, calibrationConfirmation, calibrationEndUnknownNote, calibrationInterruptedNote, rebootConfirmation, rebootSettingLabel, rebootedState, unsavedFamilyOf, writeBase, type InFlightTask, type LiveNote, type LiveState, type WriteBatchStep,
 } from './liveState';
 import { lightPageSelector, readCounterStrakeMode, readProgrammingBindings } from '../../protocol/j2w68_page_probe';
@@ -340,6 +340,13 @@ export function useLiveRead() {
         readPending.current = false;
         pendingFromFocus.current = false;
         setTimeout(() => requestReadRef.current(fromFocus), 0);
+        // That read stands for a retry deferred behind this task too.
+        retry.current.deferred = false;
+      } else if (retry.current.deferred && mounted.current && !active.current) {
+        // A retry that was due while this task ran: it runs now, still marked as the retry (a task
+        // that is not a full read, such as a page or CRC read, does not stand for it).
+        retry.current.deferred = false;
+        setTimeout(() => requestReadRef.current(true, true), 0);
       }
     }
   }
@@ -361,6 +368,9 @@ export function useLiveRead() {
   function requestRead(fromFocus = false, viaRetry = false) {
     if (autoReadBlocked()) { setAutoWaiting(false); return; }
     if (fromFocus && document.visibilityState !== 'visible') return;
+    // The retry is not queued with other requests (replayed, it would lose its mark and could arm
+    // another retry): it is deferred and runs, still marked, when the running task ends.
+    if (viaRetry && (active.current || expectingReboot.current !== null)) { retry.current.deferred = true; return; }
     setAutoWaiting(true);
     if (active.current || expectingReboot.current !== null) { queueRead(fromFocus); return; }
     // Only a granted SU68 that is present: a read never opens Chrome's chooser by itself.
@@ -381,7 +391,8 @@ export function useLiveRead() {
       presenceCheck.current = false;
       if (!present && recheck.current && mounted.current && !stale()) { recheck.current = false; requestReadRef.current(check.current.focusOnly); return; }
       if (!present || !mounted.current || autoReadBlocked() || stale()) { setAutoWaiting(false); return; }
-      if (active.current) queueRead(check.current.focusOnly); else void readKeyboard(true, undefined, viaRetry);
+      if (active.current && viaRetry && !recheck.current) { retry.current.deferred = true; setAutoWaiting(false); return; }
+      if (active.current) queueRead(check.current.focusOnly); else void readKeyboard(true, undefined, viaRetry && !recheck.current);
     })();
   }
   const requestReadRef = useRef(requestRead);
@@ -392,14 +403,23 @@ export function useLiveRead() {
   // (requestRead with fromFocus), so the calibration hold, the UI Disconnect, a hidden tab and a
   // leave during its presence check still drop it. Nothing is spent when it does not run: hidden at
   // its time (the return to view reads, and that read's failure arms a new one), or a full read
-  // already running (that read decides).
-  const retry = useRef<{ timer: ReturnType<typeof setTimeout> | null }>({ timer: null });
-  function stopRetry() { if (retry.current.timer !== null) clearTimeout(retry.current.timer); retry.current.timer = null; }
+  // running (that read decides). Due while another task runs (a write, a save, a page or CRC read),
+  // it is deferred and runs, still marked as the retry, when that task ends.
+  // `suspended`: waiting or deferred when the window was left; the return to the window runs it.
+  const retry = useRef<{ timer: ReturnType<typeof setTimeout> | null; deferred: boolean; suspended: boolean }>({ timer: null, deferred: false, suspended: false });
+  function stopRetry() {
+    if (retry.current.timer !== null) clearTimeout(retry.current.timer);
+    retry.current.timer = null;
+    retry.current.deferred = false;
+    retry.current.suspended = false;
+  }
+  const stopRetryRef = useRef(stopRetry);
   function armRetry() {
     stopRetry();
     retry.current.timer = setTimeout(() => {
       retry.current.timer = null;
       if (!mounted.current || document.visibilityState !== 'visible' || fullReadActive.current) return;
+      // (requestRead defers it while another task runs.)
       requestReadRef.current(true, true);
     }, readRetryMs);
   }
@@ -418,6 +438,8 @@ export function useLiveRead() {
   const calibrationEndAt = useRef(0);
   // The alert of the calibration being watched, settled by a read of the returning keyboard.
   const returnAlert = useRef<LiveNote | null>(null);
+  // The alert of the UI Disconnect while the end frame's task ran.
+  const finishingAlert = useRef<LiveNote | null>(null);
   // The hold a read of the returning keyboard may end, once its calibration check is shown.
   const returnHold = useRef<string | null>(null);
   function watchReturn(token: string) {
@@ -459,14 +481,23 @@ export function useLiveRead() {
       if (document.visibilityState !== 'visible') return;
       // A value being typed or dragged, or chosen and not applied (a choice holds only on its image).
       if (document.querySelector('[data-editing], [data-draft]')) { arm(); return; }
+      // A retry suspended by leaving runs now, still marked as the retry.
+      if (retry.current.suspended) { retry.current.suspended = false; if (!fullReadActive.current) requestReadRef.current(true, true); return; }
       // A full read running now (or started within the interval) is this return's read.
       if (fullReadActive.current || performance.now() - lastFullRead.current < focusReadMinMs) return;
       requestReadRef.current(true);
     };
-    // Leaving the window drops a return's read that is waiting, queued behind a task or in its presence check.
+    // Leaving the window drops a return's read that is waiting, queued behind a task or in its presence
+    // check, and suspends the retry of a failed read, waiting or deferred behind a task.
     const leave = () => {
       if (timer !== null) { clearTimeout(timer); timer = null; }
       leftCount.current += 1;
+      // A retry waiting or deferred is suspended, not dropped: a quick return within the focus
+      // interval reads nothing by itself, so the return runs it instead (fire, below).
+      // A retry already suspended stays so: blur and a hidden visibilitychange both arrive here.
+      const pending = retry.current.timer !== null || retry.current.deferred || retry.current.suspended;
+      stopRetryRef.current();
+      if (pending) retry.current.suspended = true;
       if (readPending.current && pendingFromFocus.current) { readPending.current = false; pendingFromFocus.current = false; }
     };
     const cancel = leave;
@@ -512,8 +543,15 @@ export function useLiveRead() {
     setProgress(null);
     setPageCrcs(null);
     setPage(null);
-    setWriteNote(wasCalibrating ? { tone: 'alert', text: calibrationInterruptedNote }
-      : wasFinishing ? { tone: 'alert', text: calibrationEndUnknownNote } : null);
+    // An operation in progress: its outcome is unknown, said here, where its own callback no longer
+    // runs, and shown on the connect screen too (before another keyboard can be chosen).
+    const note: LiveNote | null = wasCalibrating ? { tone: 'alert', text: calibrationInterruptedNote }
+      : wasFinishing ? { tone: 'alert', text: calibrationEndUnknownNote }
+      // A calibration neither pressing keys nor finishing is in its pre-read: no frame was sent.
+      : flight && flight.label !== 'Calibration' ? disconnectedFlightNote(flight) : null;
+    setWriteNote(note);
+    // The finishing calibration's alert is settled by a later check that verifies its run.
+    if (wasFinishing) finishingAlert.current = note;
     traceBuffer.current!.clear();
     setTrace([]);
     setError(null);
@@ -756,6 +794,8 @@ export function useLiveRead() {
         // Fail closed: without a stored hold, a reload could read a keyboard that is calibrating.
         token = setHold();
         if (token === null) throw new Error(calibrationHoldRefused);
+        // An earlier run's alert is not this run's to settle.
+        finishingAlert.current = null;
         return calibrateOwnedSu68(hid, signal, { dev, cal }, owner, {
         trace: record, finish,
         onStarted: () => { started = true; calibratingRef.current = true; setCalibration({ phase: 'running', done: [], lows: new Map() }); },
@@ -840,8 +880,11 @@ export function useLiveRead() {
     }
     setCalibrationRun(null);
     if (hold !== null) releaseHold(hold);
-    setWriteNote({ tone: check.kind === 'mismatch' ? 'alert' : 'status', text: j2w68CalibrationCheckText(check), resolves: returnAlert.current ?? undefined });
+    // The alert of a Disconnect while finishing is settled only by a check that verifies the run.
+    const settles = returnAlert.current ?? (check.kind === 'verified' ? finishingAlert.current : null);
+    setWriteNote({ tone: check.kind === 'mismatch' ? 'alert' : 'status', text: j2w68CalibrationCheckText(check), resolves: settles ?? undefined });
     returnAlert.current = null;
+    finishingAlert.current = null;
   }, [calibrationRun, shownCal]);
 
   // Counter-strafe: planned from the shown images before any I/O (liveCounterStrafe.ts).
