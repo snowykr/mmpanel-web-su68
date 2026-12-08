@@ -273,6 +273,12 @@ export function useLiveRead() {
     // restart or a reboot) is read by itself.
     const onConnect = (event: Event) => {
       const device = (event as Event & { device?: HidDeviceMetadata }).device;
+      // An SU68 arriving after the calibrated keyboard left: the return the watch reads (a new
+      // device object; no property tells which unit it is).
+      if (device && isSu68SettingsDevice(device)) {
+        connectedSinceEnd.current = true;
+        if (returnWatch.current?.left) returnWatch.current.returned = true;
+      }
       // A hidden tab leaves the keyboard alone (MMPanel may be using it); its return to view reads.
       if (device && isSu68SettingsDevice(device) && document.visibilityState !== 'hidden') requestReadRef.current();
     };
@@ -392,24 +398,29 @@ export function useLiveRead() {
   }
 
   // After an end frame whose restart was not confirmed: the keyboard may still restart (measured
-  // within about 5 s). Once it has left the bus, its return is read every second for up to 10 s; a
+  // within about 5 s). Once it has left the bus and an SU68 has connected again, that return is
+  // read (tried every second until 10 s after the end frame) when it is the only SU68 present; a
   // read that succeeds ends this calibration's hold. A keyboard that never leaves may still be
   // calibrating, and is not read.
-  const returnWatch = useRef<{ token: string; until: number; left: boolean; timer: ReturnType<typeof setInterval> } | null>(null);
+  const returnWatch = useRef<{ token: string; until: number; left: boolean; returned: boolean; timer: ReturnType<typeof setInterval> } | null>(null);
   function stopReturnWatch() { if (returnWatch.current) clearInterval(returnWatch.current.timer); returnWatch.current = null; }
   // The 10 s count from the end frame (calibrationEndAt, set just before it is sent).
   const calibrationEndAt = useRef(0);
+  const connectedSinceEnd = useRef(false);
   // The alert of the calibration being watched, settled by a read of the returning keyboard.
   const returnAlert = useRef<LiveNote | null>(null);
   function watchReturn(token: string, left: boolean) {
     stopReturnWatch();
-    returnWatch.current = { token, left, until: calibrationEndAt.current + calibrationReturnMs, timer: setInterval(() => { void probeReturn(); }, calibrationReturnStepMs) };
+    // `left` from the result: it left during the 3 s wait, and may have connected again since.
+    returnWatch.current = { token, left, returned: left && connectedSinceEnd.current, until: calibrationEndAt.current + calibrationReturnMs, timer: setInterval(() => { void probeReturn(); }, calibrationReturnStepMs) };
   }
   async function probeReturn() {
     const watch = returnWatch.current;
     if (!watch) return;
     if (performance.now() > watch.until || !mounted.current || userDisconnectedRef.current || !autoReadEnabled()) { stopReturnWatch(); return; }
-    if (!watch.left || active.current || presenceCheck.current || document.visibilityState !== 'visible') return;
+    // Only after an SU68 connected once the calibrated keyboard left (a polled count alone would
+    // read another unit still plugged in), and only while exactly one is present.
+    if (!watch.left || !watch.returned || active.current || presenceCheck.current || document.visibilityState !== 'visible') return;
     const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
     const present = (await hid?.getDevices?.().catch(() => []) ?? []).filter(isSu68SettingsDevice).length === 1;
     if (!present || returnWatch.current !== watch || active.current) return;
@@ -746,6 +757,7 @@ export function useLiveRead() {
           // Kept until the next calibration, a page reload, or the check of the next read is shown.
           if (mounted.current) setCalibrationRun(run);
           calibrationEndAt.current = performance.now();
+          connectedSinceEnd.current = false;
           calibratingRef.current = false;
           finishingRef.current = true;
           expectingReboot.current = 'Calibration';
