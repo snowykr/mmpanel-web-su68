@@ -56,8 +56,8 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 //             view, the failing read arms a new retry, which reads the keyboard.
 // retryOverlap: a full read (from a connect) runs when the retry is due and
 //             succeeds: no read follows it.
-// retryQueued: a slow write runs when a retry is due: the retry is dropped, not
-//             queued behind the write, so no full read follows it.
+// retryQueued: a slow write runs when a retry is due: the retry runs when the write
+//             ends, still marked as the retry, so its failure arms no other.
 // retryPresenceHidden: the tab is hidden while the retry's presence check is
 //             pending: no read starts.
 // early:      Studio opens, but the keyboard leaves before its first read; it returns
@@ -117,7 +117,7 @@ export async function verifyAutoRead(page, url) {
   const retryOverlap = await run(page, url, 'retryOverlap');
   assert.deepEqual(retryOverlap, { versionReads: 1, rejected: 1, writes: 0 }, 'a retry due during a running full read adds no read after it');
   const retryQueued = await run(page, url, 'retryQueued');
-  assert.deepEqual(retryQueued, { writeSpannedRetry: true, readsAfter: 0, rejected: 2 }, 'a retry due during a write is dropped, not queued behind it');
+  assert.deepEqual(retryQueued, { writeSpannedRetry: true, failedFullReads: 2, writes: 1 }, 'a retry due during a write runs after it, still marked as the retry (its failure arms no other)');
   const retryPresenceHidden = await run(page, url, 'retryPresenceHidden');
   assert.deepEqual(retryPresenceHidden, { versionReads: 0, rejected: 1, writes: 0 }, 'hidden during the retry\'s presence check: no read starts');
   const early = await run(page, url, 'early');
@@ -139,6 +139,12 @@ async function run(page, url, scenario) {
       // focus: a slow Back Light write when the check asks for one (window.su68SlowLight).
       sendDelayMs: logical => logical[0] === 0x08 && logical[1] === 0x11 && window.su68SlowLight ? 1500 : 0, sendRejects(logical) {
       // retry: the next window.su68RejectReads sends fail (a keyboard held by another program).
+      // retryQueued: full reads fail at their layer-1 page request (page 0x02), which a Back Light
+      // write never reads.
+      if (scenario === 'retryQueued' && window.su68RejectLayer1 && logical[0] === 0x08 && logical[1] === 0x00 && logical[2] === 0x02) {
+        window.su68Layer1Rejected = (window.su68Layer1Rejected ?? 0) + 1;
+        return true;
+      }
       if (scenario.startsWith('retry') && window.su68RejectReads > 0) { window.su68RejectReads--; window.su68Rejected = (window.su68Rejected ?? 0) + 1; return true; }
       // saveThrows: Save M1 (08 c9) fails to send.
       if (scenario !== 'saveThrows' || logical[0] !== 0x08 || logical[1] !== 0xc9) return false;
@@ -267,29 +273,27 @@ async function run(page, url, scenario) {
         return { versionReads: fake.log.versionReads, rejected: window.su68Rejected, writes: fake.log.writes.length };
       }
       if (scenario === 'retryQueued') {
-        // The read on open fails and its retry reads the keyboard. A later read fails, and a slow
-        // write is running when its retry is due: the retry is dropped, not queued behind the write,
-        // so no full read follows the write.
+        // The read on open fails and its retry reads the keyboard. Later full reads fail; a slow Back
+        // Light write is running when the retry is due: the retry is deferred, runs when the write
+        // ends, still marked as the retry, so its failure arms no other.
         await poll('the failed read', () => window.su68Rejected === 1 && idle());
         await poll('the retry', () => status('firmware') === '1.5.7' && idle(), 200);
         (await poll('Lighting', () => [...document.querySelectorAll('nav[aria-label="Sections"] button')].find(el => el.textContent.trim().endsWith('Lighting')))).click();
         await wait(3100);
-        window.su68RejectReads = 1;
+        window.su68RejectLayer1 = true;
         window.dispatchEvent(new Event('focus'));
-        await poll('the second failed read', () => window.su68Rejected === 2 && idle());
+        await poll('the second failed read', () => window.su68Layer1Rejected === 1 && idle());
         const failedAt = performance.now();
         await wait(2000);
         window.su68SlowLight = true;
-        const fullReads = () => fake.log.requests.join(',').split('2,4,19,').length - 1;
-        const reads = fullReads();
         (await poll('Back Light', () => document.querySelector('[role="switch"][aria-label="Back Light"]:not([disabled])'))).click();
         await poll('the slow write', () => fake.log.writes.length === 1);
         const startedAt = performance.now() - failedAt;
         await poll('the end of the slow write', () => idle() && document.querySelector('[role="switch"][aria-label="Back Light"]:not([disabled])'), 400);
         const endedAt = performance.now() - failedAt;
         window.su68SlowLight = false;
-        await wait(4500);
-        return { writeSpannedRetry: startedAt < 2700 && endedAt > 3200, readsAfter: fullReads() - reads, rejected: window.su68Rejected };
+        await wait(5000);
+        return { writeSpannedRetry: startedAt < 2700 && endedAt > 3200, failedFullReads: window.su68Layer1Rejected, writes: fake.log.writes.length };
       }
       if (scenario === 'retryPresenceHidden') {
         // The tab is hidden while the retry's presence check is pending: no read starts.

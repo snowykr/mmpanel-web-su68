@@ -340,6 +340,13 @@ export function useLiveRead() {
         readPending.current = false;
         pendingFromFocus.current = false;
         setTimeout(() => requestReadRef.current(fromFocus), 0);
+        // That read stands for a retry deferred behind this task too.
+        retry.current.deferred = false;
+      } else if (retry.current.deferred && mounted.current && !active.current) {
+        // A retry that was due while this task ran: it runs now, still marked as the retry (a task
+        // that is not a full read, such as a page or CRC read, does not stand for it).
+        retry.current.deferred = false;
+        setTimeout(() => requestReadRef.current(true, true), 0);
       }
     }
   }
@@ -361,9 +368,9 @@ export function useLiveRead() {
   function requestRead(fromFocus = false, viaRetry = false) {
     if (autoReadBlocked()) { setAutoWaiting(false); return; }
     if (fromFocus && document.visibilityState !== 'visible') return;
-    // The retry is never queued behind a task: replayed later it would lose its mark and could arm
-    // another retry. A task running now reads or verifies the keyboard itself.
-    if (viaRetry && (active.current || expectingReboot.current !== null)) return;
+    // The retry is not queued with other requests (replayed, it would lose its mark and could arm
+    // another retry): it is deferred and runs, still marked, when the running task ends.
+    if (viaRetry && (active.current || expectingReboot.current !== null)) { retry.current.deferred = true; return; }
     setAutoWaiting(true);
     if (active.current || expectingReboot.current !== null) { queueRead(fromFocus); return; }
     // Only a granted SU68 that is present: a read never opens Chrome's chooser by itself.
@@ -384,7 +391,7 @@ export function useLiveRead() {
       presenceCheck.current = false;
       if (!present && recheck.current && mounted.current && !stale()) { recheck.current = false; requestReadRef.current(check.current.focusOnly); return; }
       if (!present || !mounted.current || autoReadBlocked() || stale()) { setAutoWaiting(false); return; }
-      if (active.current && viaRetry && !recheck.current) { setAutoWaiting(false); return; }
+      if (active.current && viaRetry && !recheck.current) { retry.current.deferred = true; setAutoWaiting(false); return; }
       if (active.current) queueRead(check.current.focusOnly); else void readKeyboard(true, undefined, viaRetry && !recheck.current);
     })();
   }
@@ -395,15 +402,17 @@ export function useLiveRead() {
   // failed read that was not itself the retry. It is a request like a return to the window
   // (requestRead with fromFocus), so the calibration hold, the UI Disconnect, a hidden tab and a
   // leave during its presence check still drop it. Nothing is spent when it does not run: hidden at
-  // its time (the return to view reads, and that read's failure arms a new one), or any task running
-  // (a full read decides; a write or save reads or verifies the keyboard itself). It is never queued.
-  const retry = useRef<{ timer: ReturnType<typeof setTimeout> | null }>({ timer: null });
-  function stopRetry() { if (retry.current.timer !== null) clearTimeout(retry.current.timer); retry.current.timer = null; }
+  // its time (the return to view reads, and that read's failure arms a new one), or a full read
+  // running (that read decides). Due while another task runs (a write, a save, a page or CRC read),
+  // it is deferred and runs, still marked as the retry, when that task ends.
+  const retry = useRef<{ timer: ReturnType<typeof setTimeout> | null; deferred: boolean }>({ timer: null, deferred: false });
+  function stopRetry() { if (retry.current.timer !== null) clearTimeout(retry.current.timer); retry.current.timer = null; retry.current.deferred = false; }
   function armRetry() {
     stopRetry();
     retry.current.timer = setTimeout(() => {
       retry.current.timer = null;
       if (!mounted.current || document.visibilityState !== 'visible' || fullReadActive.current) return;
+      // (requestRead defers it while another task runs.)
       requestReadRef.current(true, true);
     }, readRetryMs);
   }
