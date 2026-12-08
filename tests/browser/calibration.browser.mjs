@@ -75,6 +75,8 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 //               replug reads nothing.
 // autoHiddenProbe: the slow restart, with the tab hidden while the watch's presence
 //               check is pending: no read starts; the hold stays.
+// autoHiddenSelect: the same, hidden instead while the read's own enumeration (after the watch's
+//               check) is pending: the keyboard is not opened.
 // autoExplicit: two SU68s during the slow restart (nothing read); the other one goes
 //               and the user presses Read keyboard: verified, the hold ends, and the
 //               watch reads no more.
@@ -83,9 +85,17 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 // endRejected:  (?autoread=0) the end frame lands and the keyboard restarts, but its send
 //               rejects: not confirmed, and the hold stays; Read keyboard then
 //               checks the run, settles the alert and ends the hold.
+// Two checks, each within the runner's time limit per check.
 export async function verifyCalibration(page, url) {
   const out = {};
-  for (const scenario of ['applied', 'unconfirmed', 'otherUnit', 'partial', 'none', 'unplug', 'disconnect', 'finishing', 'finishingVerified', 'auto', 'autoStuck', 'noStorage', 'preReadUnplug', 'preReadOtherTab', 'endRejected', 'autoInherited', 'autoSlowRestart', 'autoTwoUnits', 'autoConnectFirst', 'autoEndRejected', 'autoHiddenProbe', 'autoExplicit', 'autoOtherUnit', 'autoTransient', 'autoTransientSilent', 'autoTransientLate']) out[scenario] = await run(page, url, scenario);
+  for (const scenario of ['applied', 'unconfirmed', 'otherUnit', 'partial', 'none', 'unplug', 'disconnect', 'finishing', 'finishingVerified', 'auto', 'autoStuck', 'noStorage', 'preReadUnplug', 'preReadOtherTab', 'endRejected']) out[scenario] = await run(page, url, scenario);
+  return out;
+}
+
+// After an end frame whose restart was not confirmed: the return watch.
+export async function verifyCalibrationReturn(page, url) {
+  const out = {};
+  for (const scenario of ['autoInherited', 'autoSlowRestart', 'autoTwoUnits', 'autoConnectFirst', 'autoEndRejected', 'autoHiddenProbe', 'autoExplicit', 'autoOtherUnit', 'autoTransient', 'autoTransientSilent', 'autoTransientLate', 'autoHiddenSelect']) out[scenario] = await run(page, url, scenario);
   return out;
 }
 
@@ -102,7 +112,7 @@ async function run(page, url, scenario) {
   assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
   function installMock(origin, createFake, pages, scenario) {
     if (location.origin !== origin) return;
-    const fake = createFake({ pages }, { rebootDisconnectMs: scenario === 'finishing' || scenario === 'finishingVerified' ? 2000 : scenario === 'autoConnectFirst' || scenario.startsWith('autoTransient') ? 5000 : ['autoSlowRestart', 'autoTwoUnits', 'autoHiddenProbe', 'autoExplicit', 'autoOtherUnit'].includes(scenario) ? 4000 : 30, rebootReconnectMs: 300, rebootNoDisconnect: scenario === 'autoStuck', rebootNoReconnect: scenario === 'autoConnectFirst' || scenario.startsWith('autoTransient'), calibrationNoStore: scenario === 'unconfirmed',  calibrationOtherUnit: scenario === 'otherUnit' || scenario === 'autoOtherUnit' });
+    const fake = createFake({ pages }, { rebootDisconnectMs: scenario === 'finishing' || scenario === 'finishingVerified' ? 2000 : scenario === 'autoConnectFirst' || scenario.startsWith('autoTransient') ? 5000 : ['autoSlowRestart', 'autoTwoUnits', 'autoHiddenProbe', 'autoHiddenSelect', 'autoExplicit', 'autoOtherUnit'].includes(scenario) ? 4000 : 30, rebootReconnectMs: 300, rebootNoDisconnect: scenario === 'autoStuck', rebootNoReconnect: scenario === 'autoConnectFirst' || scenario.startsWith('autoTransient'), calibrationNoStore: scenario === 'unconfirmed',  calibrationOtherUnit: scenario === 'otherUnit' || scenario === 'autoOtherUnit' });
     Object.defineProperty(navigator, 'hid', { value: fake.hid });
     window.su68Fake = fake;
     // noStorage: the browser refuses site storage (writes throw).
@@ -216,7 +226,7 @@ async function run(page, url, scenario) {
         fake.hid.dispatchEvent(Object.assign(new Event('connect'), { device: fake.device }));
         await new Promise(resolve => setTimeout(resolve, 300));
       }
-      const pressed = ['applied', 'otherUnit', 'unconfirmed', 'auto', 'autoStuck', 'autoInherited', 'autoSlowRestart', 'autoTwoUnits', 'autoConnectFirst', 'autoHiddenProbe', 'autoExplicit', 'autoOtherUnit', 'finishingVerified', 'autoTransient', 'autoTransientSilent', 'autoTransientLate'].includes(scenario) ? 68 : scenario === 'partial' || scenario === 'finishing' ? 3 : scenario === 'none' ? 0 : 2;
+      const pressed = ['applied', 'otherUnit', 'unconfirmed', 'auto', 'autoStuck', 'autoInherited', 'autoSlowRestart', 'autoTwoUnits', 'autoConnectFirst', 'autoHiddenProbe', 'autoExplicit', 'autoOtherUnit', 'finishingVerified', 'autoTransient', 'autoTransientSilent', 'autoTransientLate', 'autoHiddenSelect'].includes(scenario) ? 68 : scenario === 'partial' || scenario === 'finishing' ? 3 : scenario === 'none' ? 0 : 2;
       for (let i = 0; i < pressed; i++) fake.pressCalibrationKey(i);
       const count = await note(`${pressed} of 68 done`);
       await poll('done keys', () => doneKeys() === pressed);
@@ -289,6 +299,33 @@ async function run(page, url, scenario) {
         fake.hid.getDevices = getDevices;
         return result;
       }
+      if (scenario === 'autoHiddenSelect') {
+        // The keyboard leaves and returns; the watch's check finds it, and the tab is hidden while the
+        // read's own enumeration is pending: the keyboard is not opened, then or later in the window.
+        notes.push(await note('Calibration was not confirmed'));
+        const getDevices = fake.hid.getDevices;
+        let probed = false;
+        let selecting = false;
+        fake.hid.getDevices = async () => {
+          // (The read's selection runs under the probe too, so its stack names probeReturn as well.)
+          const stack = new Error().stack ?? '';
+          if (!/requestSu68Device/.test(stack)) { if (/probeReturn/.test(stack)) probed = true; return getDevices(); }
+          if (!probed || selecting) return getDevices();
+          selecting = true;
+          Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+          await new Promise(resolve => setTimeout(resolve, 300));
+          return getDevices();
+        };
+        const requestsBefore = fake.log.requests.length;
+        await poll('the read\'s enumeration', () => selecting);
+        await new Promise(resolve => setTimeout(resolve, 9000));
+        const result = { scenario, notes, probed, selecting, opened: fake.device.opened, requests: fake.log.requests.length - requestsBefore,
+          held: Object.keys(localStorage).filter(key => key.startsWith('su68.calibrationHold')).sort(),
+          writes: fake.log.writes.slice(writesBefore), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
+        delete document.visibilityState;
+        fake.hid.getDevices = getDevices;
+        return result;
+      }
       if (scenario === 'autoExplicit') {
         // Two SU68s while the keyboard leaves and returns (nothing read); then the other one goes and
         // the user reads at once: that read checks the run and ends the watch, which reads no more.
@@ -336,9 +373,11 @@ async function run(page, url, scenario) {
         if (scenario === 'autoTransientLate') {
           fake.hid.getDevices = async () => {
             const base = await getDevices();
-            if (/probeReturn/.test(new Error().stack ?? '')) { probed = true; return [...base, unitB]; }
-            if (probed) selected++;
-            return probed ? [...base, unitB, unitC] : [...base, unitB];
+            // (The read's selection runs under the probe too, so its stack names probeReturn as well.)
+            const stack = new Error().stack ?? '';
+            if (/requestSu68Device/.test(stack) && probed) { selected++; return [...base, unitB, unitC]; }
+            if (/probeReturn/.test(stack)) probed = true;
+            return [...base, unitB];
           };
           fake.hid.dispatchEvent(Object.assign(new Event('connect'), { device: unitB }));
           await new Promise(resolve => setTimeout(resolve, 3000));
@@ -576,6 +615,14 @@ async function run(page, url, scenario) {
     if (scenario === 'autoHiddenProbe') {
       assert.deepEqual(result.writes, [START, END], 'each frame once');
       assert.equal(result.requests, 0, 'hidden during the presence check: no read starts');
+      assert.equal(result.held.length, 1, 'the hold stays');
+      return result;
+    }
+    if (scenario === 'autoHiddenSelect') {
+      assert.deepEqual(result.writes, [START, END], 'each frame once');
+      assert.ok(result.probed && result.selecting, 'the watch found the keyboard and the read enumerated');
+      assert.equal(result.opened, false, 'hidden during the read\'s enumeration: the keyboard is not opened');
+      assert.equal(result.requests, 0, 'nothing is read');
       assert.equal(result.held.length, 1, 'the hold stays');
       return result;
     }

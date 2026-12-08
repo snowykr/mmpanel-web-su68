@@ -111,7 +111,7 @@ function grantedOnly(hid: LiveHid): LiveHid {
 
 // The same, for the read of the keyboard returning after calibration: the read selects from this
 // enumeration and opens at once. It goes ahead only if `device` is the one SU68 listed and is still
-// the one awaited (`wanted`, checked after the enumeration). Two or more SU68s are passed on whole,
+// the one awaited (`wanted`, checked after the enumeration; the tab hidden meanwhile reads nothing). Two or more SU68s are passed on whole,
 // so the selection refuses them; any other case lists no SU68 and the read ends quietly.
 function onlyDevice(hid: LiveHid, device: object, wanted: () => boolean): LiveHid {
   return {
@@ -518,7 +518,8 @@ export function useLiveRead() {
     if (!present || returnWatch.current !== watch || active.current || !mounted.current || userDisconnectedRef.current
       || document.visibilityState !== 'visible' || endTrack.current !== track || track.returned !== returned) return;
     await readKeyboard(true, watch.token, false, returned,
-      () => returnWatch.current === watch && endTrack.current === track && track.returned === returned);
+      () => returnWatch.current === watch && endTrack.current === track && track.returned === returned
+        && document.visibilityState === 'visible');
   }
 
   // Back to the window (focus, or the tab shown again): read the keyboard again, to show what was
