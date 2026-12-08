@@ -57,6 +57,9 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 // autoConnectFirst: another SU68 connects after the end but before the calibrated
 //               keyboard leaves (4 s), which never comes back: that connect is not
 //               its return, so the other unit is never opened; hold and alert stay.
+// autoEndRejected: endRejected with automatic reads: the keyboard leaves and returns
+//               during the 3 s wait (before the watch starts) and is read by itself;
+//               the check settles the alert and the read ends the hold.
 // autoInherited: the auto flow with an unresolved hold already stored: after the
 //               confirmed restart that hold remains and nothing is read by itself.
 // endRejected:  (?autoread=0) the end frame lands and the keyboard restarts, but its send
@@ -64,7 +67,7 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 //               checks the run, settles the alert and ends the hold.
 export async function verifyCalibration(page, url) {
   const out = {};
-  for (const scenario of ['applied', 'unconfirmed', 'otherUnit', 'partial', 'none', 'unplug', 'disconnect', 'finishing', 'auto', 'autoStuck', 'noStorage', 'preReadUnplug', 'preReadOtherTab', 'endRejected', 'autoInherited', 'autoSlowRestart', 'autoTwoUnits', 'autoConnectFirst']) out[scenario] = await run(page, url, scenario);
+  for (const scenario of ['applied', 'unconfirmed', 'otherUnit', 'partial', 'none', 'unplug', 'disconnect', 'finishing', 'auto', 'autoStuck', 'noStorage', 'preReadUnplug', 'preReadOtherTab', 'endRejected', 'autoInherited', 'autoSlowRestart', 'autoTwoUnits', 'autoConnectFirst', 'autoEndRejected']) out[scenario] = await run(page, url, scenario);
   return out;
 }
 
@@ -81,7 +84,7 @@ async function run(page, url, scenario) {
   assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
   function installMock(origin, createFake, pages, scenario) {
     if (location.origin !== origin) return;
-    const fake = createFake({ pages }, { rebootDisconnectMs: scenario === 'finishing' ? 2000 : ['autoSlowRestart', 'autoTwoUnits', 'autoConnectFirst'].includes(scenario) ? 4000 : 30, rebootReconnectMs: 300, rebootNoDisconnect: scenario === 'autoStuck', rebootNoReconnect: scenario === 'autoConnectFirst', calibrationNoStore: scenario === 'unconfirmed',  calibrationOtherUnit: scenario === 'otherUnit' });
+    const fake = createFake({ pages }, { rebootDisconnectMs: scenario === 'finishing' ? 2000 : scenario === 'autoConnectFirst' ? 5000 : ['autoSlowRestart', 'autoTwoUnits'].includes(scenario) ? 4000 : 30, rebootReconnectMs: 300, rebootNoDisconnect: scenario === 'autoStuck', rebootNoReconnect: scenario === 'autoConnectFirst', calibrationNoStore: scenario === 'unconfirmed',  calibrationOtherUnit: scenario === 'otherUnit' });
     Object.defineProperty(navigator, 'hid', { value: fake.hid });
     window.su68Fake = fake;
     // noStorage: the browser refuses site storage (writes throw).
@@ -213,7 +216,7 @@ async function run(page, url, scenario) {
         return { scenario, notes, before, confirmation, lost, exportOffered, readButtons, finishBefore, zeroHint, count, quiet, missingHint, storedBefore, runLow, unpressedInRun, connectScreen,
           writes: fake.log.writes.slice(writesBefore), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
-      if (scenario === 'endRejected') {
+      if (scenario === 'endRejected' || scenario === 'autoEndRejected') {
         // The end frame lands (the keyboard restarts), but its send rejects: not confirmed.
         const send = fake.device.sendReport;
         fake.device.sendReport = async (...args) => {
@@ -236,12 +239,14 @@ async function run(page, url, scenario) {
           close: async () => {}, sendReport: async () => { window.su68OtherUsed = (window.su68OtherUsed ?? 0) + 1; },
           sendFeatureReport: async () => {}, receiveFeatureReport: async () => new DataView(new ArrayBuffer(64)) });
         const getDevices = fake.hid.getDevices;
+        // autoConnectFirst: the connect must come while the calibrated keyboard is still present.
+        const presentAtConnect = (await getDevices()).includes(fake.device);
         fake.hid.getDevices = async () => [...await getDevices(), other];
         if (scenario === 'autoConnectFirst') fake.hid.dispatchEvent(Object.assign(new Event('connect'), { device: other }));
         const requestsBefore = fake.log.requests.length;
         await new Promise(resolve => setTimeout(resolve, 11000));
         await idle();
-        return { scenario, notes, otherUsed: window.su68OtherUsed ?? 0, requests: fake.log.requests.length - requestsBefore, held: Object.keys(localStorage).filter(key => key.startsWith('su68.calibrationHold')).sort(),
+        return { scenario, notes, presentAtConnect, otherUsed: window.su68OtherUsed ?? 0, requests: fake.log.requests.length - requestsBefore, held: Object.keys(localStorage).filter(key => key.startsWith('su68.calibrationHold')).sort(),
           alerts: [...document.querySelectorAll('[role="alert"]')].filter(el => el.checkVisibility()).map(el => el.textContent),
           readOffered: buttons('Read keyboard').some(el => !el.disabled), writes: fake.log.writes.slice(writesBefore),
           viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
@@ -260,6 +265,18 @@ async function run(page, url, scenario) {
         return { scenario, alerts, statuses, notes: [...notes, check], heldAtEnd, held: Object.keys(localStorage).filter(key => key.startsWith('su68.calibrationHold')).sort(), versionReads: fake.log.versionReads,
           writes: fake.log.writes.slice(writesBefore), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
+      if (scenario === 'autoEndRejected') {
+        // The same with automatic reads: the keyboard leaves (30 ms) and returns (300 ms) during the
+        // 3 s wait, before the watch starts; it is read by itself, its check settles the alert.
+        notes.push(await note('Calibration was not confirmed'));
+        const check = await poll('the automatic check', () => [...document.querySelectorAll('[role="status"], [role="alert"]')]
+          .find(el => !el.closest('.inspector') && el.textContent.includes('not verifiable'))?.textContent);
+        await idle();
+        const shownAlerts = () => [...document.querySelectorAll('[role="alert"]')].filter(el => el.checkVisibility()).map(el => el.textContent);
+        for (let i = 0; i < 40 && shownAlerts().some(text => text.startsWith('Calibration was not confirmed')); i++) await new Promise(resolve => setTimeout(resolve, 50));
+        return { scenario, notes, check, alerts: shownAlerts(), held: Object.keys(localStorage).filter(key => key.startsWith('su68.calibrationHold')).sort(), versionReads: fake.log.versionReads,
+          writes: fake.log.writes.slice(writesBefore), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
+      }
       if (scenario === 'endRejected') {
         await poll('the end frame', () => fake.log.writes.includes('0830020000000000000000000000000000000000'));
         await poll('the restart', () => !fake.device.opened);
@@ -276,7 +293,8 @@ async function run(page, url, scenario) {
         const check = await poll('the calibration check', () => [...document.querySelectorAll('[role="status"], [role="alert"]')]
           .find(el => !el.closest('.inspector') && el.textContent.includes('not verifiable'))?.textContent);
         await idle();
-        await new Promise(resolve => setTimeout(resolve, 300)); // the alert list updates a render later
+        // The alert list updates a render after the check note (at most 2 s).
+        for (let i = 0; i < 40 && shownAlerts().some(text => text.startsWith('Calibration was not confirmed')); i++) await new Promise(resolve => setTimeout(resolve, 50));
         return { scenario, notes: notesAtEnd, heldAtEnd, alertAtEnd, check, alertAfterRead: shownAlerts().some(text => text.startsWith('Calibration was not confirmed')), alertsAfter: shownAlerts(),
           writes: fake.log.writes.slice(writesBefore), held: Object.keys(localStorage).filter(key => key.startsWith('su68.calibrationHold')).sort(),
           viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
@@ -392,6 +410,7 @@ async function run(page, url, scenario) {
     if (scenario === 'unplug') assert.deepEqual(result.connectScreen, [], 'a cable unplug keeps Studio');
     if (scenario === 'autoTwoUnits' || scenario === 'autoConnectFirst') {
       assert.deepEqual(result.writes, [START, END], 'each frame once');
+      assert.equal(result.presentAtConnect, true, 'the other unit arrives before the calibrated keyboard leaves');
       assert.equal(result.otherUsed, 0, 'the other SU68 is never opened');
       assert.equal(result.requests, 0, 'nor the calibrated keyboard read (two present)');
       assert.equal(result.held.length, 1, 'the hold stays');
@@ -412,6 +431,14 @@ async function run(page, url, scenario) {
       assert.deepEqual(result.writes, [START, END], 'each frame once');
       assert.equal(result.versionReads, 2, 'the returning keyboard is not read while an inherited hold remains');
       assert.deepEqual(result.held, ['su68.calibrationHold'], 'only this calibration\'s own hold ended');
+      return result;
+    }
+    if (scenario === 'autoEndRejected') {
+      assert.deepEqual(result.writes, [START, END], 'each frame once');
+      assert.equal(result.check, '2 of 68 keys pressed; not verifiable', 'the returning keyboard is read by itself and checked');
+      assert.ok(!result.alerts.some(text => text.startsWith('Calibration was not confirmed')), 'its check settles the alert');
+      assert.deepEqual(result.held, [], 'and the read ends the hold');
+      assert.equal(result.versionReads, 3, 'the read on open, the start gate, the returning keyboard');
       return result;
     }
     if (scenario === 'endRejected') {
