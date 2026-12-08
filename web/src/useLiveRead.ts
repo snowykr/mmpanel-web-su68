@@ -109,12 +109,19 @@ function grantedOnly(hid: LiveHid): LiveHid {
   };
 }
 
-// The same, offering only that one device, and only while it is still listed (checked when the
-// read selects it): the read of a keyboard returning after calibration never opens another unit.
-function onlyDevice(hid: LiveHid, device: object): LiveHid {
+// The same, for the read of the keyboard returning after calibration: the read selects from this
+// enumeration and opens at once. It goes ahead only if `device` is the one SU68 listed and is still
+// the one awaited (`wanted`, checked after the enumeration). Two or more SU68s are passed on whole,
+// so the selection refuses them; any other case lists no SU68 and the read ends quietly.
+function onlyDevice(hid: LiveHid, device: object, wanted: () => boolean): LiveHid {
   return {
     ...grantedOnly(hid),
-    getDevices: async () => (await (hid.getDevices?.() ?? Promise.resolve([]))).filter(listed => listed === device),
+    getDevices: async () => {
+      const listed = await (hid.getDevices?.() ?? Promise.resolve([]));
+      const su68 = listed.filter(isSu68SettingsDevice);
+      if (su68.length > 1) return listed;
+      return su68.length === 1 && su68[0] === device && wanted() ? listed : listed.filter(other => !isSu68SettingsDevice(other));
+    },
   };
 }
 
@@ -473,7 +480,8 @@ export function useLiveRead() {
     // Checked again after the wait: hidden, disconnected or ended meanwhile reads nothing.
     if (!present || returnWatch.current !== watch || active.current || !mounted.current || userDisconnectedRef.current
       || document.visibilityState !== 'visible' || endTrack.current !== track || track.returned !== returned) return;
-    await readKeyboard(true, watch.token, false, returned);
+    await readKeyboard(true, watch.token, false, returned,
+      () => returnWatch.current === watch && endTrack.current === track && track.returned === returned);
   }
 
   // Back to the window (focus, or the tab shown again): read the keyboard again, to show what was
@@ -603,11 +611,12 @@ export function useLiveRead() {
   }
   // `returnToken`: a read of the keyboard returning after a calibration's end frame (watchReturn):
   // it runs under that calibration's hold, ends it when it succeeds, and fails quietly.
-  // `device`: read only that device object (the keyboard returning after calibration).
-  function readKeyboard(automatic: boolean, returnToken?: string, isRetry = false, device?: object) {
+  // `device`: read only that device object (the keyboard returning after calibration), while
+  // `wanted` holds.
+  function readKeyboard(automatic: boolean, returnToken?: string, isRetry = false, device?: object, wanted: () => boolean = () => true) {
     lastFullRead.current = performance.now();
     fullReadActive.current = true;
-    return task((hid, signal) => readOwnedSu68Scene(device ? onlyDevice(hid, device) : automatic ? grantedOnly(hid) : hid, signal, [...deviceBackupKeys, 'cal'], bound(), { trace: record, firmware: true }),
+    return task((hid, signal) => readOwnedSu68Scene(device ? onlyDevice(hid, device, wanted) : automatic ? grantedOnly(hid) : hid, signal, [...deviceBackupKeys, 'cal'], bound(), { trace: record, firmware: true }),
       scene => {
         // Every section's images, plus the Key travel snapshot of the viewed bank
         // (the active bank on the first read; the tab only moves then).
