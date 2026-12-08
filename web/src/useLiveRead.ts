@@ -7,7 +7,7 @@ import {
 } from './liveReadSession';
 import {
   adoptFullRead, adoptScene, adoptSnapshot, afterBatch, afterRun, saveReads, afterBatchFailure, afterFailure, afterDevReboot, afterMagneticEdit, afterSave, afterWrite, afterWriteBatch,
-  disconnectedNote, driverRamOnlyNote, emptyLiveState, forgetMacroSteps, hidDisconnected, isPreSendFailure, knownMacroSteps, ramOnlyNote, saveBase, savedFamilyOf, sessionDisconnected,
+  disconnectedFlightNote, disconnectedNote, driverRamOnlyNote, emptyLiveState, forgetMacroSteps, hidDisconnected, isPreSendFailure, knownMacroSteps, ramOnlyNote, saveBase, savedFamilyOf, sessionDisconnected,
   afterCalibration, calibrationConfirmation, calibrationEndUnknownNote, calibrationInterruptedNote, rebootConfirmation, rebootSettingLabel, rebootedState, unsavedFamilyOf, writeBase, type InFlightTask, type LiveNote, type LiveState, type WriteBatchStep,
 } from './liveState';
 import { lightPageSelector, readCounterStrakeMode, readProgrammingBindings } from '../../protocol/j2w68_page_probe';
@@ -438,6 +438,8 @@ export function useLiveRead() {
   const calibrationEndAt = useRef(0);
   // The alert of the calibration being watched, settled by a read of the returning keyboard.
   const returnAlert = useRef<LiveNote | null>(null);
+  // The alert of the UI Disconnect while the end frame's task ran.
+  const finishingAlert = useRef<LiveNote | null>(null);
   // The hold a read of the returning keyboard may end, once its calibration check is shown.
   const returnHold = useRef<string | null>(null);
   function watchReturn(token: string) {
@@ -492,7 +494,8 @@ export function useLiveRead() {
       leftCount.current += 1;
       // A retry waiting or deferred is suspended, not dropped: a quick return within the focus
       // interval reads nothing by itself, so the return runs it instead (fire, below).
-      const pending = retry.current.timer !== null || retry.current.deferred;
+      // A retry already suspended stays so: blur and a hidden visibilitychange both arrive here.
+      const pending = retry.current.timer !== null || retry.current.deferred || retry.current.suspended;
       stopRetryRef.current();
       if (pending) retry.current.suspended = true;
       if (readPending.current && pendingFromFocus.current) { readPending.current = false; pendingFromFocus.current = false; }
@@ -540,8 +543,15 @@ export function useLiveRead() {
     setProgress(null);
     setPageCrcs(null);
     setPage(null);
-    setWriteNote(wasCalibrating ? { tone: 'alert', text: calibrationInterruptedNote }
-      : wasFinishing ? { tone: 'alert', text: calibrationEndUnknownNote } : null);
+    // An operation in progress: its outcome is unknown, said here, where its own callback no longer
+    // runs, and shown on the connect screen too (before another keyboard can be chosen).
+    const note: LiveNote | null = wasCalibrating ? { tone: 'alert', text: calibrationInterruptedNote }
+      : wasFinishing ? { tone: 'alert', text: calibrationEndUnknownNote }
+      // A calibration neither pressing keys nor finishing is in its pre-read: no frame was sent.
+      : flight && flight.label !== 'Calibration' ? disconnectedFlightNote(flight) : null;
+    setWriteNote(note);
+    // The finishing calibration's alert is settled by a later check that verifies its run.
+    if (wasFinishing) finishingAlert.current = note;
     traceBuffer.current!.clear();
     setTrace([]);
     setError(null);
@@ -784,6 +794,8 @@ export function useLiveRead() {
         // Fail closed: without a stored hold, a reload could read a keyboard that is calibrating.
         token = setHold();
         if (token === null) throw new Error(calibrationHoldRefused);
+        // An earlier run's alert is not this run's to settle.
+        finishingAlert.current = null;
         return calibrateOwnedSu68(hid, signal, { dev, cal }, owner, {
         trace: record, finish,
         onStarted: () => { started = true; calibratingRef.current = true; setCalibration({ phase: 'running', done: [], lows: new Map() }); },
@@ -868,8 +880,11 @@ export function useLiveRead() {
     }
     setCalibrationRun(null);
     if (hold !== null) releaseHold(hold);
-    setWriteNote({ tone: check.kind === 'mismatch' ? 'alert' : 'status', text: j2w68CalibrationCheckText(check), resolves: returnAlert.current ?? undefined });
+    // The alert of a Disconnect while finishing is settled only by a check that verifies the run.
+    const settles = returnAlert.current ?? (check.kind === 'verified' ? finishingAlert.current : null);
+    setWriteNote({ tone: check.kind === 'mismatch' ? 'alert' : 'status', text: j2w68CalibrationCheckText(check), resolves: settles ?? undefined });
     returnAlert.current = null;
+    finishingAlert.current = null;
   }, [calibrationRun, shownCal]);
 
   // Counter-strafe: planned from the shown images before any I/O (liveCounterStrafe.ts).

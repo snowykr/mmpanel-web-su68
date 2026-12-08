@@ -30,6 +30,9 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 // disconnect:   the UI Disconnect while keys are pressed: the same.
 // finishing:    the UI Disconnect after the end frame, before the keyboard leaves
 //               (it leaves 2 s later): the outcome is unknown.
+// finishingVerified: the same after all 68 keys: the alert is on the connect screen; once the
+//               keyboard has restarted, Connect reads it, the check verifies the run and settles
+//               the alert.
 // auto:         with automatic reads on (`?autoread=1`; the other scenarios run
 //               with them off): Studio reads the keyboard on open, a focus and a
 //               stray HID connect event during the run read nothing, and after
@@ -75,7 +78,7 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 //               checks the run, settles the alert and ends the hold.
 export async function verifyCalibration(page, url) {
   const out = {};
-  for (const scenario of ['applied', 'unconfirmed', 'otherUnit', 'partial', 'none', 'unplug', 'disconnect', 'finishing', 'auto', 'autoStuck', 'noStorage', 'preReadUnplug', 'preReadOtherTab', 'endRejected', 'autoInherited', 'autoSlowRestart', 'autoTwoUnits', 'autoConnectFirst', 'autoEndRejected', 'autoHiddenProbe', 'autoExplicit', 'autoOtherUnit']) out[scenario] = await run(page, url, scenario);
+  for (const scenario of ['applied', 'unconfirmed', 'otherUnit', 'partial', 'none', 'unplug', 'disconnect', 'finishing', 'finishingVerified', 'auto', 'autoStuck', 'noStorage', 'preReadUnplug', 'preReadOtherTab', 'endRejected', 'autoInherited', 'autoSlowRestart', 'autoTwoUnits', 'autoConnectFirst', 'autoEndRejected', 'autoHiddenProbe', 'autoExplicit', 'autoOtherUnit']) out[scenario] = await run(page, url, scenario);
   return out;
 }
 
@@ -92,7 +95,7 @@ async function run(page, url, scenario) {
   assert.match(origin, /^http:\/\/127\.0\.0\.1:\d+$/);
   function installMock(origin, createFake, pages, scenario) {
     if (location.origin !== origin) return;
-    const fake = createFake({ pages }, { rebootDisconnectMs: scenario === 'finishing' ? 2000 : scenario === 'autoConnectFirst' ? 5000 : ['autoSlowRestart', 'autoTwoUnits', 'autoHiddenProbe', 'autoExplicit', 'autoOtherUnit'].includes(scenario) ? 4000 : 30, rebootReconnectMs: 300, rebootNoDisconnect: scenario === 'autoStuck', rebootNoReconnect: scenario === 'autoConnectFirst', calibrationNoStore: scenario === 'unconfirmed',  calibrationOtherUnit: scenario === 'otherUnit' || scenario === 'autoOtherUnit' });
+    const fake = createFake({ pages }, { rebootDisconnectMs: scenario === 'finishing' || scenario === 'finishingVerified' ? 2000 : scenario === 'autoConnectFirst' ? 5000 : ['autoSlowRestart', 'autoTwoUnits', 'autoHiddenProbe', 'autoExplicit', 'autoOtherUnit'].includes(scenario) ? 4000 : 30, rebootReconnectMs: 300, rebootNoDisconnect: scenario === 'autoStuck', rebootNoReconnect: scenario === 'autoConnectFirst', calibrationNoStore: scenario === 'unconfirmed',  calibrationOtherUnit: scenario === 'otherUnit' || scenario === 'autoOtherUnit' });
     Object.defineProperty(navigator, 'hid', { value: fake.hid });
     window.su68Fake = fake;
     // noStorage: the browser refuses site storage (writes throw).
@@ -206,7 +209,7 @@ async function run(page, url, scenario) {
         fake.hid.dispatchEvent(Object.assign(new Event('connect'), { device: fake.device }));
         await new Promise(resolve => setTimeout(resolve, 300));
       }
-      const pressed = ['applied', 'otherUnit', 'unconfirmed', 'auto', 'autoStuck', 'autoInherited', 'autoSlowRestart', 'autoTwoUnits', 'autoConnectFirst', 'autoHiddenProbe', 'autoExplicit', 'autoOtherUnit'].includes(scenario) ? 68 : scenario === 'partial' || scenario === 'finishing' ? 3 : scenario === 'none' ? 0 : 2;
+      const pressed = ['applied', 'otherUnit', 'unconfirmed', 'auto', 'autoStuck', 'autoInherited', 'autoSlowRestart', 'autoTwoUnits', 'autoConnectFirst', 'autoHiddenProbe', 'autoExplicit', 'autoOtherUnit', 'finishingVerified'].includes(scenario) ? 68 : scenario === 'partial' || scenario === 'finishing' ? 3 : scenario === 'none' ? 0 : 2;
       for (let i = 0; i < pressed; i++) fake.pressCalibrationKey(i);
       const count = await note(`${pressed} of 68 done`);
       await poll('done keys', () => doneKeys() === pressed);
@@ -435,6 +438,21 @@ async function run(page, url, scenario) {
         return { scenario, notes, before, confirmation, lost, exportOffered, readButtons, finishBefore, zeroHint, count, quiet, missingHint, storedBefore, runLow, unpressedInRun, stray,
           writes: fake.log.writes.slice(writesBefore), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
+      if (scenario === 'finishingVerified') {
+        await note('Finishing: the keyboard saves the calibration and restarts');
+        await click('Disconnect');
+        notes.push(await note(endUnknown));
+        const shownAlerts = () => [...document.querySelectorAll('[role="alert"]')].filter(el => el.checkVisibility()).map(el => el.textContent);
+        const connectScreen = [...document.querySelectorAll('.onboarding [role="alert"]')].filter(el => el.checkVisibility()).map(el => el.textContent);
+        // The keyboard restarts (it leaves 2 s after the end frame) before the user connects.
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        await click('Request HID permission');
+        notes.push(await note('Calibration verified'));
+        // The alert list updates a render later.
+        let alertsAfter = shownAlerts();
+        for (let i = 0; i < 20 && alertsAfter.some(text => text.includes(endUnknown)); i++) { await new Promise(resolve => setTimeout(resolve, 50)); alertsAfter = shownAlerts(); }
+        return { scenario, notes, before, confirmation, lost, exportOffered, readButtons, finishBefore, zeroHint, count, quiet, missingHint, storedBefore, runLow, unpressedInRun, connectScreen, alertsAfter, writes: fake.log.writes.slice(writesBefore), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
+      }
       notes.push(await note(sentNote));
       if (scenario === 'autoInherited') {
         // This calibration's confirmed restart ends only its own hold: the inherited one keeps the
@@ -627,7 +645,7 @@ async function run(page, url, scenario) {
     assert.equal(result.zeroHint, "No key pressed yet. Finishing still saves and restarts; the result can't be verified.");
     assert.deepEqual(result.storedBefore, ['2500', '2300'], 'a key shows its stored rest reading above its pressed one');
     assert.deepEqual(result.runLow, scenario === 'none' ? [] : ['1400'], 'a pressed key shows its lowest streamed reading during the run');
-    if (!['applied', 'otherUnit', 'unconfirmed', 'auto', 'autoStuck'].includes(scenario)) assert.deepEqual(result.unpressedInRun, [], 'an unpressed key shows no reading during the run');
+    if (!['applied', 'otherUnit', 'unconfirmed', 'auto', 'autoStuck', 'finishingVerified'].includes(scenario)) assert.deepEqual(result.unpressedInRun, [], 'an unpressed key shows no reading during the run');
     if (scenario === 'applied') assert.deepEqual(result.storedAfter, ['2600', '1400'], 'the next read shows the saved rest and pressed readings');
     if (scenario === 'unconfirmed') assert.deepEqual(result.storedAfter, ['2500', '2300'], 'an unchanged page still shows the old readings');
     assert.equal(result.quiet, 0, 'no read while keys are pressed');
@@ -679,6 +697,11 @@ async function run(page, url, scenario) {
       assert.equal(result.missingHint, '');
       assert.match(result.pending, /Last run: 0 of 68 keys pressed; not verifiable/);
       assert.equal(result.notes.at(-1), '0 of 68 keys pressed; not verifiable');
+    } else if (scenario === 'finishingVerified') {
+      assert.deepEqual(result.writes, [START, END], 'each frame once');
+      assert.ok(result.connectScreen.some(text => text.includes(endUnknown)), `the alert is on the connect screen (${result.connectScreen})`);
+      assert.match(result.notes.at(-1), /Calibration verified \(68 of 68 keys match this run\)/);
+      assert.ok(!result.alertsAfter.some(text => text.includes(endUnknown)), `the verified check settles the alert (${result.alertsAfter})`);
     } else if (scenario === 'finishing') {
       assert.deepEqual(result.writes, [START, END], 'each frame once');
       assert.equal(result.stray, false, 'not the "still calibrating" note: the end frame was sent');

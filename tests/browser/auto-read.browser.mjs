@@ -19,6 +19,8 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 // disconnect: the UI Disconnect returns to the connect screen; a replug and a
 //             focus read nothing; Request HID permission (the chooser) connects and
 //             reads; Continue in test mode from there reads nothing.
+// disconnectWrite: the UI Disconnect while a write is being sent: the connect screen shows that its
+//             outcome is unknown.
 // fps:        FPS Enhance off (the keyboard disconnects after 30 ms and returns
 //             300 ms later, while the reboot is still being verified): the read
 //             it asks for follows the reboot, one full read of the keyboard, and
@@ -62,6 +64,8 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 //             retry was deferred: the retry is suspended; while away nothing is read.
 // retryQuickReturn: a full read fails, the window is left and back within the focus
 //             interval: the return runs the suspended retry (once, still marked).
+// retryDoubleLeave: as retryQuickReturn, but the leave is a blur followed by the tab hidden (both
+//             events leave): the second leave keeps the suspended retry, and the return runs it.
 // retryPresenceHidden: the tab is hidden while the retry's presence check is
 //             pending: no read starts.
 // early:      Studio opens, but the keyboard leaves before its first read; it returns
@@ -78,6 +82,10 @@ export async function verifyAutoRead(page, url) {
   const disconnect = await run(page, url, 'disconnect');
   assert.deepEqual(disconnect, { screen: [true, true], afterDisconnect: [1, true], afterConnect: [2, '1.5.7', true], testMode: [2, true], writes: [] },
     'the UI Disconnect returns to the connect screen; nothing is read until the user connects again');
+  const disconnectWrite = await run(page, url, 'disconnectWrite');
+  assert.equal(disconnectWrite.writes, 1, 'one frame, never resent');
+  assert.equal(disconnectWrite.alerts.length, 1, `one alert on the connect screen (${disconnectWrite.alerts})`);
+  assert.match(disconnectWrite.alerts[0], /: outcome unknown \(Disconnect was pressed while it was in progress\)\. Read this keyboard again before using another one\./);
   const fps = await run(page, url, 'fps');
   assert.equal(fps.writes.length, 1, 'only the FPS Enhance frame');
   assert.match(fps.writes[0], /^0802/);
@@ -114,6 +122,15 @@ export async function verifyAutoRead(page, url) {
   assert.deepEqual(focusSave, { reads: 1, saves: 1, count: 'All saved ▾' }, 'a return to the window during the quiet period reads, then the save goes out once');
   const focusSlow = await run(page, url, 'focusSlow');
   assert.deepEqual(focusSlow, { stillReading: true, fullReads: 1 }, 'a full read running when the window returns is that return\'s read');
+  const early = await run(page, url, 'early');
+  assert.deepEqual(early, { readsAtOpen: 0, whileHidden: 0, early: true, versionReads: 1 }, 'a return before any full read is not held back by the interval');
+  const off = await run(page, url, 'off');
+  assert.deepEqual(off, { onboarding: true, pagesRead: 0, versionReads: 0 }, '?autoread=0 shows the connect screen and reads nothing');
+  return { open, replug, disconnect, disconnectWrite, fps, bank, afterFail, saveThrows, saveUnconfirmed, focus, focusSave, focusSlow, early, off };
+}
+
+// The retry scenarios, in their own check (each check has its own time limit).
+export async function verifyAutoReadRetry(page, url) {
   const retry = await run(page, url, 'retry');
   assert.deepEqual(retry, { retriedAfter: 3, versionReads: 1, failedAgain: 2, writes: 0 }, 'a failed read is retried once by itself, about 3 s later');
   const retryHidden = await run(page, url, 'retryHidden');
@@ -126,13 +143,11 @@ export async function verifyAutoRead(page, url) {
   assert.deepEqual(retryBlur, { writeSpannedRetry: true, failedFullReads: 1, writes: 1 }, 'leaving the window suspends a deferred retry: nothing is read while away');
   const retryQuickReturn = await run(page, url, 'retryQuickReturn');
   assert.deepEqual(retryQuickReturn, { awayReads: 1, afterReturn: 2, later: 2, writes: 0 }, 'a quick return runs the suspended retry, once');
+  const retryDoubleLeave = await run(page, url, 'retryDoubleLeave');
+  assert.deepEqual(retryDoubleLeave, { awayReads: 1, afterReturn: 2, later: 2, writes: 0 }, 'a blur then a hidden tab keeps the suspended retry, and the return runs it once');
   const retryPresenceHidden = await run(page, url, 'retryPresenceHidden');
   assert.deepEqual(retryPresenceHidden, { versionReads: 0, rejected: 1, writes: 0 }, 'hidden during the retry\'s presence check: no read starts');
-  const early = await run(page, url, 'early');
-  assert.deepEqual(early, { readsAtOpen: 0, whileHidden: 0, early: true, versionReads: 1 }, 'a return before any full read is not held back by the interval');
-  const off = await run(page, url, 'off');
-  assert.deepEqual(off, { onboarding: true, pagesRead: 0, versionReads: 0 }, '?autoread=0 shows the connect screen and reads nothing');
-  return { open, replug, disconnect, fps, bank, afterFail, saveThrows, saveUnconfirmed, focus, focusSave, focusSlow, retry, retryHidden, retryOverlap, retryQueued, retryBlur, retryQuickReturn, retryPresenceHidden, early, off };
+  return { retry, retryHidden, retryOverlap, retryQueued, retryBlur, retryQuickReturn, retryDoubleLeave, retryPresenceHidden };
 }
 
 async function run(page, url, scenario) {
@@ -149,7 +164,7 @@ async function run(page, url, scenario) {
       // retry: the next window.su68RejectReads sends fail (a keyboard held by another program).
       // retryQueued: full reads fail at their layer-1 page request (page 0x02), which a Back Light
       // write never reads.
-      if (['retryQueued', 'retryBlur', 'retryQuickReturn'].includes(scenario) && window.su68RejectLayer1 && logical[0] === 0x08 && logical[1] === 0x00 && logical[2] === 0x02) {
+      if (['retryQueued', 'retryBlur', 'retryQuickReturn', 'retryDoubleLeave'].includes(scenario) && window.su68RejectLayer1 && logical[0] === 0x08 && logical[1] === 0x00 && logical[2] === 0x02) {
         window.su68Layer1Rejected = (window.su68Layer1Rejected ?? 0) + 1;
         return true;
       }
@@ -280,7 +295,7 @@ async function run(page, url, scenario) {
         await wait(4000);
         return { versionReads: fake.log.versionReads, rejected: window.su68Rejected, writes: fake.log.writes.length };
       }
-      if (scenario === 'retryQuickReturn') {
+      if (scenario === 'retryQuickReturn' || scenario === 'retryDoubleLeave') {
         // A full read fails; the window is left at once and back within the focus interval (no read
         // of its own): the return runs the suspended retry, which fails, and no further one follows.
         await poll('the failed read', () => window.su68Rejected === 1 && idle());
@@ -291,8 +306,16 @@ async function run(page, url, scenario) {
         await poll('the second failed read', () => window.su68Layer1Rejected === 1 && idle());
         await wait(500);
         window.dispatchEvent(new Event('blur'));
+        if (scenario === 'retryDoubleLeave') {
+          Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+          document.dispatchEvent(new Event('visibilitychange'));
+        }
         await wait(1000);
         const awayReads = window.su68Layer1Rejected;
+        if (scenario === 'retryDoubleLeave') {
+          delete document.visibilityState;
+          document.dispatchEvent(new Event('visibilitychange'));
+        }
         window.dispatchEvent(new Event('focus'));
         await wait(4000);
         const afterReturn = window.su68Layer1Rejected;
@@ -654,6 +677,18 @@ async function run(page, url, scenario) {
         document.dispatchEvent(new Event('visibilitychange'));
         await poll('the read when shown', () => fake.log.versionReads === versionReads + 1 && status('firmware') === '1.5.7' && idle());
         return { stale, race, versionReads, writes: [...fake.log.writes], firmware: status('firmware'), hidden: [whileHidden, fake.log.versionReads - versionReads] };
+      }
+      if (scenario === 'disconnectWrite') {
+        // The UI Disconnect while a write is being sent: the connect screen says its outcome is unknown.
+        (await poll('Lighting', () => [...document.querySelectorAll('nav[aria-label="Sections"] button')].find(el => el.textContent.trim().endsWith('Lighting')))).click();
+        window.su68SlowLight = true;
+        (await poll('Back Light', () => document.querySelector('[role="switch"][aria-label="Back Light"]:not([disabled])'))).click();
+        await poll('the slow write', () => fake.log.writes.length === 1);
+        button('Disconnect').click();
+        await poll('the connect screen', () => button('Request HID permission'));
+        await wait(300);
+        window.su68SlowLight = false;
+        return { alerts: [...document.querySelectorAll('.onboarding [role="alert"]')].filter(el => el.checkVisibility()).map(el => el.textContent), writes: fake.log.writes.length };
       }
       // disconnect: the UI Disconnect returns to the connect screen; nothing is read until the user
       // connects again (the chooser), not even a replug or a return to the window.

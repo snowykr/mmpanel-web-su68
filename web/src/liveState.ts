@@ -645,6 +645,13 @@ export const calibrationInterruptedNote = 'Calibration may still be running on t
 // The UI Disconnect after the end frame, while the keyboard restarts.
 export const calibrationEndUnknownNote = 'Calibration: the end frame was sent, then Studio disconnected; the outcome is unknown. Read the keyboard again.';
 
+// The UI Disconnect during an operation (a write, a save, a run, a reboot action): its outcome is
+// unknown. The unsaved list carries the same mark; this alert also shows on the connect screen.
+export function disconnectedFlightNote(flight: InFlightTask): LiveNote {
+  return { tone: 'alert', text: `${flight.label}: outcome unknown (Disconnect was pressed while it was in progress).`
+    + `${flight.selfSaving ? ' It saves itself, so it may already be saved.' : ''} Read this keyboard again before using another one.` };
+}
+
 export function calibrationConfirmation(state: LiveState) {
   const owner = state.snapshot ?? state.scene;
   const own = owner && state.unsavedDevice && isSameLiveDevice(state.unsavedDevice, owner);
