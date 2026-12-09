@@ -61,6 +61,9 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 //             view, the failing read arms a new retry, which reads the keyboard.
 // retryOverlap: a full read (from a connect) runs when the retry is due and
 //             succeeds: no read follows it.
+// retryJoined: the read on open fails, then a later one; a connect event starts a slow presence check
+//             that the retry joins when it falls due: the read that follows keeps the retry's
+//             mark, so its failure arms no other.
 // retryCoalesced: as retryQueued, but a connect event also queues a read behind the write after the
 //             retry was deferred: that one read stands for the retry and keeps its mark.
 // retryQueued: a slow write runs when a retry is due: the retry runs when the write
@@ -87,6 +90,8 @@ export async function verifyAutoRead(page, url) {
   const disconnect = await run(page, url, 'disconnect');
   assert.deepEqual(disconnect, { screen: [true, true], afterDisconnect: [1, true], afterConnect: [2, '1.5.7', true], testMode: [2, true], writes: [] },
     'the UI Disconnect returns to the connect screen; nothing is read until the user connects again');
+  const retryJoined = await run(page, url, 'retryJoined');
+  assert.deepEqual(retryJoined, { joined: true, failedFullReads: 2, writes: 0 }, 'a retry joining a presence check keeps its mark: the read that follows arms no other retry');
   const disconnectWrite = await run(page, url, 'disconnectWrite');
   assert.equal(disconnectWrite.writes, 1, 'one frame, never resent');
   assert.equal(disconnectWrite.alerts.length, 1, `one alert on the connect screen (${disconnectWrite.alerts})`);
@@ -138,7 +143,7 @@ export async function verifyAutoRead(page, url) {
   assert.deepEqual(early, { readsAtOpen: 0, whileHidden: 0, early: true, versionReads: 1 }, 'a return before any full read is not held back by the interval');
   const off = await run(page, url, 'off');
   assert.deepEqual(off, { onboarding: true, pagesRead: 0, versionReads: 0 }, '?autoread=0 shows the connect screen and reads nothing');
-  return { open, replug, disconnect, disconnectWrite, unplugWrite, fps, bank, afterFail, saveThrows, saveUnconfirmed, focus, focusSave, focusSlow, early, off };
+  return { open, replug, disconnect, retryJoined, disconnectWrite, unplugWrite, fps, bank, afterFail, saveThrows, saveUnconfirmed, focus, focusSave, focusSlow, early, off };
 }
 
 // The retry scenarios, in their own check (each check has its own time limit).
@@ -179,7 +184,7 @@ async function run(page, url, scenario) {
       // retry: the next window.su68RejectReads sends fail (a keyboard held by another program).
       // retryQueued: full reads fail at their layer-1 page request (page 0x02), which a Back Light
       // write never reads.
-      if (['retryQueued', 'retryCoalesced', 'retryBlur', 'retryQuickReturn', 'retryDoubleLeave'].includes(scenario) && window.su68RejectLayer1 && logical[0] === 0x08 && logical[1] === 0x00 && logical[2] === 0x02) {
+      if (['retryQueued', 'retryCoalesced', 'retryJoined', 'retryBlur', 'retryQuickReturn', 'retryDoubleLeave'].includes(scenario) && window.su68RejectLayer1 && logical[0] === 0x08 && logical[1] === 0x00 && logical[2] === 0x02) {
         window.su68Layer1Rejected = (window.su68Layer1Rejected ?? 0) + 1;
         return true;
       }
@@ -360,6 +365,28 @@ async function run(page, url, scenario) {
         const afterReturn = window.su68Layer1Rejected;
         await wait(4000);
         return { awayReads, afterReturn, later: window.su68Layer1Rejected, writes: fake.log.writes.length };
+      }
+      if (scenario === 'retryJoined') {
+        await poll('the failed read', () => window.su68Rejected === 1 && idle());
+        await poll('the retry', () => status('firmware') === '1.5.7' && idle(), 200);
+        await wait(3100);
+        window.su68RejectLayer1 = true;
+        window.dispatchEvent(new Event('focus'));
+        await poll('the second failed read', () => window.su68Layer1Rejected === 1 && idle());
+        const failedAt = performance.now();
+        // 2.7 s after the failure (the retry is due at 3 s), a connect event starts a presence check
+        // that takes 800 ms: the retry joins it.
+        await wait(2700);
+        const getDevices = fake.hid.getDevices;
+        let slowChecks = 0;
+        fake.hid.getDevices = async () => { slowChecks++; await wait(800); return getDevices(); };
+        fake.hid.dispatchEvent(Object.assign(new Event('connect'), { device: fake.device }));
+        await wait(1200);
+        fake.hid.getDevices = getDevices;
+        const joined = slowChecks === 1 && performance.now() - failedAt > 3300;
+        await poll('the joined read', () => window.su68Layer1Rejected === 2 && idle());
+        await wait(5000);
+        return { joined, failedFullReads: window.su68Layer1Rejected, writes: fake.log.writes.length };
       }
       if (scenario === 'retryQueued' || scenario === 'retryBlur' || scenario === 'retryCoalesced') {
         // The read on open fails and its retry reads the keyboard. Later full reads fail; a slow Back

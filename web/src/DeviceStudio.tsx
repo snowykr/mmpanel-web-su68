@@ -123,7 +123,7 @@ export function DeviceStudio({ onTestMode }: { onTestMode: () => void }) {
   // keyboard's return.
   return (<>
     {connectScreen && <Onboarding onEnter={mode => { if (mode === 'test') onTestMode(); else { setAutoConnect(false); live.onConnect(); } }}
-      returns={!live.userDisconnected} alerts={[...(shownError ? [shownError] : []), ...alerts.map(entry => entry.text)]} />}
+      returns={!live.userDisconnected && !live.held} alerts={[...new Set([...(shownError ? [shownError] : []), ...alerts.map(entry => entry.text)])]} />}
     <div className="studio-root" hidden={connectScreen}>
     <ReadButtonsContext.Provider value={readButtons}>
     <Shell title={title} section={shownSection} onSection={setSection}

@@ -505,6 +505,7 @@ async function run(page, url, scenario) {
         const otherDevice = readAfterEnd;
         const versionReadsAtEnd = fake.log.versionReads;
         const readOffered = connectShown();
+        const guidance = document.querySelector('.onboarding .welcome p.muted')?.textContent ?? '';
         // Nor does the keyboard itself leaving and returning after the 10 s watch (it may still be calibrating).
         const requestsBeforeReplug = fake.log.requests.length;
         fake.unplug();
@@ -514,7 +515,7 @@ async function run(page, url, scenario) {
         await new Promise(resolve => setTimeout(resolve, 1000));
         const ownReplug = fake.log.requests.length - requestsBeforeReplug;
         return { scenario, notes, before, otherDevice, ownReplug, held: Object.keys(localStorage).filter(key => key.startsWith('su68.calibrationHold')).sort(), confirmation, lost, exportOffered, readButtons, finishBefore, zeroHint, count, quiet, missingHint,
-          storedBefore, runLow, unpressedInRun, readAfterEnd, versionReads: versionReadsAtEnd, readOffered,
+          storedBefore, runLow, unpressedInRun, readAfterEnd, versionReads: versionReadsAtEnd, readOffered, guidance,
           writes: fake.log.writes.slice(writesBefore), viewport: [innerWidth, innerHeight], width: document.documentElement.scrollWidth };
       }
       if (scenario === 'finishing') {
@@ -768,6 +769,8 @@ async function run(page, url, scenario) {
       assert.deepEqual(result.hold, { onReload: 0, reloadNote: true, afterFailedRead: 0, heldAfterFailure: true, failureShown: true, afterSuccess: 1, held: [] },
         'after a reload nothing is read by itself; a failed explicit read keeps the hold, a successful one ends it');
       assert.equal(result.readOffered, true, 'the connect screen is shown outside debug mode once the watch ends with the hold');
+      assert.match(result.guidance, /then select the keyboard/, 'while the hold blocks automatic reads, it asks to select the keyboard');
+      assert.doesNotMatch(result.guidance, /reads it when it appears/);
       assert.equal(result.versionReads, 2, 'the read on open and the start\'s firmware gate only');
     }
     if (scenario === 'auto') {

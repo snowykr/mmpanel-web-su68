@@ -375,7 +375,15 @@ test('MixEnter refuses an unmeasured record before any frame', async () => {
 
 test('saves: MixTop goes with 08 f2, MixEnter with 08 c5 and a token over the edited page', async () => {
   const fake = await device({ 0x09: new Uint8Array(106) });
-  const top = await write(fake, { kind: 'mt-static', ...E, a: 1, r: 2, g: 3, b: 4 }, mt());
+  // onWriteSend runs once, after the pre-read and checks, just before the write's frame is sent; a write
+  // refused before any frame never calls it.
+  const writeSendAt = [];
+  const writesAtStart = fake.log.writes.length;
+  const top = await write(fake, { kind: 'mt-static', ...E, a: 1, r: 2, g: 3, b: 4 }, mt(), { onWriteSend: () => writeSendAt.push(fake.log.writes.length) });
+  assert.deepEqual(writeSendAt, [writesAtStart], 'called once, before the frame');
+  let refusedWriteSend = false;
+  await assert.rejects(write(fake, { kind: 'mt-static', ...E, a: 1, r: 2, g: 3, b: 4 }, mt(), { onWriteSend: () => { refusedWriteSend = true; } }), /no longer matches/);
+  assert.equal(refusedWriteSend, false, 'a write refused at its pre-read never calls onWriteSend');
   const enter = await write(fake, { kind: 'me', ...E, patch: { mode: 4 } }, me());
   const base = { dev: unhex(bases.devInit), light: unhex(bases.lightCfg), mb: unhex(bases.mb), mc: new Uint8Array(106), mt: top.after.images.mt };
   // onSaveSend runs once, after the pre-read and checks, just before the save frame is sent.
