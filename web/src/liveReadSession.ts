@@ -320,13 +320,13 @@ export async function readOwnedSu68Scene(
 // scenes are bound to the same device.
 export async function writeOwnedSu68(
   hid: LiveHid, signal: AbortSignal, request: J2w68WriteRequest, base: Uint8Array, bound: object,
-  { trace }: { trace?: J2w68Trace } = {},
+  { trace, onWriteSend }: { trace?: J2w68Trace; onWriteSend?: () => void } = {},
 ): Promise<J2w68WriteResult> {
   signal.throwIfAborted();
   const device = boundDevice(bound);
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(90_000)]);
   const result = await withOwnedSu68Device(hid, deadline, device, (opened, session) =>
-    runJ2w68WriteOnOpenHidDevice(opened, request, base, { signal: session, trace }));
+    runJ2w68WriteOnOpenHidDevice(opened, request, base, { signal: session, trace, onWriteSend }));
   bind(result.before, device);
   if (result.after) bind(result.after, device);
   return result;
@@ -557,7 +557,7 @@ export async function writeOwnedSu68Steps(
 // even when the session fails afterwards; every scene is bound to the device.
 export async function runOwnedSu68Steps(
   hid: LiveHid, signal: AbortSignal, steps: readonly J2w68RunStep[], shown: J2w68Images, bound: object,
-  { trace, onResult, onSaveSend }: { trace?: J2w68Trace; onResult?: (entry: J2w68RunResult, index: number) => void; onSaveSend?: () => void } = {},
+  { trace, onResult, onSaveSend, onWriteSend }: { trace?: J2w68Trace; onResult?: (entry: J2w68RunResult, index: number) => void; onSaveSend?: () => void; onWriteSend?: () => void } = {},
 ): Promise<{ results: J2w68RunResult[]; failure?: unknown }> {
   signal.throwIfAborted();
   const device = boundDevice(bound);
@@ -569,7 +569,7 @@ export async function runOwnedSu68Steps(
   try {
     await withOwnedSu68Device(hid, deadline, device, (opened, session) =>
       runJ2w68StepsOnOpenHidDevice(opened, steps, shown, {
-        signal: session, trace, onSaveSend,
+        signal: session, trace, onSaveSend, onWriteSend,
         onResult: (entry, index) => {
           bind(entry.result.before, device);
           if (entry.result.after) bind(entry.result.after, device);

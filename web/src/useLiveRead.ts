@@ -235,7 +235,7 @@ export function useLiveRead() {
   const recheck = useRef(false);
   // The requests a presence check stands for: only returns to the window (`focusOnly`), and the
   // count of leaves at the latest of them.
-  const check = useRef({ focusOnly: false, leftAt: 0 });
+  const check = useRef({ focusOnly: false, leftAt: 0, viaRetry: false });
   const mounted = useRef(true);
   // Every transition goes through the pure module; the ref lets a task read the
   // state it started from without waiting for a render.
@@ -414,21 +414,24 @@ export function useLiveRead() {
     if (presenceCheck.current) {
       recheck.current = true;
       check.current.focusOnly &&= fromFocus;
+      // The retry joining a check: the read that follows stands for it and keeps its mark.
+      check.current.viaRetry ||= viaRetry;
       if (fromFocus) check.current.leftAt = leftCount.current;
       return;
     }
     presenceCheck.current = true;
     recheck.current = false;
-    check.current = { focusOnly: fromFocus, leftAt: leftCount.current };
+    check.current = { focusOnly: fromFocus, leftAt: leftCount.current, viaRetry };
     const stale = () => check.current.focusOnly && (leftCount.current !== check.current.leftAt || document.visibilityState !== 'visible');
     const hid = window.isSecureContext ? (navigator as Navigator & { hid?: LiveHid }).hid : undefined;
     void (async () => {
       const present = (await hid?.getDevices?.().catch(() => []) ?? []).filter(isSu68SettingsDevice).length === 1;
       presenceCheck.current = false;
-      if (!present && recheck.current && mounted.current && !stale()) { recheck.current = false; requestReadRef.current(check.current.focusOnly); return; }
+      const marked = check.current.viaRetry;
+      if (!present && recheck.current && mounted.current && !stale()) { recheck.current = false; requestReadRef.current(check.current.focusOnly, marked); return; }
       if (!present || !mounted.current || autoReadBlocked() || stale()) { setAutoWaiting(false); return; }
-      if (active.current && viaRetry && !recheck.current) { retry.current.deferred = true; syncAutoPending(); setAutoWaiting(false); return; }
-      if (active.current) queueRead(check.current.focusOnly); else void readKeyboard(true, undefined, viaRetry && !recheck.current);
+      if (active.current && marked) { retry.current.deferred = true; syncAutoPending(); setAutoWaiting(false); return; }
+      if (active.current) queueRead(check.current.focusOnly); else void readKeyboard(true, undefined, marked);
     })();
   }
   const requestReadRef = useRef(requestRead);
@@ -718,22 +721,20 @@ export function useLiveRead() {
     setProgress({ label, done: 0, total });
     const families = [...new Set(plan.steps.flatMap(step => step.kind === 'write'
       ? [unsavedFamilyOf(step.request)].filter(f => f !== null) : [savedFamilyOf(step.request)]))];
-    // The flight names a self-saving write only once its frame may have been sent (the steps run in
-    // order, so step i may have been sent once the results of the steps before it are in), and a save
-    // only once its frame is being sent (after its pre-read and checks).
+    // The flight names a self-saving write (Combo, AirRate) or a save only once its frame is being sent
+    // (after its pre-read and checks). The steps run in order: the one sending is the one after the
+    // results so far.
     const flight: InFlightTask = { families, label, owner, macros: plan.macros };
-    const reached = (sent: number) => {
-      for (const step of plan.steps.slice(0, sent + 1)) {
-        if (step.kind === 'save') continue;
-        if (step.request.kind.startsWith('combo-')) flight.selfSaving ??= 'combo';
-        else if (step.request.kind === 'g24') flight.selfSaving ??= 'g24';
-      }
+    let done = 0;
+    const selfSavingOf = (request: J2w68WriteRequest) => request.kind.startsWith('combo-') ? 'combo' as const : request.kind === 'g24' ? 'g24' as const : undefined;
+    const writeSent = () => {
+      const step = plan.steps[done];
+      if (step?.kind === 'write') flight.selfSaving ??= selfSavingOf(step.request);
     };
-    reached(0);
     let outcome: Awaited<ReturnType<typeof runOwnedSu68Steps>> | undefined;
     return task(
       async (hid, signal) => (outcome = await runOwnedSu68Steps(hid, signal, plan.steps, plan.shown, owner, {
-        trace: record, onSaveSend: () => { flight.saving = true; }, onResult: (_, index) => { reached(index + 1); if (mounted.current) setProgress({ label, done: index + 1, total }); },
+        trace: record, onSaveSend: () => { flight.saving = true; }, onWriteSend: writeSent, onResult: (_, index) => { done = index + 1; if (mounted.current) setProgress({ label, done: index + 1, total }); },
       })),
       value => {
         let note: LiveNote | undefined;
@@ -763,8 +764,12 @@ export function useLiveRead() {
     const base = writeBase(liveRef.current, request, target.target);
     if (!owner || !base) { setError(`Read the keyboard before this write (${label}). No settings frame was sent.`); return; }
     setWriteNote(null);
+    const flight: InFlightTask = { families: [unsavedFamilyOf(request)].filter(f => f !== null), label, owner,
+      macro: request.kind === 'key-macro' || request.kind === 'key-reset' ? { layer: request.layer, row: request.row, col: request.col } : undefined };
+    // A self-saving write may already be saved when its outcome is lost, once its frame is being sent.
+    const selfSaving = request.kind.startsWith('combo-') ? 'combo' as const : request.kind === 'g24' ? 'g24' as const : undefined;
     return task(
-      (hid, signal) => writeOwnedSu68(hid, signal, request, base, owner, { trace: record }),
+      (hid, signal) => writeOwnedSu68(hid, signal, request, base, owner, { trace: record, onWriteSend: () => { flight.selfSaving = selfSaving; } }),
       result => {
         let note: LiveNote | undefined;
         setLive(state => { const next = afterWrite(state, request, result, label, target.reads); note = next.note; return next.state; });
@@ -779,10 +784,7 @@ export function useLiveRead() {
         });
         return error;
       },
-      { families: [unsavedFamilyOf(request)].filter(f => f !== null), label, owner,
-        macro: request.kind === 'key-macro' || request.kind === 'key-reset' ? { layer: request.layer, row: request.row, col: request.col } : undefined,
-        // A self-saving write may already be saved when its outcome is lost.
-        selfSaving: request.kind.startsWith('combo-') ? 'combo' : request.kind === 'g24' ? 'g24' : undefined },
+      flight,
     );
   }
 
