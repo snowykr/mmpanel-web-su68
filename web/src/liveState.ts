@@ -19,6 +19,8 @@ import type { J2w68MacroStep, J2w68RebootDevField } from '../../protocol/j2w68_f
 import type { J2w68Bank } from '../../protocol/read_j2w68.ts';
 
 export const disconnectedNote = 'The keyboard disconnected. Unsaved RAM edits on it are gone, except device settings and lighting saved by a Fn release.';
+// The same with nothing unsaved: a status line, cleared once the keyboard has been read again.
+export const disconnectedQuietNote = 'The keyboard disconnected. Studio reads it again when it returns.';
 export const ramOnlyNote = 'Applied (RAM only): lost on reconnect or power cycle until it is saved to the keyboard.';
 // Every Fn release on the keyboard makes the firmware run the 08 f2 save itself
 // (unsolicited SAVE_END, claude-fn-save-* 2026-11-23); banks and layers are not saved.
@@ -45,7 +47,8 @@ const unsavedFamilyLabels: Record<UnsavedFamily, string> = {
 };
 
 // `text` is the one-line outcome; `detail` the full account (protocol detail, what was not done).
-export type LiveNote = { text: string; tone: 'status' | 'alert'; detail?: string };
+// `resolves`: an earlier alert note this one settles (removed from the alert list when shown).
+export type LiveNote = { text: string; tone: 'status' | 'alert'; detail?: string; resolves?: LiveNote };
 
 export type LiveState = {
   snapshot: LiveSnapshot | null;
@@ -273,6 +276,8 @@ export type InFlightTask = {
   // A run (profile apply, restore) may write several macro records.
   macros?: readonly { layer: number; row: number; col: number }[];
   selfSaving?: J2w68ImageKey;
+  // A save action (or a run with one): its frame may have landed, so the table may already be saved.
+  saving?: true;
   // Calibration and the reboot actions: the keyboard restarts, and its return is read by itself
   // (a WebHID connect), so an image they drop does not call for a read right away.
   noReread?: true;
@@ -644,6 +649,16 @@ export const calibrationInterruptedNote = 'Calibration may still be running on t
 // The UI Disconnect after the end frame, while the keyboard restarts.
 export const calibrationEndUnknownNote = 'Calibration: the end frame was sent, then Studio disconnected; the outcome is unknown. Read the keyboard again.';
 
+// The UI Disconnect during an operation (a write, a save, a run, a reboot action): its outcome is
+// unknown. The unsaved list carries the same mark; this alert also shows on the connect screen.
+// An operation cut off by the UI Disconnect, or (`unplugged`) by the keyboard leaving the bus.
+export function disconnectedFlightNote(flight: InFlightTask, unplugged = false): LiveNote {
+  const saves = flight.selfSaving ? ' It saves itself, so it may already be saved.' : flight.saving ? ' It may already be saved.' : '';
+  return unplugged
+    ? { tone: 'alert', text: `${flight.label}: outcome unknown (the keyboard disconnected while it was in progress).${saves} Unsaved RAM edits on it are gone, except device settings and lighting saved by a Fn release; the next read shows what it holds.` }
+    : { tone: 'alert', text: `${flight.label}: outcome unknown (Disconnect was pressed while it was in progress).${saves} Read this keyboard again before using another one.` };
+}
+
 export function calibrationConfirmation(state: LiveState) {
   const owner = state.snapshot ?? state.scene;
   const own = owner && state.unsavedDevice && isSameLiveDevice(state.unsavedDevice, owner);
@@ -673,11 +688,11 @@ export function afterCalibration(state: LiveState, result: J2w68CalibrationResul
       detail: `Calibration was not confirmed. Sending the start frame (08 30 01) failed, so it may or may not have reached the keyboard. Nothing was retried and the end frame was not sent. Studio cleared the keyboard state it showed: read the keyboard first; if it is calibrating, Calibrate again and Finish.` } };
   }
   if (result.disconnected) {
-    return { state: rebootedState(state), note: { tone: 'alert', text: `Calibration was not confirmed: ${problems} Read the keyboard again.`,
-      detail: `Calibration (${keys}) was not confirmed. ${problems} Both frames were sent once and the keyboard left the bus, so its unsaved RAM edits are gone. Nothing was retried; Read keyboard checks page 0x18 against this run.${partial}` } };
+    return { state: rebootedState(state), note: { tone: 'alert', text: `Calibration was not confirmed: ${problems} The next read of the keyboard checks it.`,
+      detail: `Calibration (${keys}) was not confirmed. ${problems} Both frames were sent once and the keyboard left the bus, so its unsaved RAM edits are gone. Nothing was retried; the next read (with automatic reads on, by itself when the keyboard returns within 10 s of the end frame) checks page 0x18 against this run.${partial}` } };
   }
   return { state: forget(state, ['dev', 'cal']), note: { tone: 'alert', text: `Calibration was not confirmed: ${problems} ${calibrationInterruptedNote}`,
-    detail: `Calibration (${keys}) was not confirmed. ${problems} The end frame was sent once; the keyboard may still be calibrating. Nothing was retried.` } };
+    detail: `Calibration (${keys}) was not confirmed. ${problems} The end frame was sent once; the keyboard may still be calibrating. Nothing was retried. With automatic reads on, if it leaves the bus and returns within 10 s of the end frame, Studio reads it by itself; the next read of it, automatic or Read keyboard, checks page 0x18 against this run.` } };
 }
 
 // ---------------------------------------------------------------------------

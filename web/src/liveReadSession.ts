@@ -334,13 +334,13 @@ export async function writeOwnedSu68(
 
 export async function saveOwnedSu68(
   hid: LiveHid, signal: AbortSignal, request: J2w68SaveRequest, base: J2w68Images, bound: object,
-  { trace }: { trace?: J2w68Trace } = {},
+  { trace, onSaveSend }: { trace?: J2w68Trace; onSaveSend?: () => void } = {},
 ): Promise<J2w68SaveResult> {
   signal.throwIfAborted();
   const device = boundDevice(bound);
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(90_000)]);
   const result = await withOwnedSu68Device(hid, deadline, device, (opened, session) =>
-    runJ2w68SaveOnOpenHidDevice(opened, request, base, { signal: session, trace }));
+    runJ2w68SaveOnOpenHidDevice(opened, request, base, { signal: session, trace, onSaveSend }));
   bind(result.before, device);
   if (result.after) bind(result.after, device);
   return result;
@@ -557,7 +557,7 @@ export async function writeOwnedSu68Steps(
 // even when the session fails afterwards; every scene is bound to the device.
 export async function runOwnedSu68Steps(
   hid: LiveHid, signal: AbortSignal, steps: readonly J2w68RunStep[], shown: J2w68Images, bound: object,
-  { trace, onResult }: { trace?: J2w68Trace; onResult?: (entry: J2w68RunResult, index: number) => void } = {},
+  { trace, onResult, onSaveSend }: { trace?: J2w68Trace; onResult?: (entry: J2w68RunResult, index: number) => void; onSaveSend?: () => void } = {},
 ): Promise<{ results: J2w68RunResult[]; failure?: unknown }> {
   signal.throwIfAborted();
   const device = boundDevice(bound);
@@ -569,7 +569,7 @@ export async function runOwnedSu68Steps(
   try {
     await withOwnedSu68Device(hid, deadline, device, (opened, session) =>
       runJ2w68StepsOnOpenHidDevice(opened, steps, shown, {
-        signal: session, trace,
+        signal: session, trace, onSaveSend,
         onResult: (entry, index) => {
           bind(entry.result.before, device);
           if (entry.result.after) bind(entry.result.after, device);

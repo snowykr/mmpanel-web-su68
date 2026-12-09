@@ -8,7 +8,7 @@ import { createFakeSu68 } from '../fixtures/fake-su68-hid.mjs';
 import { readOwnedSu68Session, writeOwnedSu68 } from '../../web/src/liveReadSession.ts';
 import {
   adoptSnapshot, afterDevReboot, afterFailure, afterMagneticEdit, afterRun, afterSave, afterWrite, afterWriteBatch,
-  emptyLiveState, writeBase,
+  disconnectedFlightNote, emptyLiveState, writeBase,
 } from '../../web/src/liveState.ts';
 import { J2w68StaleError } from '../../protocol/j2w68_transaction.ts';
 
@@ -202,4 +202,26 @@ test('batches and runs: counts in detail, the stop reason with its problem in te
   assertAlert(broke.note, 'closing failed');
   assert.match(broke.note.text, /\(3 of 3 step\(s\) confirmed\), the session failed/);
   assert.match(broke.note.text, /Read the keyboard again/);
+});
+
+test('the UI Disconnect during an operation: an alert that its outcome is unknown, naming a self-saving one', () => {
+  const owner = {};
+  const write = disconnectedFlightNote({ families: ['dev'], label: 'Back Light', owner });
+  assert.equal(write.tone, 'alert');
+  assert.equal(write.text, 'Back Light: outcome unknown (Disconnect was pressed while it was in progress). Read this keyboard again before using another one.');
+  const combo = disconnectedFlightNote({ families: [], label: 'Combo slot 1', owner, selfSaving: 'combo' });
+  assert.equal(combo.tone, 'alert');
+  assert.equal(combo.text, 'Combo slot 1: outcome unknown (Disconnect was pressed while it was in progress). It saves itself, so it may already be saved. Read this keyboard again before using another one.');
+});
+
+test('the keyboard leaving the bus during an operation: an alert that its outcome is unknown, naming a self-saving one', () => {
+  const owner = {};
+  const write = disconnectedFlightNote({ families: ['dev'], label: 'Back Light', owner }, true);
+  assert.equal(write.tone, 'alert');
+  assert.equal(write.text, 'Back Light: outcome unknown (the keyboard disconnected while it was in progress). Unsaved RAM edits on it are gone, except device settings and lighting saved by a Fn release; the next read shows what it holds.');
+  const combo = disconnectedFlightNote({ families: [], label: 'Combo slot 1', owner, selfSaving: 'combo' }, true);
+  assert.equal(combo.text, 'Combo slot 1: outcome unknown (the keyboard disconnected while it was in progress). It saves itself, so it may already be saved. Unsaved RAM edits on it are gone, except device settings and lighting saved by a Fn release; the next read shows what it holds.');
+  const save = disconnectedFlightNote({ families: ['m1'], label: 'Save M1', owner, saving: true }, true);
+  assert.equal(save.text, 'Save M1: outcome unknown (the keyboard disconnected while it was in progress). It may already be saved. Unsaved RAM edits on it are gone, except device settings and lighting saved by a Fn release; the next read shows what it holds.');
+  assert.match(disconnectedFlightNote({ families: ['m1'], label: 'Save M1', owner, saving: true }).text, /\(Disconnect was pressed while it was in progress\)\. It may already be saved\. Read this keyboard/);
 });

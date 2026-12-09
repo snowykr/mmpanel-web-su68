@@ -297,7 +297,7 @@ test('notes: the lost list; sent-restarted clears the session; unconfirmed with 
   assert.deepEqual(sent.state.unsaved, []);
 
   const unchanged = afterCalibration(state, { ...result, outcome: 'unconfirmed', problems: ['X.'] });
-  assert.equal(unchanged.note.text, 'Calibration was not confirmed: X. Read the keyboard again.');
+  assert.equal(unchanged.note.text, 'Calibration was not confirmed: X. The next read of the keyboard checks it.');
   assert.equal(unchanged.state.scene, null);
   const stayed = afterCalibration(state, { ...result, outcome: 'unconfirmed', disconnected: false, problems: ['No restart.'] });
   assert.equal(stayed.note.text, `Calibration was not confirmed: No restart. ${calibrationInterruptedNote}`);

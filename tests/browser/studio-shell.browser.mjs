@@ -426,8 +426,7 @@ async function run(page, url, scenario) {
           const afterRead = [frames('08c9'), count(), why()];
           // The UI Disconnect keeps the unsaved list, and with it the fact that M1 was attempted.
           await click('Disconnect');
-          await poll('disconnected', () => [...document.querySelectorAll('.status-value')].some(el => el.textContent.includes('Not read')));
-          await click('Read keyboard');
+          await click('Request HID permission');
           await idle();
           await wait(3000);
           const afterReconnect = [frames('08c9'), count()];
