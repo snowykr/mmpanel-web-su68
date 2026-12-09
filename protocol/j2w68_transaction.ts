@@ -1075,6 +1075,8 @@ type J2w68TransactionOptions = {
   interFrameMs?: number;
   // A scene read on this channel (with firmware) and nothing sent since; replaces the pre-read.
   fresh?: J2w68Scene;
+  // Called just before a write's first settings frame is sent (after the pre-read and every check).
+  onWriteSend?: () => void;
 };
 
 export type J2w68WriteResult = {
@@ -1198,6 +1200,7 @@ async function runJ2w68Write(
     for (let index = 0; index < frames.length; index++) {
       const frame = frames[index];
       signal.throwIfAborted();
+      if (index === 0) options.onWriteSend?.();
       trace?.('tx', frame.data);
       result.framesSent = index + 1;
       await channel.send(frame.reportId, frame.data, signal);
